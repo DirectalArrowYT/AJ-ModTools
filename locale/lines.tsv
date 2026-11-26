@@ -1,0 +1,2801 @@
+# English for All's Justice. Comments and long values: fingerprint<TAB>english (fingerprint = sha1(NFKC(text))[:16])
+0005f418e7301e74	Right motion
+0061cf65450b1788	Just Attack Ground Coroutine processing
+0061e61bea18fa2e	Appears and kicks away
+0061e6c8b1770557	Clear charge
+00810e6e2b2d0b54	Dark Shadow mode stick-input Quirk 2 Ground 2nd hit
+0084aae5853b8e1c	=================Air Charge Quirk 2=================
+00a715857f95a4fe	Button mash action processing
+00b66704d1418941	Cannot Wall Kick stick during the minimum guaranteed time
+011401cfd0fe8e29	Ground Unguardable attack 2nd hit
+013264a25c4314b6	Seal normal Melee to prevent infinite combos from normal Melee
+01548e09d4694f28	Ground Stick-input Quirk 1 attack 2nd hit
+016106fd776ee20d	Derivation 3 Circle around, land
+0186cb0bc159f8ce	Override so that ReturnToNormal is not called
+01974fab070119af	Plus Ultra 1 Ground Parry Hit
+019994ddb8bc5748	If it touches the ground during an attack, stop the attack motion
+01a3866afb1aa567	Allow tech after bouncing once
+01dd746021547108	Post-hit cutscene request
+01e7eee800116584	Special cutscene Super Plus Ultra Opening attack (uses Plus 2)
+0214006625204adc	The transition time is random
+02161c71488663c8	Special Quirk 2 attack Air coroutine processing
+025848ca912b8f67	PU 1 High-speed movement
+0288f1bf4c491915	Play response voice
+029b7fb11f69c160	Melee attack Ground coroutine processing
+02a7bb17ef1234a0	Check for end of PU activation camera event
+02b919ddcdf44d79	Return
+02b9eeb9fc1ca576	Start cutscene
+02e2213bba2127c4	Turn to face the opponent when AI or locked on
+02ead78519896668	EndUpSpeed            = Attack.GetAttackParamAsFloat("PlusUltra1.Ground[0].Ascent.Final Speed")
+0302c1209fb6e42c	Neutral stick: front attack
+0316219eb8f2fce8	Guard Cancel Air Coroutine processing
+031e8e99dbcfd28c	Common
+0341113c2f68924b	Air dash end check
+034668e95fb1b15d	Horizontal speed setting
+0350cc59ced1628e	Ground Target Combo starter, Plus Ultra Finisher
+036a533227944b0c	Play charge motion
+0377c6ca53396afa	Temporarily disable the action to prevent spamming
+037f552c7b3964d0	Freeze the opponent with hit slow
+0391f815091f8166	Compress hit reaction
+039cd8773d96d0a8	Near the player
+039d2f89c9ac39a8	Sliding jump (Air)
+039efb44ac819dd7	Inertia setting when the attack hits
+03b4aaf56b75ca1b	Treated as Air when on a wall
+03bac264d854bca8	The longer the button is held, the longer the stun time
+03c1b4a85ea3caf0	Quirk 2 Ground (Squat)
+03d3ecdbb9caa5e3	Love Rush (Lovlav) Rising cutscene
+03ddd4d46c638969	Remove the warp distance limit
+03f5ffe176cb4b26	Processing during the cutscene end wait loop (override in each character if needed)
+03f802deab76a1a2	Normal black whip
+0431d51a270d9572	Guard release
+0433769b03b27fc8	Control Hit Cancel with Notify
+043e5fdf13bf88f0	Return to idle
+044bcd156b133b73	Can only be used once in the Air
+0460bdb33ceda590	Set sleep count and finish
+0467239e6c2e238b	Ground Sidekick attack Ground Melee 1st hit
+046928782cddd573	Action end
+046beb4fc98d7a80	Quirk 4 Attack Fall motion
+04802677387c9cdf	Unlock left stick turning
+04c3f3a8af6d5f19	Turn body
+04cd8eebe4e651d8	Flag meaning it is OK as long as stick input accompanies it
+04d0c104cb66e10f	Guard Cancel Ground Coroutine processing
+0506468b296b7c21	Quirk 1 attack Ground Recovery
+0512d2aa5eff84b2	Right hook -> left slam
+052267db619e978d	Ground anchor return without pulling
+0523d819dab55a8d	Clear the offset
+052908de75c516b2	Quirk 2 attack Ground End
+0536ac86740b1db4	Stick-input Melee Ground coroutine processing
+053dd91e117ca334	Sleep (just a wrapper)
+053e5725bb24fff1	During normal mode
+0552115e86761a5f	End hardened state
+05598b42c4315fc4	Directional Quirk 1 Air coroutine processing
+055e53ec2b4bd0f1	Air parameter setting
+057365850889c2d9	Special Quirk 1 Ground (Side step)
+057dcfb0ef077986	Stop dithering
+057dea0ab6d61a63	Normal movement
+058262fdda3ece34	Plus Ultra 1 Ground Palm Strike 1
+05941cb014aa770c	Tracking
+0595aaef231e9930	Ground while grabbing
+0597b2b1a371d2f8	Set the move direction to the guard direction
+059c63408b45000b	Plus Ultra 1 Ground Palm Strike 2
+06097974b25110bf	Charge processing
+0645256c618ff2d6	Quirk 2 Ground 2nd hit (loop)
+06538f5c633bd928	Vortex movement
+06698ca600e1b995	On guard success, also notify the character
+068f23d81ab938bb	Big jump action
+0696ca49d05377cc	100 Deku ground/air
+06a038805f41d60c	Change virtual action transition-allowed state
+06ccce9be11765d1	Force shift to ParkourJumpTop
+06d2772c2f42c7f2	EX Action Attack Air Coroutine processing
+06d6e88ef262eaf4	Play the PU cutscene and move to the second form
+06da2c91bee21b8a	It will not stop, so apply the brake
+06dee10de1e73bbc	Move speed at which the animation speed is 1
+06fb05f34d8149ac	Function for calling from other moves
+070924b43e6ad727	Restore vertical direction?
+070c09ba1e396e3b	========================== Sidekick Ground Plus Ultra 1 ==========================
+0713a21aa9d0cd1b	This is an all-range attack, so deal damage directly if the attack is not blocked
+071614795e0caaa2	Vertical jump
+071d363257b24be2	On successful reflection
+0720d706593ed349	Wait time until movement starts
+07213400008fb016	Air Quirk
+072c044a8e1113a6	Function called when a sticking projectile hits a character
+0738ed991d33d961	FallAirDashBegin (same as AirDashBegin; only used by characters that want variation)
+07646caaebea8c71	Action end function; made a function variable so it can be overridden on the character side
+078fe1d2c613246b	Return the total number of enemies
+07b66796f819f795	Horizontal speed setting related
+07e2746aa31fb431	Turn around in the specified seconds
+07ebb13605f8606a	Reset elapsed time once movement starts
+07f5f4e16ad51b1f	Shuffle step forward
+0801e544b965bfe2	Select whichever the player has the closer element
+083ccc5ba3a5e9b3	Fall processing at the end of an Air attack
+08425b044257c0fb	Shift to OraOraBattleLose
+085b0f1f8d92cf04	Sticking duration
+085eb7feb2d59f35	Body-flip damage
+089c64e915122424	Disable Air Melee until landing once; for when not disabled by Return To Normal
+08a8a2bbce8aef7c	Motion when the move whiffs
+08d9cbeeaae27f23	Get stick input
+08db9d850a439288	Tracking animation
+08e474fd4ec03bc0	Ground Quirk 1 attack 1st hit
+08e53a5a5ceefe8f	Quirk 4 Air coroutine processing
+08fd58756119c4f5	Quirk 2 Ground empowered version
+09402254474b2451	Mid-action cancel
+0943be5a2aa9d837	Turn direction setting
+095c3078a617c9aa	Knockdown tech has invincibility
+095c585498329d14	Inertia setting
+095f379f59b1e9e1	Wait for grab throw to end (sliding)
+096637bc10b3e70c	BattleItem load
+09d1970c991e4377	Shift to attack
+09d6a72dcb28fcaa	Dash start transition check
+0a0fa6816bed3420	Clear input information
+0a1b56adaf74d3e8	Invincible during transformation
+0a1daf7f3dbd0fb7	To Air state
+0a506f0186b3a6f5	Quirk 2 attack Air 2nd hit
+0a74dd928f3d9049	To avoid misfires when falling asleep during a normal combo with sleep applied, grant invincibility at the start of sleep
+0a82b40c6c776b9f	Rush wait
+0aad61ae1788fd40	Target offset position
+0ab3b1f04e670f4f	Long-press hold time maxed out
+0acd765d8e063ff3	Rotate it slightly
+0ae707dde26723cc	Spinning kick
+0afe6d0bd0a24c11	Wait for end
+0b0da745d5bc0da5	Set move direction angle
+0b14bb1e84cec6fd	Evasive action for Air Quirk 1 and Air Stick-Input Quirk 1
+0b1f426bb6240c0e	Special Quirk 1_1
+0b3493ba478c0e87	Allow shift to Jump
+0b3727726385623b	Stance
+0b3b3398d1a0913e	Start moving forward
+0b42923013f437af	Electrocution damage
+0b5a032d39231c0b	Ground Quirk 2 attack 1st hit
+0b655fb010600878	Unguardable Attack Ground 3rd stage
+0b6d0203a5beba47	Set recoil
+0b6d08df5bc57519	Selected forward jump parameter (keeps the forward jump parameter even for vertical jumps for stick control)
+0b81348f5d24d989	Maximum check (force shift at the end of the dash)
+0b932edad365ae87	Update to stick direction
+0b9c00022d4808c0	Special Quirk 1 Air (Side step)
+0bca5ec56aaa2d86	Counter attack: focused light flash
+0bd9d53cbdff4ac3	Use the move direction as a variable to chase toward the enemy
+0c21b1ad8a1a105c	Quirk 2 attack Air End
+0c2a91a611be84c9	Special Quirk 2 Ground Weapon fire
+0c4eea2248fc3ad8	During kick ---
+0c620c3b73847cfe	Start processing
+0c9436bca5651988	When AI-controlled and the maximum number is placed, activate without overwriting
+0c9d82c268c68d11	Shot
+0cca36d639907e49	Air Melee attack 5th hit (ascending)
+0ce5bef4a221793f	Distance adjustment dash after movement ends
+0cee2196f357d500	LogPrint("Elapsed time : "..CurrentTimeStr)
+0cf6683547bdc0ed	Quirk 3
+0d100107f67bd17e	IsTouchWall is cut off during a wall swap, so block it temporarily
+0d1f3d1ee6472670	Second stage onward
+0d36fd26f9139cac	Shift to AirIdle
+0d392334a3950101	Initialize local variables
+0d43c1f0e9dd8587	===============================1st Shot, 1st Wave
+0daac2cf9ab9a856	Disable Air Quirk 1 until landing once; for when not disabled by Return To Normal
+0db090edf946f63d	Quirk 1 charge attack Ground 1st hit
+0dc3e1674cf56f85	Quirk 2 attack 2nd hit
+0de51c16ffdb5f76	Set the type of projectile to place based on the input at command input
+0deedc372abc5556	Destroy rocks that could not be fired
+0e2950a78b8c8ca5	Pitch rotation
+0e38241a19753160	EX Action Attack Ground 1st stage
+0e400aa5ede32944	Ground-only action, but just in case
+0e4a55fefd95a27b	Quirk 2 attack Ground Charge forward
+0e566651261341cf	Air 4th hit
+0e56e572cbeb0184	Quirk 1 attack Ground Finished eating
+0e6f3bc7bedecb6f	Ground Sidekick attack 3rd hit
+0e851f7287ed4d63	Move away from Tokoyami
+0e8c402e482e0f84	Air Quirk 1 3rd hit
+0ed1afe4fe654d45	Enhanced air move
+0edcff954abd884b	Decelerate
+0ee4804bdf08c828	Make the move direction horizontal
+0ef10da5e14ef9f2	Quirk 2 Air 1st hit
+0efa0adb59ba5838	Phase transition attack
+0efc5f33e023cde8	Delete the current action coroutine
+0efe65f453716896	Delete the previously fired projectile
+0f0ac5fe3c346b01	There are none
+0f1baca9eab833ce	Hold time check
+0f381229c832050d	Set the flag if the grab succeeds
+0f4ba92ae04bba52	Quirk 1 attack Ground Jump onto the ice floor
+0f5ce775dc591d77	When rescuing, it must reliably help, so guarantee 3 axes in the air
+0f6f3369ef0622d8	Spawn reservation
+0f86cdd832201fae	Tech during Knockdown, called directly from the C side
+0f94f6346408b92b	==========================  Air Guard Cancel ==========================
+0fb219fab98d48ff	Special Melee attack Air 1st hit
+0fb2f32e1b4fa825	Floating Melee attack 4th hit
+0fb7c7dcfea600df	Quirk 1 attack Ground 1st hit_2
+0fba371420b3f8bd	Counter
+0fde299078bb834f	Weapon [Spear]
+103f21853d87d9d4	Special Quirk 2 Air 1st hit (grab)
+10718b33c944d9f9	First hit
+107537dc52f1bf46	Startup delay when using a move from the paper-limb state
+10908c71a9e687c0	Restore the animation speed
+10c853e12ad9e654	Set push collision
+10e63afa59d98bcb	Decelerate if dodged or the rush ends
+110c8ce982efec97	Left slam
+11133f5fc5163d30	Round end Normal
+11205739ff6b9338	===============================1st Shot, 2nd Wave
+1120fb6ad30fe9cc	Ground rolling jump parameter setting
+1126c6027a3570e6	Transition to VirtualIdle
+114a59157dd4fe85	Maintain altitude, accelerate and rise when close to the ground
+1186f76f1e007ce8	=================Ground Quirk 2=================
+119d456195817be8	Dodge resistance
+11a58bf48def82b5	Switch to wide shot at the moment of release
+11b39d02d849d7a5	Fall restraint
+11b57c3f019821c9	Clam end
+11d96ca8e349a71c	Sidekick Attack Ground Coroutine processing
+12015440773b21e3	Ground Melee attack 1st hit
+127e3b7d85d5c05a	Loop while projectiles have not spawned up to the max and the command is held
+12aa3ba585825ee9	Bring to the ground
+12ac69762bc611e4	If the attack hit on a Quirk 3 branch, take a special landing motion
+12b55d76db46e042	Special Melee attack Ground Wind-up motion
+12b68c08cf5274dd	First stage
+12d92b5b0cfc279f	Turn the system's cancel routes OFF for now and turn them ON on the Notify side
+12f03d235d5fe100	Grab setup without attach
+12fe2605925eea3c	If hit while firing ki blasts, stop firing ki blasts
+131b91988c2fad81	Clear speed
+13267b0d7c04e386	Special Quirk 1 Air (Forward step)
+132ea5343b8e74ae	Change rush speed depending on whether Rising is active
+1332ca30d11f9af6	Super Plus Ultra Ground 2nd hit
+13492c033376c57b	Force shift to ParkourWallJumpTop
+1376b4bd8f2d82c3	Kick branch input window start
+138d917dfc3c8d3a	Homing Break setting
+13942144dad5301e	Delete projectile
+13aa278ffdebd67a	Quirk 2 branch
+13b6af6a30cb1250	Wait for grab throw (including camera cutscene) to end
+13c274a5098a30e9	Ground parameters
+13d530aad0449704	Ground Target Combo starter, Quirk Move 4 Finisher (with counter attack)
+140477f5d056804b	Do not Wall Kick from walls directly ahead or behind
+141f1f4bcf0fd9d3	Quirk 1 - Normal attack
+14430664279857f0	Player entrance cutscene
+144d5e92b201ad54	========================= Starter Combo =========================
+14759855f2e29a5d	Action of hooking the black whip
+14a3fb9fe715c8df	Attack Index offset
+14a8f1c88b2e3785	Hit Cancel (when not guarded) setting
+14b1c0357fc22b1a	Near the start of sa073_AttackUnique4Air_3
+1519bf9861d76276	Equipped weapon
+151ced5255bf768a	Plus Ultra 1 Ground coroutine processing
+152f6e7f0b00411c	Charge on command input ------------------------------
+154780c5974eef7d	Ground empowered move
+154c52cdfba975ea	Disable Air Directional Quirk 1 attack
+155a2cb6756a8a78	Front/back detection
+1570c3e85b41ee05	Attack disable setting
+158dce3de77e1263	Dodge resistance state disabled
+15948bbb4d52bf2a	Count the number of ChangeSections
+15984bdaf57aedf4	Lower the camera tracking speed to give a sense of flying high
+15c62addc0fa2924	Derivation 3 Circle around, descend
+15ccc454d8c0cef7	Disable Air Directional Quirk 2 attack
+161f9256547b78b3	Reduce speed to one fifth
+16223a6c312b6b53	Hold json data
+1665bfa23f38d2f5	Air Stick-Input Quirk 1 3rd hit (landing)
+1678a2510cff61a0	Air Directional Melee attack 2nd hit
+167a5c8c4e3fb45d	Turning is done on the program side for control reasons
+16969e10d9991c27	Air during Rising
+16a21ca538d32740	Special Quirk 2 attack Air Attack
+16a2e5827a37b445	Zero gravity
+16a7c75ced7ad2ed	Minimum time setting
+16c488a769be50de	Local variables
+16c93f78ea528063	Ground Stick-input Quirk 2, Air Melee 2 hits, random Finisher
+170007343d25710a	Slight homing
+17139fc9567061a2	Fully ended
+172e1f02d05ba22b	Finally move while facing the opponent
+173b8068848f1ffe	10 Sustained at the player position
+17403456186ca905	Perform the same callback as the actual ActionRun
+1759c50ebf17933d	UpAttackTime          = Attack.GetAttackParamAsFloat("PlusUltra1.Ground[0].Ascent.Ascent Attack Time")
+177e2f23500e8c3e	Play the charge animation
+1787f9896b142f56	Projectiles for attaching the black whip are also targeted, so handled by setting the same projectile for 0 and 1
+178bcf8fda52988b	Quirk 4 Attack Air 1st hit Slam
+17b4e5c80df20c62	Get whether Drive branch is active
+17c02b6229f66363	Air Quirk 2 attack 2nd hit (when parry succeeds)
+17d53eb7d7dde38c	Add 2 seconds until the next playback
+17d86a1ccd32ecfc	N Deku Air
+17da3e26779e54e1	Ground Quirk 3 Ground
+17dc13e274ad3e40	When a rock exists it is not spawned by Notify, so spawn it
+17e545554cbe2e51	Quirk 4 Attack Ground coroutine processing
+17fb46478cfcb08f	Quirk 4 branch
+182bf08285f510d0	Warp action
+1857908dae099cbc	Wall swap check
+185d10b938c8e9e3	Ground Counter Air coroutine processing
+186c4a07dc2b4d48	Beyond that, add if the button is held
+18713281a6ffaa5a	Quirk 1 Main processing
+189495a47de1419d	Wait time
+1898f71f93a947dd	ParkourJump function, reset the tech-landing count
+189c31e18e16816b	Charge command setting
+18b407448e0110af	Load character parameters
+18b79a3af184451c	Set time until dash starts
+18e214376776773b	Tag PU's Lua cannot be called unless it comes with a command, so set it up here; Tag PU commands have no move swapping so it is fine for now
+18e9c11e3924d86d	Wall kick check
+190f89ecd8d649de	If running starts during Rising and is still running after Rising ends, stop the dedicated motion
+191a74c60f44e110	Pull throw
+195170bec09c9efa	Remove the sleeping incense coming from the thrown fan
+195c60fc3958c643	Quirk 2 attack Air
+196f6039742e2a63	Spawn effect at each interval
+199769e315dd3f87	Super Plus Ultra Ground 2nd hit onward
+19bbdd56d1cadb02	PU charge end
+19f517a8277c0f60	Plus Ultra 1 Ground Final Attack
+19ffe459da14de69	Pitch rotation initial setup
+1a2a57ac011ba517	WaitingTurn("Step-In Animation Id")
+1a388a4e49d645ed	Processing that deletes projectiles when transitioning to another action, etc.; deleted for now to prioritize appearance, but it will probably be needed (because it is too strong)
+1a3b038634ba363c	Initialization number
+1a5c5e7f033ae33f	Double-sided consecutive attack
+1a97d184741a5c2f	Floating Melee attack 2nd hit
+1ab8aed60074c992	Continue until the fists for 3 shots are summoned
+1abfd9610bf5bb10	Full Rising
+1ac437263115c767	After landing
+1ae3e5714da8c36c	Special Melee attack Air movement
+1ae7088ea4719ce2	If not Rising, remove the gadget
+1af6c274f6655079	Quirk 2 Air
+1b025d0d01b4c0da	Spin attack return parameters
+1b0a9796068d55ad	Initialize the animation speed
+1b2e62db6b96c921	Written in Common because Charge Quirk 1 uses the same thing
+1b6330b796586295	Ground Plus Ultra 1 True Last Attack Step
+1b8441df3c8fdf81	Cannot attack
+1ba87ebc81ef7b3a	Cancel setup
+1bc001a3515fe070	Blow-away zero gravity
+1bff1377798d57b4	Counter slide (counter succeeds)
+1c098bb20cf564e4	Cannot transform
+1c0ad9cf44cac24c	Jump start transition check
+1c20b918ecad07b5	Special Quirk 1 attack Ground 1st hit
+1c29e4133b1b4276	Air charge
+1c351176ee48051f	Return To Normal setting
+1c3c07b081a6c171	End of Air hold movement variables
+1c57b25565c7b4b4	Cancel route addition setup
+1c614ef350c5531c	Round end Plus Ultra 2
+1c68e90dc6291295	Check whether it has looped for the minimum time
+1c8ca50621b3bcb9	Quirk 1 charge
+1c9f2c611d3d6422	Resume wing power decrease
+1cc5fee2ae3261f4	Do not clear pitch rotation on landing
+1d1505bf1c6edb1a	Remove dodge resistance
+1d332366cef6c7fc	-- Update the move direction to the target direction
+1d33a3b66dee6be3	Set as tracking
+1d3f975357142871	Face target
+1d537528039136cc	Grab throw damage (spinning)
+1d563b8f43128ae0	Loop playback
+1dae2fac24dee923	Plus Ultra 2 when the parent is Chisaki Ver3
+1daffda2ea666481	Quirk 2 Ground 1st hit
+1db06882eed06b82	Stick-input Melee Ground
+1db1c08f00679a8e	Air 2nd hit
+1db736ab2c866fad	Charge
+1db8e0aeca8954d4	Moving
+1dd7fa58b7a1f761	Holding the button extends swing time
+1dd806fa9f899013	Ground 3rd hit (movement during forced blow-away)
+1ddb62f253eccd35	Ground dash jump parameter setting
+1de0b90776d14584	Turn body toward target direction
+1e34e59900dbf75a	Wait for fall
+1e3bed8460c247cb	Change the outline color
+1e54bb71dccb3b77	Correct the direction of the grabbed opponent
+1e8044bb2b9c902c	Dark Shadow mode stick-input Melee Ground
+1e83fa74c3e02764	Various processing at Tag Combo action end
+1e83fb76c600cce9	Fall while rotating
+1e9c9a8c6db6e9e6	Quirk 2 attack Ground Shield creation
+1edcee791cb06e5d	Shift to DashSpecial
+1ee8f36d35d0534c	Customized move
+1f017083ae3d5e9b	Clear Inertia setting flag at tracking end
+1f513c6ab1cea18f	========================== Sidekick Plus Ultra 1 ==========================
+1f6f26292116d5b5	Completely stop vertical movement
+1f84613ef58e3661	Pole transfer
+1f9553dc653aeedf	Ground Quirk 2
+1fa833ecf56af2fd	Update run action
+1fa86fc30c84f25c	Rush wind-up motion
+1fab75de29c18673	Special Melee attack Air Step
+1fbb81d01b8a19b9	Quirk 4 Swing around
+1fc29124db7dffb1	Allow virtual action
+1fea42874e864654	Delete Dark Shadow once
+1feaf9f7d16bcb8c	Special Melee attack Air Attack part
+1ffb9a0d2191135a	Action start
+1ffbd106078a85b8	Combo continue
+200f1ebcc6d71c80	Big jump action (landing)
+2016d403132df3cc	If the paper-limb state did not occur
+20279d94191f9daf	Action transition availability check
+2053c944794d558b	Body bank
+209100cdb01b96a2	Follow-up only when the attack hits
+209bc3f0fb743704	Derived move coroutine processing
+20c9f505cdc77eaa	Quirk 2 attack Fall End
+20e2eb4e9ae57f7e	Unlike the coroutines used in battle, this runs multiple functions simultaneously.
+213b60293d3f173d	Wait 1F until the grab hit is reflected correctly
+213d6cf9b8232724	Ground Melee
+2142ec09ee4a1b2c	Air Stick-Input Quirk 1 1st hit
+21710b619372260a	Wait time after the final hit
+2173f6497a878846	Rush punch
+217da10414ab6e25	Time stop
+218ccb0cacbd189a	If an upper limit exists, kill from the oldest rock
+219c9a7b996c7f94	Quirk 1 attack Air Attack
+219e4d6e189dcad9	Quirk 2 attack Ground Return
+21a606a2c3b9459e	Ground Stick-input Melee starter, Air Melee 2 hits, random Finisher
+21b022658f7d3dd6	Since the risk is low, raise the priority of ending to finish the loop
+21f9225bcdc10d01	json data
+2204c4b5cee6853f	Leftward throw
+2232647df391867b	Movement processing during Giant Swing
+22335d2b6e5bffe5	Completely erase horizontal movement amount
+22343836a41f93d0	Quirk 2 attack Air Charge forward
+224caff212aba0f9	If the long-press time is above a certain amount, shift to Dive
+225af94c9b441ec0	Decide the move direction (target direction if the stick is not input)
+22687a5428554927	Rising
+22edc241fffa3d87	Bewildered (hit reaction)
+22f4f0083805b8a5	========================== Air Melee (Charged) ==========================
+2359da6e634cdd71	Ground Quirk 2 entry
+2361d12ea8b7db2d	Air Melee attack 5th hit
+236f6ac2be43f18c	Set to ground state
+2376bb51c2bc114a	Play motion
+239712c3942f3bca	Update transformation time
+23987d949aac029e	If the grab failed, return to the Ground state
+239f7cf6167dac4b	Dash start/end check
+23c1d8ba258ad330	=================Air Quirk 2=================
+23e41c2867736c4d	So that interruptions are allowed to occur
+2452f155585d0993	Unlikely, but if the grab fails, do nothing and end
+2482a47b94cb2a1e	Quirk 1 attack Ground Rising ice floor surge
+24bcc37ffdb0947e	Air return
+24c4eebdf1d574d4	Forced vault over
+24d6d6827e38aadb	Data from json
+24db2a8a308edf06	Ground Quirk 1 2nd hit
+24ecdb7db167037c	Base table
+24fd3dc6633488b1	Quirk 2 Ground (Wyoming Smash)_2 (Hold version)
+25052af438a9e231	Disable Air Melee until landing once
+250e649b6407c7a4	Quirk 2 Ground weakened version
+25114c463aec1700	Plus Ultra 1 Air 1st hit
+25202f65793e12b5	Front direction setting
+2525f77120e75b5f	Processing to head to a specific point
+2526a301371ec9fa	Impact setup
+2528689f9b303644	========================== Guard Cancel ==========================
+2559890b2167e631	Super Armor is granted on a Quirk 3 branch
+255d353deaa161e9	Special Quirk Rising 2
+25639d7b51d99e31	Weapon [Iron pipe]
+25a2f2410455a2e5	The slow charge motion continues until release
+25b3772968c04416	Deletion in case the Montage did not play until the deletion timing due to damage, etc.
+25d8937b6ac59d17	Remove speed
+25dc5bf8da158bee	Specify the animation to play and the move direction
+25deb6af5c6556a9	Left hook -> right slam
+25e4d642974b9179	Charge portion of the Extreme Action zigzag movement
+25e577a25a9c7476	Recoil setting
+25ecf2f785d387b0	Air Directional Melee attack 1st hit
+25f2dd9b87a38916	Ground Melee Dark Shadow mode
+25f736218436b180	==========================  Air Special Melee Charged ==========================
+2604d6444fac5c81	Air 1st hit Iron pipe
+261baef7f8885992	Quirk 4 Beam fire wind-up to fire
+261e7820abc7f1b2	If a command is input within the wait time, keep firing projectiles
+2620d8b3d8121456	It ends up clipping into the wall anyway, so plan to implement it another way
+26250765118b24db	Turn end
+262630f279210f50	Fill in counts appropriately to reach 300 hits
+263a54c2fac95327	Directional Melee Air coroutine processing
+2647387437667faf	Barrage
+266e5cdb09853ffd	Rotation rate
+2687f8b9b9a4fc21	========================== Ground Quirk 1 Rising ==========================
+269b0f92e460f3dd	Cancel
+269b12d4bd6c8c47	If the attack hits, reduce speed
+272322ac06df4c30	Enable recharge
+2733d2730669113b	Plus Ultra 1 Air Cutscene
+275e9307397cd894	========================== Plus Ultra 1 ==========================
+27760ab7646812dc	When player-controlled
+277a6142feafc7bb	Direct sink blow-away hit reaction
+2781f3187f2df9d1	Change the animation speed
+27c6fd7dab1fc181	Whether the throw loop has ended
+27edf03403ea2ef7	Ground Stick-input Quirk 1 3rd hit
+27f94f39db38d871	========================== Air Quirk 1 Linked ==========================
+280544bad1755a21	Quirk 1 Air 3rd hit
+280c0143b7fd633e	Delete the projectile when the button is released
+282697f6b86037de	Special Quirk 2 attack Ground coroutine processing
+283c2a4cec5c954d	Flag to distinguish vertical throw and side throw
+28730ee90ec416a6	Negative-positive inversion end
+28764227fbfdd580	Whether the attack has hit
+287a4cad51f2a693	Quirk 4 Whiff
+28822455057d8ea1	EX Action Attack 4th stage
+289561033ed9ed97	Rush standby
+2896505f11c5a6e6	Air Stick-Input Quirk 1 3rd hit (hovering)
+28998a75419cc70a	Hit order adjustment
+28b0bfa8bb04d742	Get loop count
+28b96a79d5dde697	3-Person PU Ground
+28cbc9bdc7366bda	Jump apex transition check
+28df5591f10f4ea9	Charge time
+28fc1d726164528d	Handwritten-text effect appears
+2911f13a1d5e9bb5	Turn the body toward the opponent
+291aaedb47b5b770	Disable Melee attacks until the move ends
+292c7932d66d8273	Guard Cancel Attack Air
+2974156372da2954	Unguardable attack in Dark Shadow mode
+2999e0163457321e	Recursive call
+29a0cbacfa535812	Right above the ground, the fall speed cap drops
+29ce50dd7e68cc49	Use Charge Quirk 1 during Rising
+29f17a9270776d7e	End tracking once close enough to the target distance
+2a48d7f78202d054	Bounce
+2a80deff6758ccaa	Special Quirk 2 attack Ground Step
+2a993ec061abe21e	Special Quirk 1 attack Ground coroutine processing
+2aa83e165e5f3263	Initialize parameters according to whether Drive is present
+2adf62f22335b51f	Switch eyeball return animation
+2aed695ec4912169	Air Sidekick attack 1st hit
+2b1fa49c48e0efad	Flag permitting transition to the next combo
+2b2a2cbe7f08b806	EX Action Attack 2nd stage
+2b42dd3eaba8bc78	Put projectile on standby
+2b4f1ac84e9a7c8f	PU 1 Slash
+2b88526932c34a73	Delete insect projectile
+2bacac652924f38c	Release the counter state
+2bbe103783a62218	===============================1st Shot, 2nd Wave Test
+2bda370f400d803e	Release pole and jump
+2bdaeedf77ad0467	Maximum Spider
+2bdba3fbc5255cf8	Special Quirk 2 shoulder throw during Rising
+2be1ee7460ce41ba	Face forward when there is no stick input
+2bffb531bc191384	InitialUpSpeed        = Attack.GetAttackParamAsFloat("PlusUltra1.Ground[0].Ascent.Initial Speed")
+2c1db4748bd0f293	Shift to CallingIdle
+2c47e788bdb372d3	Quirk 1 attack Guard Shift
+2c7c120a98c2f679	Attack has not hit
+2c9d78ad90f3bc7a	Launch upward when the Volleyball Attack hits
+2ca0d89757ed0a1c	Clear body Pitch rotation
+2ca5e42dfe3e529a	========================== 3-Person Simultaneous Plus Ultra ==========================
+2ca6173b35bad5d2	Teleport behind parameters
+2cc11f82b23ef620	Quirk 1 attack
+2cd7e108c7f550d0	Unguardable Attack Ground Step-In
+2ce62db6fcfb920a	The character list can be written directly, or auto-extracted from Entry
+2d5648fb2f08a396	Hit Cancel additional setting
+2d7d3ab400918604	Guard Cancel Ground
+2d7e56996f842b05	End
+2dacf609a167c8d3	Quirk 2 attack Air Follow-up
+2dc91bf0c97cc232	Quirk 1 attack Air 1st hit (2nd shot)
+2ddc41096c3207ac	Initialize move flag
+2dec07926e7d4d51	Written separately because using the common function causes spinning when dodged
+2df4f5060be03467	If the level has not reached max, charge
+2df8c47bbc3fe761	Rotate to the specified Pitch angle
+2e10eb9063738c86	Plus Ultra 1 Ground 1st hit
+2e23f69e2e4a0aad	Slow down when turning, for no particular reason
+2e5e139724d757e0	Zero-gravity jump
+2e8f131fb74dfd52	Air Special Quirk 2 attack 1st hit
+2ed426ed29fb1c2f	Sidekick Ground 1st stage
+2ee195db0bc31c54	Plus Ultra 2 Forced-hit cutscene
+2efd46e3ad1ec005	Tech near the ground, called directly from the C side
+2f13f76dbb26238e	Hold
+2f1934f22f796c0f	During Ground normal
+2f2057e777a2315c	Countermeasure for the activation command being counted as-is when the attack is the first hit
+2f4217f138e2448c	Also delete the wire when the opponent is not restrained
+2f813ebd49e2da9e	Delete all projectiles
+2f8b23ae2b612bb7	Array starts at 1, so offset
+2fa762b443d4a244	Grant invincibility on get-up
+2fc335bec62ca9b8	Special Quirk 2 Air Bomb throw
+30010482f9130f10	Add the elapsed time so far and the knockback time
+305f108bd3d57f1c	Shift to ParkourWallJumpFall
+30663cce7d70b98f	Gadget display and gadget deploy animation
+306f15dc8d45b0f9	Change speed between normal and Rising
+307fce77e3534694	Tech near the ground
+308df41391c4b085	Air setting
+308ecf100bb0d6ca	Tag action processing
+30dd7dd6bf2dee4e	To attack
+30ec39ce1c43c3da	========================== Air Charge Quirk 1 ==========================
+310dd8645da5b2b8	Also add a dive to the cancel (no dive Enum exists)
+311b42196774fc14	Shift to the landing-possible state
+313bcfdc86a31f9c	Grabbed damage
+315fceaad56ae793	Vertical movement
+316cac6551475c14	Plus Ultra 1 Ground Loop Step
+31b53342652542fc	Consecutive landing suppression
+31d7f6758757b4c9	Free fall
+3215372fd3da7eaa	From the character's front direction
+321fc2cad2751e99	Apply dodge resistance
+322ac63d4a48c85b	Remove invincibility just in case
+324fd27104360a33	Clear tracking offset settings
+326a5b50fcdf386e	Wait for playback to finish
+3270c78ff507dc9f	Body type
+3274b3dfbe6c8b15	Clam landing
+32783f5ab718c043	Disable Air template until landing once; for when not disabled by Return To Normal
+3287750cb014ba9c	Bank
+329394c33c618709	Call the settings for each move
+329c008af2af5d25	Shift to floating jump
+32a1af36bf2303ab	Quirk 2 attack Air coroutine processing
+32d1f9cc211135c2	Zigzag dash loop
+32ec8127a87abc23	Hit slow end
+32f3c9d5866057e0	Restore vertical direction
+32fa3bb6784d529a	Camera always forward
+33022542efe78a0f	When the hold is released
+33344b25a7a9a8a8	Phase transition attack Ground coroutine processing
+3347d46367ad531c	Big jump action (shockwave generation)
+334e8786432407cf	This is an attack action after all, so set True if you don't want it to transition from a specific virtual action
+33548ce5abb995ad	Attack permitted
+3378a04379f91cd2	Parkour move
+3399f5f44064f88c	Air Just attack Long range
+33a380075d3c28af	Counter return
+33ab19635ae159dd	Special idle motion, loop until it finishes
+33c9b5faf7d26677	Whether to land with recovery
+33cfe91b23ea28d8	For characters with mode changes etc., prepare patterns and switch between them
+33ddaff78f375a52	Remove floating effect
+33f85278e6d30422	Quirk 1 End motion
+340c246b1ac41a43	Delete Dark Shadow
+34245e1811e8dec0	Quirk 1 move speed setting when jumping up
+342d5b63314d07b4	Disable Air Directional Quirk 2 until landing once
+34432cc6a47600b8	Vertical direction setting
+34631b2429966e9e	Change according to initialization state
+346573f909fb509f	Accelerate so the speed does not become constant
+3476ce39754c956a	Bloodcurdle hit reaction
+348b5f23fa47add7	Ground Quirk 1 3rd hit
+349a57146564892a	Cancel available time
+34b88b4a76ca7a4a	Shift to DashParkourJumpRise
+34c233e1f41deefd	Return to normal state
+34ed5dd7e026a435	ActionAttackUniqueCharge1 (floating jump)
+3502f30bd2cf0d82	Ground Sidekick attack Ground Melee 2nd hit
+35243638fa39de6b	Play the first animation
+35280ad93c2dc9ed	Call the function, since without updating the MyForwardVectorForScript value it would face the initial front direction
+3535ed1dbe12f79f	Derivation 2 Unguardable
+354009f0d1780d75	Wait for grab throw to end
+354ad54e2a792810	Reset attacking flag
+3584b30b7e3fde81	Quirk 1 attack Air coroutine processing
+35be9b5eaf92e7be	Slam
+35cacb225319942c	Unguardable Attack Air Coroutine processing
+3629050ebc091623	Air Melee disabled
+3632288a95477247	Processing during grab (Air)
+36344f2bc0472c09	Update the move direction to the opponent's direction
+367656711f86a986	Quirk 1 branch
+36771a9623b093e8	Quirk 2 Air Entry
+3683496a31a57904	Directional Quirk 1 attack Air 1st hit
+368493c21bda75ae	Jump onto the ice floor
+36ae552610df4622	Cancel route delete setup
+36b67652b2fb94dd	Clam jump
+36b78ab8d21c358e	Both Air and Ground
+36bd2bd2182d2b7d	Arguments are the wait time until the illusion strikes a pose and the wait time from the pose until it disappears
+36f5b5702067ce7b	Air sliding jump parameter setting
+37027957e2e238e7	Tech
+370b8f8083d5ed2a	Shift to ParkourJumpFall
+371e3e2cd571186d	Make cancelable with Quirk Move
+3725dcc8bbee946f	Template attack Ground coroutine processing
+372b7fbf4db9028e	It is a Sidekick, so do not play the step-in
+3753c827cd158ad1	Fa Jin check
+3767dbea8f2efdb6	Direct sticking hit reaction
+376955a3c7f1d5eb	Update the animation playback speed
+3775e0469d31e878	Extreme Action zigzag movement
+3782bbdba050e6b4	Air counter
+37979514584c77c2	Spawn on whichever side the player is, right or left
+37a1298a66a862d8	Air Rock replenish
+37ae8739e47f4611	Was lazy so forced it through, matching up with ProjectileControl
+37bde2a3ffc6d6f1	Laser rotation processing
+37bf3034aeb10bcc	Stick-input Quirk 1 attack Air coroutine processing
+37cd2258934a3763	Quirk 4 branch (Air)
+3814f822ba57eb22	Turn the neck toward the target
+3827c6efa3d92d2b	Strong damage
+382d19c79e033a82	Various wait times for meat reload: charge completion time, time projectiles start being charged, and recovery time after finishing
+383af027285c4744	Vertical movement
+387c7550e0622ff0	Quirk 2 Air Wind-up
+387dbb673dece765	Plus Ultra 1 Ground Kick-Up First Hit
+388fe99efe155c5c	Quirk 2 attack Ground 1st hit
+38bd05f831e55adc	Counter action
+38c7f7eee148d9ee	Charge
+38c84348acfa825e	On the effect side, 11-second charge then 1-second firing effect
+390596ccbeec3329	Quirk 1 Ground 1st hit
+393916bf7b4de416	Quirk 1 attack Ground Consecutive eating
+394c07a2a26a9dfa	Air Melee attack 1st hit
+396ed4fe84226f9a	Attack enable setting
+397ca35af30a214d	Air Quirk 2 1st hit
+397f9f94636a2f36	Sticky damage
+399a37691cecf26c	Forward jump
+399cced0203a6d41	Root motion movement value scale setting
+39a642f2d9aa94f5	Special Quirk 1 Ground (Kick)
+39adac0f6d5830f0	Jump speed setup
+39b67ce8ffbf859a	Air_LastSpeedV    = Attack.GetAttackParamAsFloat("RescueSidekickAttack.Homing After Tracking Ends.Final Speed (Vertical)")
+39ef2deb7386779d	Keep charging Quirk 1 while the button is held
+3a05c83158cae433	Quirk 2 Air 2nd hit (hundred-hit punch)
+3a2d61582f3d8868	Sidekick 3-Person Plus Ultra Ground Coroutine processing
+3a487e4e1f605cde	Air 1 attack Air
+3a5ecc6680bc2e13	Table ran out, so resupply
+3a855b00b575494f	The measurement interval starts after movement begins
+3aacc740405b388a	Always do it at 3 times or fewer
+3ab6ed1f5b2de4b5	Wait for Rising's damage escape processing
+3ad52ccf9c0e278d	Attack Air coroutine processing
+3afd7be1961d309e	Quirk 1 attack Ground 2nd hit
+3b3219c6557e1c68	Additional move speed (added by multiplying by the rate derived from hold time)
+3b376a21731f5417	Buffered input acceptance start time for releasing compression
+3b9689d812859be8	Landing attack Prepare
+3bc0d00ba5c4e0d0	Techable setting
+3bc7c4185128b0e1	On enhance start
+3bf14556fca99f84	Stick-input Quirk 2 attack Air coroutine processing
+3c3167c09b1039b3	Quirk 1 attack Ground coroutine processing
+3c4e5ec379fcbe83	Quirk 4 Ground coroutine processing
+3c7188e6776b123b	Melee Ground coroutine processing
+3ca63ee21a97d899	If a while-moving dash is done during a normal Dash, the initial speed makes it look like sudden acceleration from the reduced speed, which feels bad, so set the initial speed to the final speed
+3d0cf7fa0a062e45	Set number of seconds to wait until dash starts
+3d277719bc3a8f27	Quirk 1 Air 2nd hit
+3d2eacf2a5c9d376	Quirk 2 attack Fall Landing
+3d2ee3238e3b2d41	Last hit
+3d364175b1b4d1dc	ActionAttackUniqueCharge2 (floating jump)
+3d3cf80b33876fd9	Cancelable with step dodge
+3d443493e04693f2	Enable full break-out
+3d5791655d7cea95	Until jump up
+3d7ae051b588f53f	When close to the ground during the explosion derivation, emit a shockwave
+3dc2b89eeccd6a83	Check whether the Tag attack was established
+3dc7c5c4d7acb5c3	ActionAttackExUnique2 (PC stance)
+3dd0e1063e1373ae	Invincibility setting
+3df8ca3f75406791	========================== Ground Melee ==========================
+3dfcd8b8065e81db	Dive jump
+3e053d8100d68356	Air (up/down)
+3e1862ab1c22ea84	Initialize bank settings
+3e1be07bdc748f9e	Dash end check
+3e3d8e0e2b4d3a51	Turn the system's cancel routes OFF for now
+3e4de22f0f5075c2	Air Quirk 4 Beam fire loop
+3e4ee6a92d87eafc	Special Melee attack coroutine processing
+3e59568517ec17d4	Sidekick Plus Ultra 1 Ground Coroutine processing
+3e77be72b01ea259	Script during damage, processed as a coroutine
+3e88577e0decf1d6	Air Stick-Input Quirk 1 attack 1st hit
+3e8ac410922ee2de	End if the loop reached the maximum time or no command was input
+3e94ceaaccce50c4	Wind-up
+3e9fec932105de2f	Ground Quirk 2 2nd hit
+3ea108ca7b97ed6f	Set voice setting time
+3eaeb8216350ab1d	Can only be used once in the Air (allowed for now, restore it if it looks dangerous)
+3eb0b981ecce8bac	Also play Love Rush's Rising cutscene
+3ec1411452dc7519	Quirk 2 Air 2nd hit (loop)
+3ecbc659994c9aa2	Move end flag
+3edd32b766fcb973	Quirk 1 attack Ground Return to wait from ice floor activation
+3ee0936d040edd71	Override RunEnd's Coroutine
+3ef1aed4c9ab4402	Quirk 1 attack Air High-speed movement to where the knife is stuck
+3ef79189575264cf	Air Quirk 4 Beam fire return
+3effddb6d93ddbf7	Air Inertia
+3f05158e462514b2	Plus Ultra 1 Ground Parry
+3f47f466aaba67ea	Play the idle motion only during the non-battle mode of Adventure
+3f5cfeeb034ff048	Sidekick Plus Ultra 1_Second-stage headbutt
+3f603a83ee8b9adf	Sidekick 3-Person Plus Ultra Ground
+3f650bac68348592	Sidekick 3-Person Simultaneous Plus Ultra 1_Finisher
+3f7e01072226900c	Update long-press time
+3f7e1d2911144455	Dark Shadow mode Ground Quirk 2
+3f7ee269377e9443	Ground Melee attack 4th hit
+3f90e4bf8e4144e1	Perform the same callback as the actual ActionJumpFall
+3fe00a906a6f3b12	Get-up state setting
+3fe0cbc7b029c353	Ground Quirk 2 attack Fall
+3fec226a4e8da208	Place laser turret
+4013be62b15ea747	Disable Air Directional Melee until landing once
+402bcfcb53224d9b	The guard release command can linger, so turn it Off once
+406e2b594ef689ff	Float transition value
+40b6e89f37fe7bb3	Finisher action camera for attack transition
+40cab53c296c7e5f	When death is cleared on the next round, wait a little first
+40d52b9556e9cb50	===============================2nd Shot, 2nd Wave Test
+4112ad183199e77a	Change damage
+413545cb841c2dc2	Play Ground animation
+4144fe1b5bcd096d	Enhanced ground move
+415b1cbe55511a77	Set move direction and animation
+417c56c962103313	If AI, fire all projectiles
+41a2e9ba7b76730b	Air Quirk 1 Return
+41b4c32b36132275	Cancel reflection state
+41b5db1e5d42a50e	Selected vertical jump parameter
+41b82e38a4443323	Next threat
+41d12780407c4c2c	Speed setting active time
+41f0df1efe20998f	Set update action
+421f3cf1cb81c38f	========================= Combo =========================
+4230a2f0fad1eb14	If the attack has hit, lower the movement speed during the stop motion
+4247f5bf0707b2e8	Face the body to the front direction
+425f6146f8669a65	Ground Special Quirk 2 attack 1st hit
+4264671d205e9e5e	Guard to counterattack event
+428f4140001e51e4	Update the animation speed
+42b88539b818ef01	Update top loop time
+42c582d9022faafa	The faster the fall speed, the higher the sideways movement speed
+42cc297662b6d4b5	Ground Special Quirk 2 jump
+42d4809e0a39e2b0	Ground Quirk 2 1st hit
+42e8978daf7b53bb	Make movement gentler
+42f34e26a1e331c1	Maximize arm level
+4347cd96a8ad3ca4	Specify the aligned projectile for the second form
+4348daa3468eccb0	Start eating
+437d6c12160cf48f	Quirk 2 attack Air Rush
+437d9cf8d0145c22	Rush
+438bbe9103fb39df	Remove invincibility
+4398764f5fec415f	01 Sustained to the left
+43a56ec22cf1614c	EX Action Attack Last
+43e9f12f4d4c7125	Hit detection
+43faecac9bfe499a	Wall battles don't exist in OJ3 so this isn't reached, but it is left in just for recovery
+441b03a83e3ec662	Air_GravityV      = Attack.GetAttackParamAsFloat("RescueSidekickAttack.Homing After Tracking Ends.Gravity")
+442146960f6a8a66	Air Melee 1st hit
+4427c5939496c9d1	Entrance end check
+44460eb15acc4ff6	Ground Quirk 2 attack 2nd hit (on parry success)
+446b9355f0521921	Swing count setting
+447a73d548a5cb26	Quirk 3 Horizontal swing
+447c393bd0302725	Offset setup
+4485b59eb4b5521d	If nothing was done on cancel, the counter attack activates automatically
+44b6189d40380c68	Landing animation
+44e89ae234a3847d	Whole-ground attack
+44fa5070ba3985d0	End here on death
+45047fee50f985de	Air Quirk 2
+450b8d47b83ea3a1	Turn wait processing
+45187484d197bbf1	PU 1 attack Ground coroutine processing
+451a6532d7465545	Wait until the character becomes active
+451e0a76aae163a4	Update loop time
+45240f98d98548df	Left foot backward sweep
+4526337ed03f9902	Unguardable if held
+45383ae2623f4081	Change speed depending on whether the target is in the front direction
+453b775922d1fbc5	Lower the grab success flag
+4573eb896707781f	Sink damage start processing
+45772f06b1143d10	Turn to face toward the target direction
+4577c0d6dbe963bd	Clear the offset
+45a1265cae8b9522	Summon Dark Shadow
+45b03aee0c7d6c7c	-- Turn the body toward the move direction
+45b51aee0b33c2ff	If the attack hits, Dash Cancel is possible
+45bc9d811774408f	Normal control permission setting
+45ccd61c4c6eb463	Make the move direction the front direction
+45db98f4f7d2fcc1	Reload meat while held
+45f2e12d84119032	Button mash check
+45f8692aa2a86d63	Play combo motion
+46006e663a1d0cad	Throw
+4613bb77ef99345c	Final throw
+463e2e2ff9978f24	Second form
+4650d6dfb0e89aa9	Quirk 4 Ground 2nd hit
+46b713fab66fbbfd	Ground Stick-input Quirk 1 2nd hit
+46d41d775a675018	Damage end processing
+46fa928df105f206	Get the speed increase/decrease value from the symbol effect
+47125701b8ecc043	Dark Shadow mode Quirk 2 Air
+471bc46ca22c8a9c	Allow shift to JumpTop
+47352b7e2967ac16	Only one cluster can be placed
+473a767d70992548	Ground1_JetCount = Attack.GetAttackParamAsArrayNum("ExUnique2.Ground[0].Jet Rotation")
+4747e0d02aa6d15d	Set move speed
+4778af433470b568	Left foot backward sweep coroutine processing
+4791a7adca3c57a4	Cancel invincibility when falling to the ground
+479dfea44829ecf7	Air throw
+47bf17e12cbb8c6d	Additional attack check
+47d951ad046963bb	High-speed step
+481b06bd797bb7bf	Shift to CallingWalk
+4828a3d851db4988	After spawning the projectile, set the minimum time to keep the attack going even if the button is released
+4855545eec884153	This is the last possible timing for the kick branch, so fire it if branched
+485ec7463c458497	Hero Landing Air 1st hit
+4860c17ca33fe167	Quirk Attack 1 Ground 1st hit
+4878fedcb3697628	If 3 have been made, kill the oldest
+48817c089d56819a	Turn the system's cancel routes OFF for now (turning them OFF here makes only Dark Shadow cancel and act independently)
+4885f5f7eef281f5	Right-direction throw
+48a775fc24d23403	Play end motion
+48aa7cb763944239	Coroutine processing
+48b473755ef0bdd5	Quirk 2 attack Ground Wind-up
+48bee05cb654dd0e	Random
+48cdc04c321bf0e7	Turn off dodge resistance state
+4903ecb239457bc1	========================== Ground Special Quirk 1 ==========================
+49065d56407f71d3	Ground Quirk 1 attack 2nd hit
+490d123bbd8161d2	If the transformation could not be canceled during the action due to damage or similar, forcibly cancel it here
+4928955f3956d80c	========================== Guard Cancel Attack ==========================
+49474acf0d827318	Air Target Combo starter, Quirk Move 4 finisher (without counter attack)
+49863f3cc73ba177	Invincible during motion
+498f5fedb7ddae13	Quirk 4 Air 2nd hit
+4992d3933ee92c00	Sidekick Attack Ground 1st stage
+49a19c5b15f25d45	Plus Ultra 1 Ground Consecutive Thrusts
+49a832d59ec50478	Quirk 2 Ground 2nd hit
+49a919386f0745e3	Action that does not require re-inputting the stick
+49b154d21cfe53fe	Ground Sidekick attack
+4a4c986fee0abcaa	Quirk Attack 1 Ground 1st hit _ during Torque Over
+4a52748cdd17c757	Air action restrictions
+4a65290c71099752	Right hook -> left slam coroutine processing
+4a679dfc69386fd6	Approach
+4a68c4723e5f36b9	BattleItem Ground/Air enable settings
+4a6f78d26fd3a112	Reset the rotation rate when the stick's left/right direction changes
+4a777a241aff7c3d	Holding further adds extra reload
+4ac25b12c0918aaa	Quirk 1 Ground
+4aceeb0bdb2125f1	PU Attack 1 Ground coroutine processing
+4ad30473ccefe15d	Debugger enable/disable switching function
+4b03572e33a79aea	Ground & Air
+4b28fdb5c33c6085	Specify transition flag
+4b2a31167e21bb66	Ground Counter
+4b465f8fad60f365	When it hits, exit after counting 0.2 seconds from there
+4b4b3d421af689e9	Quirk 2 attack Fall Follow-up
+4b9169566a6a211c	Wait for Rising cutscene to end
+4b9b0c4829bdf9dd	Swing (accepting wall kick input)
+4ba4636501ef25e2	Air_TimeV         = Attack.GetAttackParamAsFloat("RescueSidekickAttack.Homing After Tracking Ends.Speed Change Time (Vertical)")
+4baf7405e5d2c53d	Whether it caught
+4be6c65b32e25e9b	Stick-input Quirk 2 attack Ground 1st hit
+4be73fddd356a50b	Quirk 2 Air Capture (cutscene)
+4bf5a5a084664c33	Flag to ensure a rotating landing
+4c0b6695062e6a6f	Invincibility time setting
+4c166c26adff0c47	Special Melee attack Air coroutine processing
+4c27e65a2911baf6	Move speed while swinging
+4c50e96ad1fbeb73	Dark Shadow mode Air Melee attack
+4c5796dbd04aa5e0	Fire ends when one projectile dies
+4c61574fa28aa81d	A swap is involved, so the length is approximate
+4c66f5a6b768608c	Descend gradually so it can land
+4ca9518c3b4587e5	========================== Air Special Melee Charged ==========================
+4d12b1be199c8f53	Air Quirk 2 attack 2nd hit
+4d1dfad54adfdb6f	Quirk 1 attack Ground Step
+4d2b22b75d9cafa9	Add initial speed
+4d2d01b23db7f09d	Flag to check whether Ground Quirk 3 branch is active
+4d49fb0ac0305bb4	If able to transform, transform
+4d4dc8573ea00c3c	Set the function processed by coroutine during the action
+4d5b9c5f3710de3e	Ground 1st hit
+4d5c01561d7f8328	If not released until the end, branch to meat reload
+4d7965023b460170	Ground Sidekick 1st hit
+4d7d30d4495f0863	EndLastSpeed          = Attack.GetAttackParamAsFloat("PlusUltra1.Ground[0].Sharp Ascent.Final Speed")
+4d7dfa9c67cd5048	If released midway, weaken the shot
+4d90314c486d6a36	Play throw animation
+4d98a08f3bebcfd0	Freezes for 0.5 seconds
+4dacde6e8cfdc3c4	No follow-up
+4db40ca11a919062	Invincible until falling to the ground
+4de2850a7d6ee607	Load Json for each virtual action; called from the LoadJsonParam on the using character's side
+4e2d341804099f1a	Ground Melee attack 2nd hit: when three or more functions are chained, Fresnel glow does not apply from the third onward, so consolidated into the first
+4e4a0c3740388671	Set blown-away state
+4e66f7fca24b4dc1	Dash jump
+4e7917257dba423e	Meat shot
+4e82c144fcba01ce	Ground Quirk 1 1st hit
+4e9bf25eb4e2796d	Stop speed
+4eb6195f7fb4206c	Get the action time
+4ece3a5165018e64	Wait for ring-out fade
+4ee54665ae60b669	Update to move direction
+4f059810b0263e21	Arrays in Lua start from 1
+4f293eadd8a84d82	Descend and accelerate
+4f58c1fd5181b15b	Toga's Ground Easy Combo after transformation; always start from Dash
+4f5a8a0d7d7e6aa9	Knockdown tech
+4f6946b72422d37a	Special Melee attack Ground coroutine processing
+4f72fae3c0abc07a	Animation speed setting
+4f8e0c925e3d13cf	Unguardable Attack Ground Double Lariat
+4f926dc2b01617e1	Projectile was spawned
+4fabd2b97042a9fd	Plus Ultra 1 Ground Wire Slide
+4fb209a2bc7e029f	Quirk 1 charge attack Air coroutine processing
+4fec3ebcb8e82b2e	Function called on landing; made a function variable so characters can override it
+4ff5294d8e8ff0ad	This processing may be unnecessary once the sequencer is implemented
+5015283e106f3666	========================== Special Quirk 2 ==========================
+5018098c5762a35e	Tracking processing (sa050_AttackUnique2Air_0 & sa051_AttackUnique2Air_1)
+502c1cf7a7d7ae61	The time is roughly when the motion ends (the dedicated motion unifies the length, but just in case)
+507b9f179bc60d44	Ground Quirk 2 attack 3rd hit
+509cfe85fc841a21	Quirk 4 Drag down_landing
+50b04808dc9ee5e5	Update to decrease push count
+50f870d715755608	Special Melee attack Air
+5108e093b0553205	Forward jump (Air)
+5128a49d33a39601	Function called when a sticking projectile hits the stage
+516e187a2700edd2	Dash cancel is disabled for now at this timing
+517f3055eba91c03	Quirk 2 attack Ground Follow-up
+51cd44b0dff02ce8	Charge Quirk 2 Ground
+52237c1935b92a8e	ActionAttackExMelee (pseudo dash)
+524969259059b87b	If it did not hit, Sidekick return request
+525d0d915ae9c6f0	Set the string swing time
+5282316bebfe7650	Left sweep
+5282edbac0fce861	Clam loop
+528b013d5cb885cf	==============================Left Side
+52d24255a477a84d	Go directly to the last shot
+52d5c9e6d6a3a419	Quirk 1 attack Ground Small knife throw
+52e42d06e9c0c184	Ground Melee attack 3rd hit (use the opponent as a springboard and bounce backward)
+52fa25684c4b9118	If on the same frame as the action change, the hit flag gets set in the destination action, so wait
+534b91f06f6d6f99	Ground Directional Quirk 2 1st hit
+53555aa20a7ffd70	This is also unnecessary
+536c98c0c3ca5e72	Unbreakable forced guard
+53737e4ffea625c1	Clear set voice
+537b86c3fb684bc0	Release early if stick input is present
+53c258f23f79e508	When it hits, loop processing
+53de0ea2752ee426	Ground/Air common
+53eebbc6ef3423ef	Back jump when guarded
+53ef055e9f70b0ff	Stop the loop sound of sinking into the stomach (the motion stops it, but if cut by a rescue it would keep playing)
+540e13d1a1021a0c	Hit check
+540e37855150ce65	Ground 2nd hit during Rising
+546863cbe5508fee	Quirk 3 branch processing
+546a5b4505b37bfd	Air 3
+5476e07926840ac3	Unguardable without hold during Rising
+5482352e3b3fbcad	Quirk 1 Finisher
+5493bebe52b8d7d9	Action script definition section; can be overridden on the character side
+549f183394d58ec1	Fire positions loop in order
+54f140eeb5b25ba7	Prepare next round
+54f55ce43dae7258	Grab throw
+54f7c9b2b6222909	Directional Quirk 2 attack Air coroutine processing
+54f7ef208802a903	The loop exits the moment the move rate becomes 1, so do one move step here (moving at rate 1 triggers interpolation end)
+54fcd0b501281e2b	Ground landing
+55257cfa0226f685	Ground Quirk 1 attack 3rd hit
+5547c45786559ea1	Restore material
+5547ce243eb0df38	Endeavor's wall walk
+5563782e6520169d	Cut ID for the surrender finish
+55b8e330ca16d724	Move-while max charge state
+55f9ed7497b64e2d	Beating
+55fc2fdd5b584ed8	========================== Charge Quirk 1 ==========================
+560aa43a09352935	Common behavior
+5617dbb110b35115	Start acceleration
+562bc59852245627	Run end check
+562dc1bd3b44d5b8	Disable Air template until landing once
+566702c7bf25df6b	Directional Quirk 1 Ground coroutine processing
+566af2c7becbffb4	Jump apex check
+56878fbc0428cbf5	Front/back movement detection -> start movement
+568fe68892cea825	If it hit, go to finish; if it missed, go to return
+5692c367531b7a94	Quirk 4 Attack Ground 1st hit Uppercut
+56a7bd2bd2de059c	Special Dash
+56b5ac4f430c5048	Acceleration check interval; if not jumping, raise movement performance
+56c3da4b7173254e	Max load count reached, so reload ends
+56e5b58d348bb9ae	Restore afterimage color
+56ff1df1af4114fe	========================== Ground Sidekick Plus Ultra 1 ==========================
+570a2e0ff64b70f3	Summon failed
+574b6273e2a9e83d	========================== Air Special Quirk 2 Charged ==========================
+574f844188b27920	========================= For Combo =========================
+57825ad96f7dfbbf	========================== Ground Quirk 2 ==========================
+5797755b00e3d586	Stick-input Quirk 2 attack Air while grabbing
+579903f1e02888db	Bomb catch blow-away
+57a181b12ef5239a	Rapid ascent
+57b4c780843dcaa8	Play tracking animation
+57c4d7d6ce3f8044	Exclude transitions from Run, since Idle is already playing due to blending
+57e8eb65fed367bc	Wall action branch
+582d72a11e4907eb	Disable full break-out
+5852339585ec07bf	Even when the AI combo settings say to hold the stick toward the opponent, movement looks off, so force the AI to move while facing the opponent
+586d9824a6d0bcc3	When hitting a wall at a fixed angle
+58754ccc1f215796	Ground PU 1 attack 1st hit
+58a5b59dc281d740	Gadget animation
+58c461f7afde0545	Loop until the attack connects or the animation ends
+58d9eca37fe9ccc0	Fire projectiles a specified number of times at a specified interval
+590bae82f97071ef	Accept input until the time comes
+590d7cd7827119f2	=================Ground Charge Quirk 2=================
+592a6fc56b55a944	Whether the distance to the ground is within the valid range to transition to Dive
+592ce657e0b003a1	Plus Ultra 1 Ground Kick-Up and Heel Drop
+59388a9d89a5fe65	Unguardable Attack Ground Coroutine processing
+593a47ed73a5a51d	Plus Ultra 1 Ground Upward Slash
+595298780870ac63	Plus Ultra 2 Ground coroutine processing
+595f49fda6e6a9a5	Faint damage
+596ade1d04420da2	File-local variable definitions
+597248063d2e60ce	When the kick lands, make the move direction horizontal to send them straight sideways
+597345c373337603	Change the animation speed
+597b05e2048987cb	If it cannot sink into the ground, start bounce processing
+597eb4ce8ece5580	Restore animation speed at the step-in end timing
+599bdd3ed7806d83	Replaying many times causes stutter, so the upper body is only played at first
+59ace485257b31dc	Probably not needed
+59bbaf5dc481cfe2	Attack kind setting
+5a18d7554cdc68bc	Shooting end
+5a199bc877f7ae2b	Change switching time
+5a1aa9a15b416380	Special Melee attack Ground Attack
+5a234e42626c0c10	Hit slow start
+5a3605521d54145e	EX Action Attack Air 1st stage
+5a3da84880f0ee6b	Rush speed when passing by
+5a53de80dc336066	End upper body animation and virtual action
+5a9e3d45250822da	End if the projectile is dead.
+5ac2ebd6db45b7cf	Knockdown state
+5ac6f2f803e25828	Circle around after counter
+5ac7a47479ed12e8	Quirk 1 attack Ground Eat just one
+5af37d638bcec7d6	Quirk 1 move state
+5b0e633a0e4f6032	Air Melee attack 5th hit Fa Jin
+5b112d4eb2981a8f	Quirk 1 attack Ground Follow-up end
+5b380596977028a3	Attack in place
+5b4501f8c2b5a0d2	Jump start
+5b538ed2e2de0764	Dash cancel, Melee disabled
+5b5b048f50e76a92	Bomb catch hit reaction
+5b5fff3dd3750b25	On successful compression
+5b765217dd071074	If AI, auto-track
+5b7ff0b54632bbdb	Left hook -> right slam coroutine processing
+5ba27d51a21baa71	Butt attack damage
+5bdd40dd086f6bd8	Ground Rising
+5bfafb4935425589	Plus Ultra 1 Ground 2nd hit
+5c14df4441c90309	Spawn the catch effect only once
+5c1a60ca1bddeaa2	During Rising, use the same as max charge
+5c27fbba0df031b1	Wait after warp
+5c4321b7e67eac2d	Target offset setting
+5c693e67331b0fef	Quirk 2 Ground Rising 2nd hit (hundred-hit punch)
+5c7e4f7bfa0bbc4b	Horizontal movement
+5c8d64989e45a67f	Transition to the second-stage attack
+5cb0f33d218ecff1	Get move direction
+5cc3cca596cd4738	If the attack hits, perform a dive action and go to the PU cutscene
+5cf03709ccf1f610	Quirk 2 attack 1st hit
+5d0759a9333a75bd	Fall
+5d182d6f9ac72adf	Quirk 2 End
+5d2e5d3015168f60	Air_MoveStopDistance        = Attack.GetAttackParamAsFloat("ExUnique2.Air[0].Speed Stop Distance")
+5d30d21ace2e899a	Quirk 1 attack Ground Wait
+5d419bde8cb3861c	Ground final hit
+5d4971049cc522fa	Transition check
+5d5fadc5ab6da4cf	Go to the Idle motion
+5d87083e227a58a1	Derivation
+5d944eb832fe2179	Quirk 1 rewind state
+5dcd7bbb4ab650a7	Wait for PU 2 Begin to end
+5dd7aa04c93fd228	Air Quirk 4 Beam fire wind-up to fire
+5e19505d3c85d1e0	Quirk 1 charge attack Air 1st hit
+5e3b5656f416e1f1	Wall dash transition disabled time
+5e7bd31ec3888054	Wall bounce state setting
+5e88850c621645e5	Restore afterimage color
+5eb8c5b06b00c5ae	Jump start check
+5edf2e534289af4c	Wait 1 frame from motion playback to position movement
+5ee13eaf0896b93b	Hardening effect end
+5eeee4c2583ace09	Air offset
+5f0886771bd09ef9	Tetsutetsu-only Steel state break hit reaction
+5f185bd82b197dc6	A Sidekick with catapult attack rights transitions to Sidekick standby
+5f2110af9013ffa0	Special Quirk 2 Ground Weapon creation (charge display)
+5f327ec3da8ea92c	Lower the hit flag at the time of the grab
+5f35d2e0dcd01832	Melee Air coroutine processing
+5f3b0e578b5394ed	Restore to not using Tokoyami's input
+5f4c157c3681b500	Align position with Tokoyami
+5f77dc8fdd96eec5	Spawn so that there are 2
+5f873b71176e6246	========================== Melee ==========================
+5f9a05b5b5172b63	Zigzag ground movement (recursive)
+5f9aac2d5568213b	Special Melee attack
+5fa749b2a0186bc9	Maxim display
+5fdd01a8f08a4f9d	While Air grabbing
+5ff95987927213b6	========================== Unguardable ==========================
+60189623630e796d	During Rising, everything is Just Meet
+601c1b74405eb712	Quirk 1 Ground 3rd hit
+60310c98b9360ad6	Set Inertia (end) performance
+6047a41dd45cea9c	Quirk 2 Air Tape shot
+604caf0c80016191	========================== 3-Person Simultaneous Cutscene Plus Ultra ==========================
+6058c2b2465776f8	Counter attack
+60694fc91a10a0d6	Derivation check ---
+606f144fcfce0027	Floating Melee attack 3rd hit
+609ad579fd13dbac	If the attack parameter used is for Dead Mode, cancel Dead Mode
+60a1005be6a88f26	Return
+60be2b40c901262c	Ground Quirk 2 attack Flurry
+60c99eff75b1980e	Ground Sidekick attack Finisher attack
+60d8d7b2a7c076fb	Appear
+60daeab3a2113fbb	Quirk 1 move-wait state
+60e00664de1b2b0c	Set the camera tracking rate
+60e78a3e8359f3c0	Step toward the opponent on the frame after the animation plays
+60efe198e76a483f	Ground coroutine processing
+60fbd49f977e06b7	Ground Directional Melee 1st hit
+6120aeb081c69417	Offset setup
+6160cb56442648d8	Hold the button for consecutive throws
+6162b9195fa0b912	Place the root point on the wall
+6164d12188c9b49b	Post-swap recovery
+61745a15ae208151	Return To Normal setting, play animation
+61993d28e897e01a	Usable in both Ground and Air
+61b41cba7c548e45	Zigzag air movement (recursive)
+61eeaa347818e7d9	Forward-moving attack
+6201b823fdc36bc8	Attack type setting (move type name, Ground enabled flag, Air enabled flag, Ground attack type, Air attack type)
+621511c0b9cfc74d	Downward throw
+62237882fd4b6332	Dizzy after getting up
+624a46df139d1252	A fixed time has elapsed
+628e87b012b3b70e	Rush start
+62cd407f0c7fdd0d	Quirk Rising 2 attack Air 1st hit
+62d0292a5d32ba96	When AI-controlled, stop moving a while after the opponent dodges
+62d5fe6ea3aaeaba	Quirk Attack 1 Air 1st hit
+62db0ec606a7e79c	Graze hit
+6318a5c3279abcb5	Slight tracking to the extent that it does not move
+6328ea284089c4da	Enable waist rotation
+6328f7a4301f19e8	LastTransition        = Attack.GetAttackParamAsFloat("PlusUltra1.Ground[0].Sharp Ascent.Speed Change Time")
+6333e048a3069b0a	During Rising
+6333f94bd8fbac44	Air Quirk 3
+635af674c142be75	If over the limit, delete the oldest one
+638c4ea4a75b873b	Dodge resistance tracking
+63a9ca88216301f6	Reset stick input
+63c4597d927e3d99	Turn update
+63c902d2c7daebee	Time stop start wait time
+63d8f43c5bda77d3	Attack
+63fbb8e31b2ae474	Ground step movement
+6422df1950a96266	Load Json parameters
+64316374bc1a152e	Horizontal movement
+645575d0e738b002	Pitch angle rotation control
+647d5f0d01c6b123	Ground jump parameter setting (default is Ground)
+6483471c480d0637	Determine whether it becomes a burn bounce for damage
+648470258db229b0	Ground Unguardable attack
+6485370cabcf310a	Fall control OFF
+648b2af970c5d8f2	EX Action Attack 5th stage
+648d26a98c0419b3	Waiting for swap
+64d2f3c3b22c3e4c	Assuming AnimEnd is not fired for Loop, wait for End's AnimEnd
+64eeffb5d3ec7bf4	Shift to VirtualActionJumpRise
+64f8d1c38e2661db	PU Attack 1 Ground 2nd hit
+652d0b4e4b3bb601	Lv max or stick input, attack immediately
+653ba1587c93968a	Branch to Quirk 4
+65417e4c0e45b5eb	Play the sequencer
+65470f4119f1d83f	Ground Guard Cancel 1st hit
+656147a970e8ccc3	Directional Melee attack Air coroutine processing
+6584e48bd59dff24	Delete if the projectile remains
+65a158e15e32a84f	Affiliation
+65a820015b3195e9	Calculate the rotation amount from the seconds per revolution
+65af5b1e97db4aaa	First update flag (called from the source at attack action start)
+65b0ea55c15cd727	Air Directional Quirk 1 1st hit
+65ccc110a6aa7849	Restore the animation speed to the original
+65d1ee63e42ce82a	Directional Quirk 2 attack Ground 1st hit
+65f49fd5d38b7948	Special Melee attack Floating movement
+65fb0be053ff38c0	Initialization
+660e71196676b35c	Air_InitialSpeedV = Attack.GetAttackParamAsFloat("RescueSidekickAttack.Homing After Tracking Ends.Initial Speed (Vertical)")
+6611250ce7c836d3	EX Action Attack Ground Coroutine processing
+6666c781c341a8cf	Quirk 1 charge attack Ground coroutine processing
+6685ee22784261a7	========================== Air Melee ==========================
+669be989b1dedef7	Melee not allowed
+66ba98640d27ee79	Change attack parameters
+66d23332c16b65bd	Play entrance voice
+66dbaedc3f05ab53	Play voice
+66e76b314f35e2aa	Ground Target Combo (1,2,3), Quirk Move 4, Quirk Move 1
+66fbc63a7119f7d2	Rising movement (Dash)
+6712e60cca25b9f9	Shift to AirDash
+675e6799c95f0784	Dark Shadow mode Quirk 2 Ground
+676284614faadaba	Get the next target vector
+6767965560df7b55	Derived move
+67745d475d05d4f6	Invincibility start
+67a7de9d51e51623	Plus Ultra 1 Ground 3rd hit
+67aa135dc1e1a079	Special Melee attack Ground Step
+67b7f12388b9265c	Restore the animation speed to the original
+67cab3791b9aa146	Determine the random projectile appearance
+67db7cf6051e2be9	Quirk 2 Air 1st hit (kick down)
+6805c13789036348	Perform the same callback as the actual IdleAction
+6810bb52a584df9e	Minimum check
+6818ca73bea9951d	Opening after rush
+6821368b14f5eb9e	After the minimum time has elapsed
+6837963e60f89880	Switch to attack motion when close
+683c40946b504e4f	Blow-away
+68456b6eff6f4e59	Projectile spawn reservation function
+6866271c16fb3543	Consecutive attack
+68a3ed90fbfd3c97	Change hold animation speed
+68de3aed339117b9	Recover
+68e31be0be968be3	Turn wait processing (commented out because it is used by Ground Melee attacks)
+68f23c10a5296ee8	Land
+68fbdfbea03d802e	Plus Ultra 1 Ground From Palm Strike to Roundhouse Kick
+69182f36092b9c11	Brainwashed hit reaction
+6929f7caaa631146	Decide the spawn count by looking at the state
+693ae787d9a2ad56	========================== Ground Special Quirk 2 ==========================
+694f35554e66ac8b	Air final hit
+6960a52d6345c62a	Action script load
+6976d28bcc23451e	PU 1 Ground coroutine processing
+69bee4ab1e0719c0	In the Air, this Sleep transitions to DamageFall, so wait for that processing and then judge whether it is a stun on the ground
+69feb6a1da7efe31	========================== Ground Melee (Charged) ==========================
+6a02a2227fcc0d3f	Homing Break release
+6a3c7a121a073030	Normal control permission setting (in the end it means until the end of the animation)
+6a59f40623cd3911	Quirk 3 coroutine processing
+6a7ba1b94ca519de	Fall transition check
+6a8316b2a6b40946	Turn the system-set cancel settings OFF for now (they are turned ON again from Dark Shadow)
+6a844feb4a20b036	Forced end
+6a9f52c81141de9e	Tracking processing
+6aa5dcda97b91291	Continue character Hit attack
+6ab2db0a352e00cb	Quirk 1 attack Ground Wind-up
+6ab30f5c23d826a0	Special Melee attack Air Fall and slam
+6aba49ebde9ea2db	Quirk 2 Ground (Wyoming Smash charge)_0
+6ac3d370448c74e4	ActionAttackExUnique1 for dummy
+6adf540a948ec096	Damage animation setting processing
+6af30b4575cf3d04	Wall grab state
+6b08a01c145b0000	Quirk 2 attack 3rd hit
+6b0bf62df50a7883	Set wait time after entrance
+6b1371a135792ad4	Use the 3rd-stage effect for Rising
+6b201b9717f3bbc8	Air dash end transition check
+6b3b4f4c1af6107f	During Rising, guarding derives into circling around
+6b5779bcfc7ad623	VirtualAction end processing
+6bc36fa2b6f3c170	Clear Pitch rotation
+6bdd0e586aa04dbf	Speed setting
+6be24c01f844da6e	Guard Cancel Attack Air 1st stage
+6bf7465b68ded879	No rock replenish
+6c0c562be84a25f9	Kick standby
+6c160da2a551cb2a	Stick-input Melee Air
+6c5ec7f7b93174e8	Voltage
+6ca6aac2846a98ff	Reset the jump height rate
+6cd73133cdf681d1	Cancel mesh transparency
+6cdbee86e840373a	Put Tsuyu into an Air state
+6d31b043b8b0788c	If the attack count is multiple and the previous attack missed (except the first), check for turn end
+6d3a6b395b603b4d	During throw
+6d47461fca813a0e	Quirk Attack 1 Air 1st hit - during Torque Over
+6d4da52621c6ac43	Air Quirk 1 1st hit
+6d9a341b8994f767	Quirk 1 attack Air Recovery
+6dd16e259de9ee7c	Cancelable with each Quirk
+6dfd327354aea15f	Quirk 1 Ground 1st hit
+6e29a8b1bb007964	Action script definition section
+6e450062372e12ee	Enhanced unit 1
+6e506906283ae5dd	Register animation to table
+6e52795ed6b53e0b	Shift to JumpFall
+6e881c94d7b063d6	Pull
+6ebef20401723f01	Guard Cancel Attack Ground Coroutine processing
+6ecf55b62b100433	Caught damage
+6f201b8220ae86e5	If the line is clear the attack will probably hit, and it is close range only, so do not search or move that precisely
+6f2287b60c4bc37e	Camera follows with a delay
+6f2deb2b52a89a43	Cannot reuse until landing once the rocks are gone
+6f36a8a80f4b3abf	Use a special selection method for specific AttackTypes
+6f3c32ec8e7d5336	When it hits, switch to a homing projectile
+6f40d9e2ea4797ba	Disable Air Special Quirk 2 until landing once; for when not disabled by Return To Normal
+6f79055d4c0321e0	Counter success
+6f855dfe009ec756	Get current speed
+6f9c9229e24c354b	Second stage
+6fc4de31791b4f8e	Sidekick Attack Ground Coroutine processing
+6fc6348abcb218a3	Quirk 3 attack Ground coroutine processing
+7042d44fa7f6e9d7	Charge toward the opponent
+704d2cae27d9f710	Circle around
+7069094fe84324b1	Motion is random, box-gacha style
+707d79cc8c171408	Create the specified function as an action coroutine
+709f5cea7953c41b	Stick-input Melee Air coroutine processing
+70bb5189e813b850	Turn the body toward the move direction
+70c564011a4f9ff2	Cancel action setup
+70df522587560eb9	Air Directional Quirk 2 2nd hit
+70e1fd46af10ce4c	Face a fixed direction set per stage (to match the light direction)
+70f262e2ecb46065	Does not consume Fa Jin during Rising
+71019be2b0cd234b	Best Jeanist PU-exclusive restraint
+7102bf8322b4e590	Wait
+7107f06734f8e0e9	Air state setting
+71110e83a592d7d9	Vertical movement only when the attack hits
+711bb3bb33ed11c0	Overwrite the animation blend values
+711c341d6a2f67ec	Check whether there is input when hitting a wall or character
+7146f61388bbeadc	Create the specified function as a coroutine
+71578e3178cf0c0e	Ground_MoveStopDistance     = Attack.GetAttackParamAsFloat("ExUnique2.Ground[0].Speed Stop Distance")
+7179a3e0bea98220	Erase gauge (just in case)
+719b26593ca18c4b	Delete spline
+71bb058485e18a23	Override the get-up Coroutine so invincibility is not set
+71d7d4ba43f133a6	Quirk 2 attack Ground Capture
+7208cca0c822a3ca	Return to the original from the paper-limb state (normally not reached here)
+721b7d84281bee93	Cannot move to kick branch
+721d94de377faa91	Loops exit from AI
+722cecbeb5540cb3	========================== Air Quirk 2 Charged ==========================
+7247712dcf2e0fdf	Anchor reel-in
+726491685e5dd96d	Weak damage
+72691d1ea81bc5cf	Special Melee attack Ground Follow-through
+728ed1b235b0bd49	With front detection, the parent goes into Knockdown before damage is passed to the sub-character after taking damage
+72a58e15a66b4be4	Ground Directional Melee attack 1st hit
+72bd45a09a590117	Special Quirk 2 attack Ground Attack
+72d751bfc27a11d2	Consume random number
+730e36df73d7046c	Change animation speed between normal and Rising
+73331cfbd82f427e	Start moving forward
+733ca0c372f9e445	Air Directional Quirk 2 1st hit
+734b89d9b81e354a	Quirk 3 branch
+735157998f234dcf	Ground Stick-input Quirk 1 attack 1st hit
+7358ab5aa906fa0a	If landed, change to Ground state
+735ebdbdf268a618	Quirk 2 charge attack Ground 1st hit
+736c0a248028260d	Gender
+73a0e4bb2471dbd7	Sidekick Plus Ultra 1_Third-stage headbutt
+73b0dec339ffe5fc	Fix random effect
+73c9c519a10f4d6f	Play end animation
+73cd017ce954a6e0	Left hook
+73ff9775751483a6	Shift to ParkourWallDash
+7487dc3850ca3c8c	Currently not dashing indoors
+748a4a371cd61f20	Various settings for battle
+7497c95657dd94c8	Wait for fall
+749ae45e3cef179f	Hit Cancel setting
+74af3566a64a6b75	Play end animation
+74b18a2ca9073a19	Erase gauge
+74c5a6edefdd7949	Unguardable Attack Ground 2nd stage
+74e2c171681f0445	Attack after Air anchor movement
+750113b6fc9fb67d	Full-screen attack
+752554efcd186a90	Quirk 1 attack Ground Cannon spawn
+752faa193e49974d	Target offset position setting
+7533109572b3645e	Quirk 3 attack Air coroutine processing
+7534e4798578acea	Reserve projectile spawn
+75443c05075a3495	Quirk 2 attack Ground
+75489a47a64ae674	Disable until landing once
+75569eaba9ea8097	Reel
+7572023428135dd5	Change the ground check from before-loop to after-loop
+7576a221a500b7af	Start dithering
+758b0ce03e0fcc02	Hero Landing (Ground)
+75a236a8f660627b	Tearing follow-up
+75bab6fe7922f584	Disable Air Directional Quirk 2 until landing once; insurance for when not disabled inside the coroutine by Return To Normal
+75cff9160f0d7596	Sink duration
+75da6354e6643e86	Air 3rd hit
+7614bf9c64c6ba4e	========================== Special Quirk 1 ==========================
+7615e7dc8654f08d	Air 3rd hit, movement value when blocked
+762b5be6d7f4eca1	Startup deceleration
+7636e66c5b4515ea	Disable Air Directional Melee until landing once; for when not disabled by Return To Normal
+763fadc7e7381392	Assign 1 if not specified
+766b1476eee9bc92	Air during normal
+76a52be6f8e3472d	There may be a time before re-enabling
+76cbffb1b24605e3	Wait for loud noise state to clear
+76e398123b88ccf6	Delete the first one
+76f2eb604ffd2947	Shrink push collision
+76f82d24ee03831e	Ground Sidekick attack Attack
+7702443db2a5429b	Turn the body toward the opponent
+7733834d80f63e79	Pre-Rising cutscene processing
+773d675e93aaf375	Finisher
+7756a7eae4c86604	Cancel transformation
+7785cb8d705a45a0	Quirk 2 attack Floating final hit
+77a75b1d56990f8c	Air 1st hit
+77c1cb151d0ccba3	Update Return To Normal, check enable setting
+77c647de2276e723	Charging
+7819032508667e7a	Reaches the maximum step speed
+781bdb6dc0574d97	Kick up
+782fc05ff53ed97a	Super Plus Ultra Ground 1st hit
+784530f625db3207	Change the height that can be reached depending on state
+78563e002e7b0080	Change tracking movement flag
+785e95fbac2e8e6a	Entrance animation setup for 3-person simultaneous Plus Ultra
+7863af6ae0506e6b	Directional Quirk 2 attack Ground coroutine processing
+7864295499a112ac	Idle setting
+78815cef80e356d3	When canceled irregularly by a Guard Break or similar
+7896042c11092ad5	Stick-input Quirk 1 attack Ground coroutine processing
+78975ce1b68f436f	Air Melee attack 4th hit
+789de60dd69ffa19	Brake
+78a5c96796a197dc	Rope effect
+78e2ed59c38cce1d	It reacts as a hook point for the black whip, so delete it here
+792d1c06bc196ee6	Rotate to turn the back to the opponent character
+793431d2fbcc59e2	Clam start
+793da9be345d622d	Play the gadget animation
+794244d2150ffea1	Kick follow-up Off
+7947cbb19f2bfa58	Get parameter
+79a39d4acf36bcf6	Spawn effect immediately
+79ca7f5e00c0b256	Retract the black whip and go to attack motion
+79dbdce3f968dd07	Equip the amp
+79e2acb35213807c	ActionAttackMelee (pseudo dash)
+79fed41a90e36253	Delete once the measuring tape finishes winding
+7a438dca529c9d84	========================== Air Charge Quirk 1 Charged ==========================
+7a520b12afd75f93	Different from the proper naming, but done to get it working temporarily; maintain after January
+7a735965b04b98cc	Run end transition check
+7a816f64d3cdb83e	========================== Directional Melee ==========================
+7a98054fc42ff1b2	Quirk 1 Re-charge by additional input
+7ab0597b18757cb7	Clear the offset values that were set
+7ac597283c718930	Loop count in the first Change section
+7ac72ce640d8fb44	Unlike Ground, the sub-character's position is not fixed at the moment of the shot, so check from the source side whether the motion was taken
+7acaed06b389d159	Pull-in shot is a bit slow
+7acb0babfac4deaa	Plus Ultra 1 1st hit
+7b1603b47eb473c7	Play grab motion
+7b4a6738954807be	Delete the current coroutine
+7b6844170d870989	Shift to Idle
+7b6cce5f71b672d0	Enhanced Quirk 2 ground coroutine processing
+7b70ef71b93501af	Transition to the second attack hitbox
+7b7315d6f088a702	Roar (half HP)
+7b73f337996989a8	Branch to Quirk 1
+7b76dd06f7eb7b81	Action start function; made a function variable so it can be overridden by each attack
+7b90a144598cc4e3	Turns around in 0.5 seconds
+7b90fc36e1ae179f	Set speed in the second Change section
+7b91ef8fe6c47d5c	Sticking damage
+7bbc50f21e7e9d2a	Ground parameter setting
+7bcfd286b1d55707	Re-tracking setting
+7bd96ccb12559a3d	The move has ended, so enable Melee attacks
+7bdf75ac430478ba	Air loop processing
+7bee5dac0f561172	Vertical speed setting related
+7c1d67f197d997a4	Air Special Quirk 2 1st hit
+7c236e9d3fbbe3c9	Floating
+7c2e3dfd3b36a7a4	Start call sign animation
+7c2ea00a63f5ef08	Floating state check
+7c3883b7cac1d65d	Update pitch rotation
+7c428a6c3f1453c7	Initial setting to maintain the speed feel of the previous Air action while allowing stick control
+7c4b61d35432617b	Burn bounce
+7c7d6ceac59a0ace	Connect tether
+7c85a82b95c8aacd	If AI, determine whether to advance the combo
+7cb05b9f63da7c1d	Remove invincibility and return to Idle
+7cb2d7a312918ffe	Minimum time setting override
+7cbba66b7252fd32	Behavior change processing at ChangeSection
+7cbf2e90ebc80f5a	Air return without anchor pull
+7cda9ae0bfb01d19	Action start function
+7ce0c2cec6e5cd76	Character's descent speed during Ground end motion
+7ceced6852f5d0c1	Cancel when the max count has not been reached
+7d0204ac42cf78df	Counter slide (on success)
+7d1d517da176cf94	Left and right
+7d2ef2b7da5bff4d	Change the animation speed
+7d57ea667d7229e4	Ground Target Combo starter, Quirk Move 4 Finisher (without counter attack)
+7d93ffaba0e36c89	Reset long-press time
+7da49923dadfeee3	Enter the value obtained by subtracting the frame-0 position of pu101_TeamPlusultra_pl04_1 on Deku's side from the frame-0 root position of pu101_TeamPlusultra_pl04_1 (in other words, the offset position when Deku is at 0,0,0)
+7dc71f3a69278a4b	Get-up invincibility setting
+7dd191e48957b4d6	Loop end time expired
+7dde58dc67c912f5	==========================  Ground Special Melee ==========================
+7def1eaac99b503e	Plus Ultra 1 Ground Horizontal Slash
+7e13eef738ea8501	Strengthen movement amount if branched from Quirk 3
+7e2a9677b004baa0	Action setting that enables Air Melee
+7e4c918b89270857	========================== Air Quirk 1 Rising ==========================
+7e59d92c1298746d	Grab throw damage
+7e64a72b97afbc96	Determine whether burning for damage
+7e7752331d3aea06	Just meet
+7e941c080e82e6b5	Battle item lockout setting
+7ea8011e51a368e6	Bewilderment damage
+7ea9d2ee16539eed	Quirk 3 Vertical swing
+7eccdd02ec0da3dd	Directional Quirk 2 Air coroutine processing
+7ee2cf2f8730ab93	Quirk 1 attack Air 0th hit
+7ee63c8bfe500e6e	Sidekick Plus Ultra 1_First-stage headbutt
+7eeb456b8332224d	Super Plus Ultra Ground 3rd hit
+7f050b432f388193	Kick follow-up flag On
+7f074bf30487a6b0	Air jump parameter setting
+7f23480eec573ffd	Respond with a different projectile so the warp Tag projectile does not spawn in the Chisaki 3 fight
+7f3af2fa667c7e75	Sleep() to match the sequencer timing
+7f8154c69cfc854a	Quirk 2 Ground
+7f9e7dd02d24a6aa	Battle start
+7fb2e821c286b126	Play the start motion until the animation ends and it is placed
+7fba3ba021eed339	Left/right stick: left/right attack
+80226f9147f24659	========================== Ground Unguardable ==========================
+80281f3825c1c840	Ground charge
+802ac0f6a8a4f338	Return, since transformation during PU is handled on the transformed character's side
+8070cedcafc6281a	Extremely large value (not re-enabled)
+807a5d769a4130ab	========================== Quirk 2 Charged ==========================
+808f2f2e3983be40	Speed setting
+809639b3272479a0	If the attack hits, guarantee a minimum time for the attack to persist until the cutscene starts
+80c005b88a615ea1	Ground Quirk 4 (up/down)
+80d1bce8895697e9	Deceleration while turning
+81057751a40d7c15	Tag PU's OnBattleSetting is not called, so call it in BattleSettingLua
+811273fca29a9077	Hardening effect start
+814c384674fc9951	Derivation check
+815307d95c686204	Invincibility end
+815f72eccb3a7db8	Plus Ultra 2 Ground
+81627dea64dea3c3	Only the first one has a long input window
+81657a17316a83dd	Vanish
+81ace023a62f61a4	Plus Ultra 1 Ground Finisher
+81b83b2efa10c4f5	Touched the ground
+81f03559dbcb1841	Special Melee attack Air Landing attack
+8214f5d4d717fce9	Check whether the attack connected, and if so move away from Tokoyami
+822d20935568e2e1	If cannot transform, fire syringe
+8250168c8d097ffd	Ground Stick-input Quirk 2 attack 2nd hit
+8259119465ffa799	Disable Air Special Quirk 2 until landing once
+826704a9eba8ea57	Deleted in case the Montage did not play until the deletion timing due to damage, etc.
+8299a461b49cbc9c	Dark Shadow mode Air Quirk 2
+829d1e80e88deb18	Cancel Dark Shadow mode
+82a2cb5737f846f7	==========================  Air Special Melee ==========================
+82a486316f5a71ea	Turn around; read the intent of pulling the stick back and pushing it the opposite way
+82aeb63cff42e13f	Tracking processing (sa040_AttackUnique2_0 & sa041_AttackUnique2_1)
+82d989922388a51d	Quirk 1 attack Air Rising 2nd hit
+82decb0af61517ea	Quirk 2 Ground 2nd hit (hundred-hit punch)
+82f066d815a5a49d	Teleport behind
+82f5297e49a324b1	Reset move action
+82ffafadb8f03e05	Landing deceleration
+831ced4fb2008a8e	Quirk 4 Beam fire loop
+831d4e64c0438eeb	Accept additional input
+83251872179d80d1	Ground 2nd hit
+83698c326294102a	Start get-up processing
+83ac729a06aaafe0	Accept compression release, determine after a fixed time; actual disappearance is after ChangeSection
+83b145066192b595	Forward throw
+83b2a64f6b96b4c0	Update special idle motion
+83d7eedc5f3e4ffa	Wait until the cut-in finishes
+83db08ee9be89670	Toga's Air Easy Combo after transformation; always start from Dash
+83eaf38f37a1df82	Fire wait time
+83f4e04f2796e7d0	Quirk 2 Air 3rd hit
+83fae91b6131ed60	Warp to the sky
+841ffc71efff541c	Unguardable
+84302a7e6c1a4709	If it causes a stomachache, cannot proceed to the next
+843273d9fff5c60a	Special Quirk 1 attack Air
+843f46f117cab919	If caught, throw it back
+844e75a15b94e492	Quirk 4 Spinning charge
+84665a0df33c1843	Change the projectile fired when the wing power of Quirk 1 reaches max
+846bf04f030f3b88	Move forward when there is no stick input
+847a906868886840	========================== Directional Quirk 1 ==========================
+8484d8c01bc9734d	Ground-tracking spikes
+849378e92381e4bc	Knockback setting
+849f5cde0be7c47f	Initialization (changes depending on whether hardening is active)
+84b32aa7c968cb05	End of Ground hold movement variables
+84d6705745e762a1	Re-grab for Finisher
+84ddaa4a1858c1ac	Get angle to the ground
+84e1c01b40cf3250	========================== Ground Plus Ultra 1 ==========================
+8501c52ab19ec781	Enable stick input after a fixed time
+850ccad5a734f217	Wait for warp
+8521db2b7477cd57	Stop the knee strike's movement value
+854ca9300eb9ebed	Transition to VirtualFall
+855311ff4c972e2b	Stop tether
+856ee150d4f1d3a4	Shift to ParkourWallJumpRise
+857e3ee21d484a0e	Landing attack Pursuit
+85b5c44191fed6c7	PU 1 Ground coroutine processing
+85b8ca2ece75169b	While gathering light with Quirk 1, the idle motion changes
+85d10ca43bc36cc5	Match the playback rate of the Dodge blend space set in the UE ABP
+85de329a7a2a3c74	Put into fall state
+85f276d5f488b2ff	EX Action Attack 3rd stage
+85fdd2f3e5eaad2b	Explosion
+860e893c947b1625	Meat reload
+860f259aa9f301cb	If in the full break-out state, restore
+864293a152974954	Special Quirk 1 Step in
+864ca4f92c3b9dba	Ceiling bounce damage
+86551b9b90001a7a	Air Sidekick 1st hit
+8685b0f53b8e774d	Shift to VirtualChase
+868a900a4ab82a86	Delay processing from when the button is released, or after stretching to the max, until standing up
+86fd1d680ac407f9	Air Melee 2nd hit
+8723a69257a8f3ac	Sideways movement
+8763627d31ea6210	Invincible
+876e5be66429d077	Sleep hit reaction
+87ab19f2f2a148b3	Set as not tracking
+8800e38d98e50d8b	Whether to make it a Torque Over attack
+88133f9701127556	Quirk 2 Air Charge
+881d61929519d4cb	Release fall state
+88428adf2f1bc697	Set to Ground state
+885f1ff66d5cf55b	Sticky bounce
+8892405b88471424	Wait a little (to aim at the opponent if they veer left or right while moving)
+88dd0bb9f8ad6507	If it does not hit, change the animation speed and end
+8907bcb67082e786	Special cutscene Super Plus Ultra Sidekick attack
+8937ef608a0941b3	Air Special Melee attack 1st hit
+896426389d742526	Action end function; made a function variable so it can be overridden by each attack
+897d124d97bde896	Detect additional input
+8980aa718100ceb6	Deceleration processing
+89c1df6744ccb160	Play dedicated tracking animation
+89d34724d90def29	Transition to the next combo
+89f2943bad078baa	Quirk 1 anchor launch
+8a174c37f925d250	Check that the attack lasted at least the minimum
+8a348cc747646859	Release root motion movement suppression
+8a5e8c212489fbeb	Return to loop step
+8a92a2a98d6cc65b	Afterimage color change
+8aa1628a6a2b6194	Combo transition available timing check
+8aac40a550a5c821	Sidekick 3-Person Plus Ultra Attack Ground Coroutine processing
+8ab221062ba22672	Reset time for the rotating landing flag (only valid when set)
+8abda720258a6674	3-Person Plus Ultra Ground Coroutine processing
+8ae8ab40dcf15464	If a while-moving dash is done during a normal Dash, the initial speed makes it look like sudden acceleration from the reduced speed, which feels bad, so changed from (InitSpeedH - LastSpeedH)
+8afbf81aa29336f2	Sink damage
+8b2966e5dc7b2e72	Keep some of the previous speed when turning around
+8b349175e79c7ed9	Disable Air Quirk 1 until landing once
+8b5556c98656f20d	Align the playback position with the upper body that is already moving in the move-while action
+8b83bda6424e434a	Battle end processing
+8bc578bc33e18e8a	Reaches here if the stick is not tilted, etc.
+8bc9a10aeb2ac7cd	Wall pass-through end
+8c112026cadc5e2a	Plus Ultra 1 Ground Knee Strike
+8c53d551b0346b0e	If spawned, move it toward the center
+8c921beea71554a3	Normal or Rising
+8c9ceb89d596bde2	Air Special Quirk 1 attack 1st hit
+8cb64d69c0715065	03 Single shot to the left
+8cc810e2bf589750	Json load, called from the VirtualActionControl side
+8cd3e5a048092145	Uncomment after porting Kurogiri
+8cfff2fb2ee88566	Change projectile settings
+8d1bf70f23c52cd1	If the Air throw loop has ended and it is on the ground, change the motion
+8d209d026ce65577	Ground Directional Quirk 1 attack 1st hit
+8d3dedf4cfce5cf7	Stop all speed
+8d4105660671f994	Look toward Tokoyami's input
+8d5ad32918eefa0c	Wall kick
+8d6b22796b93d0b0	Attack cannot be canceled
+8d90cda7d97d9b47	Pulling the stick back and tilting it opposite the character's facing = trying to move in the opposite direction
+8d93fee8ffbb81f8	========================== Ground Quirk 1 Linked ==========================
+8da2c9946f8f795d	ActionAttackUnique2 (pseudo dash)
+8dc73106b8463f38	Voice the cut-in voice line
+8dd06c795400491c	Bounce backward off the opponent
+8ddaa726c9687406	Prevent move use until landing once; for when not disabled by Return To Normal
+8de4ce4a095ae7c3	Attack script load
+8e0defd3b616a51a	Special Quirk 2 Ground 1st hit
+8e2aceb34a1d0ae0	On enhance end
+8e453134107d8b86	Written in Common because Charge Quirk 2 uses the same thing
+8e67e6db331e6d4c	Ground anchor movement
+8e8c9b47f4a0cbba	Quirk 3 Ground
+8eaeed5e47c6c9f5	During Rising, dash startup is faster
+8ec6d194b7ab8d6d	During dash action
+8ee1c7cccc8ad9f5	Ground Quirk 2 loop
+8ee3297ab39acbc2	Fire if there is a projectile
+8eed6f76e016ff2f	If the first hit connected, use the zero-gravity hit reaction
+8f108345655b1289	Animation and jump performance settings
+8f42c5bcf154774a	Quirk 1 attack Air
+8f5dd6e2d0906afe	Quirk 2 attack Ground Finisher
+8f5e97b9342bab9d	Turn stop
+8f6a6172f9499842	Check whether it has looped for the maximum time
+8f840363105e99d6	Ascent roll (Ground) / Descent attack (Air)
+8f8c6aa875e08eb7	Air Stick-Input Quirk 2 attack 2nd hit Enhanced state
+8fcbf296edfe8dea	Unguardable Attack Ground 1st stage Rising
+8ff9e3d633b6b283	Wait for Rising to end
+90105b052f5f1e43	Rising dash
+901611c221add41b	Attack lockout setting
+903c005e7a7b5d2e	3-Person Plus Ultra Ground
+903ff4ba3d35eae2	Make the illusion perform a different action
+906ae60168d90f29	Quirk 1 attack Air Large knife throw
+90927d03b3952ec5	Put into Air state
+90a9d9ec528c2bea	If the attack does not connect, make it lose speed
+90cc942f00fb592f	Freeze blow-away damage
+90cf17a5e45a5a56	Can move to kick branch
+90da6cebf55badba	Start moving
+911c7c0ddb4e7a91	Release Crimson Riot (not released during Rising since it is always Crimson Riot)
+911d14fabff2987b	Body rotation clear time setting
+9128654c689f198f	Quirk 4 Ground 1st hit
+912f28816c0b52d3	Air Just attack Close range
+9134fc35ee281405	If AI, extend all the way
+918c972050503866	Shift to JumpRise
+91a6544d7296f627	Add final speed
+91c648ad1a14f29a	Delete one
+91fb87d2b3fadaa5	Shift to DashJumpRise
+920301b7f6479888	Air Quirk 2 attack While grabbing
+9204b412588f2d60	========================= Sidekick =========================
+922125fa7b81105d	End if in Wei state, or the trigger was released after at least the minimum loop attack
+924661f5a601ab88	Tech state setting
+925e896d73b2e018	Long brake after dash
+92670d8df3af601b	Throw cutscene end
+9267a64743617a95	If the command is held down
+926eb9c126fc7864	Unguardable Attack Ground Attack
+927a1fb288684943	Start move stop check (shifts to inertia movement based on elapsed time and distance to opponent)
+92a2ce90fda549ac	Ground Just attack Long range
+92abf99930202442	Tether end
+92c4701b0ee229f8	End forward movement
+92d4793496476be8	Fire the Black Whip once more
+92d82594eb72cc40	Plus Ultra 1 Ground Roundhouse Kick
+92f2880b57cda348	Stick close to Tokoyami
+930124142a3fa766	To Finisher
+9305fd2a5116761d	Corpse-kick-able damage
+93085709f0cd9a86	Shift to Jump
+93101823ae88f8c9	Quirk 4 Pounce wind-up
+9337fc7593a94c11	Air step movement
+933ddb70de475b21	Grab parameter setting
+9340ea78c9867cf8	Remove thread
+935245d01e2186ba	Override so the body does not turn
+93a765991d49f237	Prediction.StartPrediction(true, "EAttackPredictionColor::Yellow", "ECrisisDetectionType::Warn") Detach the attack telegraph component from the character for now
+93c9ec826b3fc2f5	Invincible during recovery motion
+93d4eea01e6168e7	Action coroutine processing
+93dfd0abb4cf79c3	Left-right sweep
+942eaae2d2de5bf6	If in stun state, transition to that
+9465727022fd6b38	Set attack enabling and attack type
+948eaef38a554604	Air Sidekick attack
+949c66a16e51026c	Rising cancel end
+94a35e643b6bd254	Kick movement amount setup
+94ea04949ffa806f	Ground Guard Cancel attack
+952ced7ef85fab89	Ground Directional Quirk 2 2nd hit
+953638ae0d2ff767	Normal Dash
+95503cd0967b2128	Update Return To Normal
+9562958a36848cd7	Reaching here means the event progression failed, so force progression
+9592a6a7440c0e46	Charge end
+959f48f6593bd928	Air Stick-Input Quirk 2 attack 2nd hit
+95c620668267d19e	Air Melee attack 2nd hit
+95d54ff87754b247	Measure loop count + animation speed setting by loop count
+961f1901def4c355	Tracking processing (at020_ExAttack1_0 & at021_ExAttack1_1)
+9648f34f4f708df5	If the kick connects
+9649a3be80907685	Lower the hit flag when kicked up
+96538e2de9670ff2	Quirk 1 attack Ground
+9667d9a3b9e82718	Stick-input Quirk 2 Air coroutine processing
+9682d86b91d3adff	Check whether the gadget is still displayed, and if it is, run the event to hide it
+96aaa217066f1ea0	Changed so that each move's Lua defines enabling and move type (to support move swapping)
+96c15895684bcd5a	Quirk 2 attack Air Shieldless charge
+96cca4e8a7204af9	PU 1 Ground
+96e02b56c50ba462	Ascent becomes faster when hooked at close range
+96edb0eef1429417	Ground Stick-input Quirk 1 1st hit
+972bda991830286b	Get level again
+9752f2d6a10ec542	Freeze damage
+976b06a5737f820d	Special Melee attack Ground
+97745476a610c077	Flying kick
+978619430b08430a	Inertia builds up easily on fall
+97a19b02cb7beb69	Air dash start transition check
+97d2933ee13e4c17	========================== Quirk 2 ==========================
+97d77ae9b1c1aa68	===============================2nd Shot, 1st Wave Test
+97e4e45b1a0a55fb	Clam fall
+97f97d0942c62b36	Player turn when not locked on
+9833327869a47d48	Unguardable Attack Ground Additional Action
+985bb1216eff600d	Motion wait
+9864ab58fef01a4a	Update the move direction to the target direction
+988bad8018999d9b	Air Quirk 2 Downward
+98a6fe2619e8bcad	Roar (opening)
+98b9d298f5c194d4	Fall speed setting
+98bf5308be2e87e2	Ground 4th hit
+98f5c9396cdbf516	Function called when the anchor reels in
+98f6dc4d293a318d	Rock replenish
+990c3cfeeb6616a6	Erase gauge
+990c8ad1521bc750	Air Quirk 2 loop
+9910ed03a62c44bb	Release
+991ad349b7f68d43	Template attack Air coroutine processing
+9941c733815bdb23	Shuffle step backward
+9963e1ef5703e10d	Change tracking speed according to distance
+996619dabf81e25e	Add a wait time after the camera rotation end check fires
+99cad59c526bc26a	Fire projectile after time elapses, do not Tag next
+9a6fe1b68065718a	Remove move speed
+9a801f1756ac82d6	Wait for state to end
+9a810ab1f00d5fdf	Air Quirk 1 2nd hit
+9a97fc3ae6bdec96	Movement
+9a9c0c5bed6b7c91	Player 2
+9aae287dab276baf	Action common processing
+9ab0da779dce1de9	Allow all cancels
+9ac78311a82629ce	High jump using pole
+9acde5ac92ccf57a	Forced neck-look start
+9ad7178d5a5699d3	For enemy characters
+9af0275b3f0f6bdc	After vaulting, a sharp turn is possible a little earlier
+9afbaa6ef1ae9bef	Stun (dizzy) state settings
+9b120f3546ef2caf	Taunt action
+9b5b0d41396ececc	========================== Air Quirk 1 ==========================
+9b73e36372fc9241	Restore hold animation speed
+9b7831e69cdaa9ca	Quirk 1 attack Air Guard release
+9b8b8c48b9b9922a	For Archives battle consecutive fights (pass through and blow away allies)
+9b8ece20d70882db	When the thread count has changed (a thread requested adding a thread)
+9b8f6548a7f08265	Ground Quirk 2 (when Rising)
+9b96e034cf46b600	========================= Common Single =========================
+9bda24d3dac9fb7f	On a wall, same flow as normal BlockOut
+9be2d4735bd5a34c	Quirk Attack 1 Ground coroutine processing
+9bec5f5664710207	Tornado hit reaction
+9c4e37f79471e139	Cowering
+9c7ab38fb6b11ad3	Create move candidate points
+9c8b7803c9daf910	Tag starter attack
+9cb894f55d780e20	Switch processing depending on the number of times ChengeSection has been passed
+9ccdd08c371de910	During rush
+9cf135023990e749	Move to follow-through
+9d16ee9d3df3c22e	Summon loop
+9d201b5c6f222a20	Body bank setting
+9d303823400cce40	Unguardable Attack Hover 1st stage
+9d3ffcb11139beb0	Terrain avoidance before Tag Combo
+9d49a83d4353d977	Do not track opponents outside the view angle (but tracking does not end)
+9d4c7ddc5d5ee8ca	End if in Wei state, or the projectile is dead
+9d594d828d3fb4cd	Quirk 2 Air coroutine processing
+9d6c4ad97ffb9e45	Pull
+9d835a655425ecbe	Go to ParkourEnteringJumpRise
+9d8432a2b4267ca5	Fall start
+9da78a36b2ab1844	Set initial speed
+9da79047f164b41b	AnimEnd cannot be obtained with UpperBody playback, so judge by time
+9da9d954b8dc2a57	Variable group for Air hold push
+9dacc3fa5b70153e	Set the function updated during the action
+9dd76f9aa34f76db	System-use script function, only needed on the Common side
+9dd798247d1b2e72	Wait for PU 1 Begin to end
+9dd83040e9f35491	If the button is released and the attack has lasted the minimum time, end. Also kill the projectile.
+9de6051d5b2a810b	Change animation speed by speed
+9e39eef8c28f97b7	Charge Quirk 2 Ground coroutine processing
+9e3f74b75f38e684	Ground loop
+9e48e3786e27b1f1	Derivation 4 High-speed step
+9e6c0b789906e7bc	Knockdown state setting
+9e8802bce376d502	Decompression effect on throw-back
+9e93a9764d6b2053	Stick-input Quirk 2 attack Air 1st hit
+9e9c37b74ee61897	Common variables
+9e9ff26d86684003	Effect control
+9ec9afa94dc75575	Tether update
+9ed61baa28efbf1e	Freeze up
+9f33fbcd09dded70	Sidekick Air Coroutine processing
+9f3eca87d57ebd03	Plus Ultra 1 Ground Cutscene
+9f439a7b8935243a	Player 1
+9f48cd43ecaa946c	Clear the animation blend
+9f6a51427787365b	Play wind-up animation
+9f7c6d6b3d0b8175	Transition to VirtualActionIdle
+9f96658986426be3	Run transition check
+9fb8493493fba325	Apply only speed and then free fall; it does not rise much at high positions
+9fda7fc88617d4f0	Touching wall
+9fdd502b712a3b76	Update backward movement
+9fdfa4a42a902dc2	Spinning hit reaction
+9ff39a42f0aa0c98	Whether to use the enhanced move
+a00d21dfa24622d5	Ground Quirk 4_2 (when Rising)
+a01298bc668ab2cc	Make it disappear
+a0272a7349a16cd4	Waiting for tracking, so here
+a039a0aa90ba038d	Enhanced Quirk 2 air, 1st hit
+a046521d135b2da2	Set wing power to 0
+a0a3cf934ac488bc	Summon end
+a0dc6c0ab14ac8c1	Change push button
+a0e17f8b75b9e396	Action transition check
+a0e247c19a18d383	Fooled by the hallucination and greets involuntarily
+a0ea9cf0245381aa	Reset gravity
+a119d4399cfc3648	Super Plus Ultra Ground 4th hit
+a12be206faae6843	Set initial speed
+a1597e0f017dbf64	Rising cancel
+a1737a013ffef3a3	Spawn projectile from reel
+a17f70a8d3d66e14	Stop
+a1adee4491c5e3d4	Air loop
+a1b8d080c8d46f4b	Spawn smoke screen effect
+a1c2703afd356fe8	Floating fall
+a1cd3c12daeb96f4	Re-tracking setting; commented out because it is often used in Ground Melee attacks
+a1f55d39c66d00d9	Greets the hallucination, also sets confusion
+a1fceaedeabc7488	Air Stick-Input Quirk 1 attack 2nd hit
+a20b26b18e74b247	Set grabbed state
+a20b304166c7471e	Ground Melee attack 3rd hit (2nd shot)
+a210f8d9b610955d	Air Quirk 1 3rd hit Air return
+a21a303b95912b19	Can only shoot once in the Air
+a221cb5e176f5f5c	Idle transition check
+a222d79e8b57c6ec	Attack after Ground anchor movement
+a224a7dd98553d6e	Set the direction to circle around
+a267f4ffc6593532	Change the motion playback speed during Rising
+a28319779d6c014e	Start button mash action
+a2916d159e2f062f	========================== Ground Quirk 1 Charged ==========================
+a2c3914b731e354a	Do not use Tokoyami's input
+a2c5346cb30bd71a	Stop movement
+a2f05c082dedc8cf	Update Pitch angle
+a2f1be5922d3c915	Quirk 1 Air
+a2fe894368a08ae5	Number of rotations and the current angle for its determination (angle with the initial offset value as 0)
+a330f10ee0fe44e6	For high place landing check
+a3469c2e1853a2e1	Function called on landing (not executed unless this is defined)
+a372d86788f117ee	Gently stop speed when tracking ends
+a37a4a2aa498e26c	Torque Over Cancel off
+a37d96f262e62a9a	Movement for one zigzag
+a386cd0a6ce858b5	Decrease thread count
+a39db7cb577f5027	Cancel route setup
+a3bf36bd3c97a91b	Make the character land with a tech after sliding wall fall
+a3c4ab977c9b5134	Dark Shadow attack end setting
+a3d0fcbc9bb2b3d4	Consume count
+a3f5ca3a1f3b2b67	Guard Cancel Attack Ground 1st stage
+a3f9728602f2bce1	Love Rush's Rising cutscene end
+a40fa2f888d8389b	Random placement of spear traps
+a411841c50c5601d	Air Stick-Input Melee
+a42237930d37ca53	Directional Quirk 1 attack Air coroutine processing
+a495b29fd00955b6	Starting projectile index when held
+a4b0921040ffe4a3	Air Quirk 2 Anchor shot
+a4d8929acea3923b	Ground Air
+a5036e08748a52cf	Whether to shift to floating
+a52bdab392548c34	Auto tech on ring-out, called directly from the C side
+a5368c57d761a6de	Sidekick Attack Air Coroutine processing
+a54c95fd630e3f6e	Perform the same callback as the actual ActionJumpBegin
+a555ff4155ba0a09	Fooled by the hallucination and goes "huh?"
+a59474060ee9e11c	========================== Quirk 1 ==========================
+a59a2b130b927c0a	Quirk 2 attack Ground Pull in
+a59b7a3a30598a99	Sticking hit reaction
+a59d950e5d734dff	Enable free camera movement
+a5abee0b7e445aab	Disable push collision
+a62a3e7d5733ed1c	3-person simultaneous Plus Ultra ready to activate
+a642f409bd62f469	Turn by stick
+a67e014acaf576f7	Hold check
+a69137a91387d451	Check whether landing is possible
+a696027656628152	Update the move direction to the stick direction
+a6a86ebd6ce08b57	Plus Ultra 1 Ground Wire Slide End
+a6a8dbea5528b473	Air Quirk 4
+a6c99f068777bc73	The attack hit and dealt damage
+a6db05f32e3e8a89	========================== Ground Special Melee ==========================
+a6e5a6a584571d9d	Quirk 1 attack Ground Large knife throw
+a6e68439b30c36f3	Quirk 1 attack Ground Attack
+a70e5bdfc1e373b1	Stick-input Quirk 2 Air
+a72186c0c607b385	Stick input check
+a73bf892b631fbc5	Return motion
+a7706b7ac58e469b	Turns around in 1 second
+a7731c60ee53ad4b	Added because it did not exist
+a775b04646316a82	Dash cancel disabled
+a7b0c8844ceecc2f	Cancel with dodge
+a7c4a8399731baf7	Set sleep count
+a7ca49187231c5be	Fire standby
+a7e463a9c5de8826	On guard success
+a7e8b264e23fa047	Quirk 1 attack Ground Riding motion end
+a7f893f84fd965e5	If within the valid dive landing angle, transition to Dive
+a83185bd7d3bf922	Cannot Rise if only a single Youth is present
+a8477c9c159a75f0	Attack Air 1st hit
+a8490ea38d655487	Plus Ultra 1 Ground Finisher
+a84fa774c486478c	Short-range shooting distance
+a8513301fae53aef	AttackId is not set
+a886f33e2c871bae	Processing during grab (Ground)
+a8afb6d7f3d64015	Unguardable Attack Ground
+a8d154824c2b467c	Whether the stick has been pulled back once
+a8d352d067ab1bad	To the recovery action of a Sidekick swap
+a8dbd3c68f68f6cc	Parkour action
+a909e0051d5f2caa	Damage script load
+a90de79f1b8d25ff	Change animation and trajectory by stick direction
+a90f8b7426a32bdb	Projectile firing depends on input rather than motion, so projectiles would appear even while Chisaki 1 is hidden during Rising; block that here
+a91e7f2cd2e191d5	Track from partway through the animation
+a945f61b620aced4	Unguardable Attack Ground Finisher
+a96ea7ca4b0b127a	Shift to Dash
+a97764b47176be61	Clear the charge state if processing is interrupted midway
+a9917ecc329088e9	Whether a re-grab is needed (differs by Surrender type, so define each)
+a9f8c3823dade5fd	Hide the scorpion gadget
+a9fd81960811835d	Rotation wait
+aa00665727342fa6	Torque Over Cancel false
+aa1d9d115f7f9c23	Number of times moved
+aa4c24a1efab6203	Forward-moving attack Ground coroutine processing
+aa4cfc052ac1cc69	Check whether there is a wait time at tracking start
+aa68df5f255f3bfe	Fall during damage
+aa7bca7e3e67d99b	Ground Quirk 2 attack 2nd hit
+aa7c5e0e148b4115	Hold the data read from json
+aa7f2d671af04a3d	Cannot dash, so transition to Idle state immediately
+aa8700cdb6c232a7	Taunt time at round end
+aa9b0a8e3ce500cd	Quirk 1 attack Ground 1st hit
+aaab46fe552c81e1	Allow shift to Chase
+aab740db594d85c8	Guard cancel move setup
+aadd3d01f94cc425	Play the second one if specified
+aae50ab50ffc9fcb	Air 1
+ab07709658ed2bc2	Ground 1
+ab11efd7f3d183f0	Resupply Ground rocks
+ab401a67446a92e8	Wait time after smoke screen
+ab4eea60e04f2099	Decelerate and ascend
+ab61d4ed5be43861	Drift
+ab6c2750a4de4d7a	Wait for half-Rising cutscene to end
+ab752e0879cee9bf	Charge Param setting; set here so the corresponding charge is performed with the target button when switching moves, and initialized each time the move is switched
+ab77d109e8e7770e	Super Plus Ultra Ground coroutine processing
+ab8a292946af0610	Disable Air Quirk 2 until landing once
+aba74bd1b89c4ce0	Kick branch not allowed
+abaa299469e94679	Switch to Dark Shadow mode
+abc82342ff642b4f	Turn the body toward the corrected move direction + stick direction
+abf2cf8ac56bac3a	Special Melee attack Ground 1st hit - when torque over
+ac211dba641e9e08	Special Quirk 2 Ground Bomb throw
+ac57d66424cc7854	Danger-sense underground evasion step
+ac8ffd01c56e579f	Whether a large movement is possible
+acc8da5470d9fffb	Calculate speed ratio from distance
+acd1c73d7a9f82b0	Quirk 1 attack Ground Riding motion loop
+acefad9ef217da51	Right foot backward sweep
+ad08c62c24c8ff96	========================== Ground Charge Quirk 1 Charged ==========================
+ad1f4596a21c8abd	Right hook
+ad2c1b442fd6af89	Quirk 1 attack Air Step
+ad3abc8b444e8f8b	Change afterimage color
+ad58ceb62d2b8dcb	Tether end
+ada976626cb346ed	Ground Melee 2nd hit
+adeadfbe5d0bba86	Projectile to spawn
+ae04d5db5a136cb4	Update minimum loop time
+ae13a6279f419c56	Step forward
+ae3561835d6d8f05	Turn off the cancel settings set on the system side for now
+ae41269cc07495a1	Round end Akebono (Plus Ultra 1)
+ae4f79ff370095ef	If the first hit missed, use the normal blow-away
+ae518f2a19851fb2	Quirk 1 Ground coroutine processing
+aeb5bf1fbad613e7	Special Quirk 2 attack Air 1st hit
+aec61c9b021ebafa	If a Quirk 1 follow-up hits during Rising, Air movement count is restored
+aec8bceeb80a3236	During attack
+aececee37ef79ea9	Return the jump command to enabled
+aee7b6a731947aa1	Disable Air Quirk 2 attack
+af2ee180de41a0d4	Dive action
+af44bb1152cb5f33	Back jump after hit
+af52dd2911cbe825	Ground Just attack Close range
+af5691beb91bd7be	Play the third one if specified
+af65bfe2388af555	Quirk 2 Air 1st hit (steep dive)
+af6aabe4f138e53a	During Rising Air 1st hit
+afe6047d9d23c756	Reset the character's front direction
+b0097fa1ceb81ebb	Wait for grab throw to end (ascending)
+b00ee2d0223f425e	-- In the air, set the speed if there is room to move
+b014ecd85e607faa	Decide whether to exit the loop by releasing the key or by time
+b033ea9d3f1be063	Stick-input Quirk 2 Ground coroutine processing
+b03eb76112fa54de	Force shift to WallJumpTop
+b0695a6ec1354c14	Play wind-up animation
+b0e09071a44e1c70	Ground inertia
+b0ec90048283be97	Pole descent
+b102c65b744b207f	Start cooldown measurement
+b147bbbb30ff9a79	Air Quirk 2 attack Fall
+b157320316e42ea7	Special Quirk 2 Ground 1st hit Ex
+b16253cb0b91d94b	Freeze self with hit slow
+b19268aa0f9617ca	Stop distance, time
+b19734271a22883c	Quirk 4 attack Ground 1st hit
+b1986c3f3416a871	Quirk 2 Air weakened version
+b19d437b31f9a913	Switch to the next target vector
+b19e7db0688c1fc5	Function called on action start-up (not executed unless this is defined)
+b1a955c4836a3824	Animation setup
+b1ce91b861a46c11	HP recovery
+b1d71612ef2e1f97	Horizontal and vertical direction setting after homing ends
+b1ff30ea01ea2587	Make the move direction the stick direction
+b2010655c6d1de98	Air Quirk 1 attack 1st hit
+b204323ac3e9ab74	Shift to Air Idle
+b2247197431a0cf7	Attach Ground rocks
+b2275ad362de3f43	Select a plausible motion
+b26cb6e44d82697b	Attack can be canceled
+b275add197b64b91	Quirk 2 attack Air Return
+b2788ce13a4b008f	Clear speed
+b2c0769b0936b0ff	If the attack hits, kill movement speed so it does not overtake the enemy
+b2c6aa198ced00ff	Set the animation speed; raise the rotation speed according to the number of rotations
+b2ca6c706b1a4d9e	Special Quirk 1 Ground coroutine processing
+b32a1c2a311c6de4	Special Melee attack Air Descending attack
+b3321a8741e29411	Kick end ---
+b353e00be6ec6abf	Set bank after the turn ends
+b3b21277b2545434	Cancel finish
+b3d20b71d9d5dba0	Decrease speed setting time
+b3d2b858c3bd36d2	Stop behavior speed when the attack has not hit
+b3db3889552d2fb3	One-sided attack
+b3db9572d2da33bb	During Rising, once one shot is fired it cannot be used until landing
+b3fed35e73b0e9df	Charge loop
+b407f8abf6da4e3c	Dash end transition check
+b41cc9fd2240c44e	Follow-up transition check during Rising
+b42cb432296f2a65	Descend to slam onto the ground
+b46e57d5fcf849a0	Jumping, so go to the Air state
+b484af0f9a46e077	Set to not reset pitch rotation on landing
+b486d5f292184a4a	Reset the action elapsed time
+b48cc76fa93eec1c	Move toward the ground on button press
+b49bb7a8aba6a20f	Damage landing determination
+b49d8a4ac80ebf8d	Counter projectile dodge
+b4a992027fee7fb8	Common lua script
+b4e446970b9b83a0	Processing while pulling
+b4f810a9ed3445da	Quirk 2 attack Ascent
+b4fa641fd8ba22b7	Measure speed and check whether it is a low-speed vault
+b5103b64e2c06693	Directional Quirk 1 attack Ground coroutine processing
+b51342ee349a68d0	Ground Stick-input Melee
+b518f80746e17e73	After the parry succeeds, wait 1 frame, deal restraint damage, then transition to the post-parry action
+b5261c37523ad3ec	Action end function
+b52b17a1debf2c3c	Set the animation speed
+b53645ce281817bd	At close range, adjust the spline accordingly
+b56e2ead91bdb303	Connect to derived attack
+b5709b80af015c29	Wall landing
+b5943448cb3db4cd	Air Rock attach
+b5a9b5c54557d43e	Wait for recovery time
+b5bcb287afea8b00	Update the string
+b5e8d79b235376b8	Dash return time-out check
+b5eafb083ca519bf	Counter playback
+b643707bf0110038	Treat as hit
+b6a3f70d1c28e9b0	Offset
+b6a51cfa88e26cc1	========================== Ground Plus Ultra 2 ==========================
+b6a95bb0dd9775f6	Knockdown loop
+b6c65c57800d210c	Ice floor activation continues
+b71791077d0ab063	Clear the animation blend values (Ground)
+b739fdcf1f4f74cd	Landing attack Return
+b73e63cf1b1e5088	Use Tokoyami's input
+b75359b1917a068b	Special Melee attack Air Step in
+b7579849087d1c7b	Execute an attack appropriate to the level
+b76cbb34f3c0ee32	Plus Ultra 1 Ground Grab
+b76d335416aab31a	Whether the stick is held opposite to the character's facing
+b77290bf4e7e2a52	Whether kick transition is possible
+b7799436b32f43ea	Gain a charge when the charge hit connects
+b77a643e7eef3167	Prepare to fire one at a time
+b797dfbce7cd1d03	Flag to always make it track
+b7c7ce832eea2a17	Shift to AirChase
+b8040cd4439ab255	Releasing the button cancels zero gravity
+b82129a8d478a3ef	Air 1st hit
+b83924e6578fb094	Quirk 3 attack Air 1st hit
+b851c26c58c38ab8	Loud noise damage
+b85e7542d24f2991	Tag projectile derivation
+b86e49817e956ab3	Forward or right input (including when the stick is not tilted)
+b8983048dfc71194	========================= Plus Ultra =========================
+b89f479f36cc5c8b	Pitch rotation setting
+b8a170548352e482	Ground Directional Melee attack 2nd hit
+b8ed350699c14ebf	Counter slide (moving)
+b911a2e240a52901	Advance the count to stop rotation after a hit
+b922f76fb426797a	Plus Ultra 1 Air Charge
+b934283763a5bf35	Horizontal movement value setting
+b936184aef87639f	During the JumpBegin motion the state is Ground, so check the motion as well
+b95002f8d9546ffb	Player normal
+b98b336e5844d6ff	Turn slightly toward the wall normal direction to change direction (behavior like moving sideways along the wall to some extent)
+b992eab36eafe05b	Loop check
+b9984881e2b74b48	Wait until the split actually disappears
+b99999c94810817f	Temporary workaround
+b9b772184ccf1db5	Gradually approaches the max rotation rate
+b9bb4751eb087de0	Air Special Quirk 1 attack Air
+b9e5398191f556be	Dash start
+b9e5dbcd142c01b2	Make untechable
+b9e6a19c42f26c57	Quirk 4 attack Ground 2nd hit
+ba0a2942678bf0b3	Special Melee attack Ground 1st hit
+ba4024782cb525b6	Directional Melee attack Ground coroutine processing
+ba56389f091cfe83	Ground Melee attack 5th hit
+ba66a0973528fb47	Delete projectile
+ba6e8467f67bcb59	Special Quirk 1 Ground (Back step)
+baa5eb8a33f06eb5	Ground sliding jump parameter setting
+baa7a455398c3cad	Tilt the stick opposite
+baab9c29905a3e25	Temporarily stop wing power from decreasing
+baabda1967c9022a	Tether throw
+badf7b2fbece2782	Handling branch for when not thrown
+bb0a2a015fd7e0e9	Dark Shadow mode stick-input Quirk 2 Air 2nd hit
+bb2b484abe4cb2c7	Ground Quirk 1 (shoulder roll)
+bb47472900ad1966	Ground Sidekick attack 3rd hit Dark Shadow summon
+bb7b031f2de1f408	Whether it grabbed
+bb923b12541439c6	Special Quirk 2 counter entered
+bc04c006cfe854ee	Action transition
+bc09839ecc03cfcf	Clear state time
+bc27efd664b91376	Strong bounce (bounce that allows follow-up)
+bc2c156fb9f4c664	Enhanced Quirk 2 ground
+bc2d401634c55d25	Update maximum loop time
+bc320cc6c7ea1a8d	========================== Air Quirk 1 Charged ==========================
+bc394b49619aa7b0	========================== Special Melee ==========================
+bc414aeda2159edd	Air Quirk 1 attack 3rd hit
+bc4709f35c0f3261	========================= Move Single =========================
+bc4f4ae43c319851	Special Quirk 2 Air 2nd hit
+bc52964201fb730e	Landing attack Fall
+bc7250d65e98cfa9	Damage frequency when consuming sugar changes depending on whether Rising is active
+bc7dcd2b2fe766a4	End spline tracking
+bcac407b56352bda	Attack movement
+bcad243a7f3f6f84	Pulled-in damage
+bcd2b96600b24b4e	Branch into kick attack
+bce65177081b9058	Called directly from the C side when the tech command is established
+bd0e8a21cf702b80	If AI, fire everything
+bd158e05a5db4dc6	It's max, so attack immediately
+bd1cb065491752fc	Ground Quirk 2 Finisher
+bd40475253322b9b	Air dash end processing
+bd562df45a5ed8f7	Damage escape processing
+bd5a5484d72b579e	Make the move direction the target direction
+bd7432c9fde7d6fb	========================= For Training =========================
+bd7f07b6662bd0c3	Shift to OraOraBattleWin
+bd842fdde6abbb94	Air 3rd hit post-move Inertia movement
+bdc1e5d200d80d55	Sliding jump
+bdd1498f9acb6f01	Vertical throw
+bdf8466b7fa35a00	During Rising Air 2nd hit
+be32f7e279e7ea63	Entrance processing for 3-person simultaneous Plus Ultra
+be3af4f38db088a6	Delete all reels
+be458b97d4081085	Ground Stick-input Quirk 2 attack 2nd hit (Illusion-exclusive)
+be53c327989b6284	PU charge start
+be5d5e36bd7cefbf	Stun time
+be83b1daaecf188c	Air Special Quirk 2 1st hit Rising
+bef02c0f3e5c7848	Big jump
+bef249648b51a1e0	When touching the ground, switch to grounded state
+bef5ff3a3133ff64	ActionAttackUnguardable (pseudo dash)
+bf1cdad88a6828f8	========================== Ground Quirk 2 Charged ==========================
+bf3d394b18507cd7	Torque Over exclusive
+bf51b07923810a76	Shuffle step left
+bf52bc1a4b53c384	Slow the opponent down
+bf88fa73a8bccd71	High-speed Wall Kick
+bf8dafa876fe79ab	Turn setting
+bfa377cca59a646b	Enable rapid-fire shots at the ChangeSection stage
+bfba7920b28c54db	Update VirtualAction (called from the attack action coroutine)
+bfbac05de3aff787	Back jump after hit
+bfbdc8acd67b97df	Shift to JumpLand
+bfbef2d994a2e650	Stop once, since speed is overwritten for Iida
+bfbfc73a67ca5e2f	========================= Finisher Combo =========================
+bfeee5c7a3fc0b1a	Back step at the specified frame
+bff23e0fa49dd1cd	Move once more
+bff786f0169af844	Damage processing during cutscene
+c006831f0fa40c4c	Quirk 3 Air movement
+c076fc2a63270dad	Set whether to activate charge warp
+c08afe3b8619cc8e	Derivation changes if the opponent is female
+c09518ddd1a43cbb	Directional Quirk 1 attack Ground 1st hit
+c0d72cd4afaf5d61	Special Quirk 1_2
+c0f57413cc3600a2	Set the offset
+c0f8dbfb4b2f016b	If hit, continue floating
+c114c6eafb29d3a8	Measure elapsed time
+c11bbaee295df6ef	Change the jump power
+c1317a2d476313e0	Ground Special Quirk 2 stop
+c144e501fed0e681	Build the preload list while checking for duplicates
+c15b60db8b704701	During cutscene
+c1884f3ce0f119e1	Record initial command input time
+c1a533a6fd2ba7e5	Cancel route release setup
+c1acc2e8e18434c8	Scrum blown-away damage
+c1e585e780629eaf	Disable Air Quirk 2 until landing once; for when not disabled by Return To Normal
+c1ec32b1a9849fda	Recoil
+c1fa5c84f175f0fc	Wall===========================================
+c1fc9e51df7771db	Start virtual action
+c202eed2d74bd1fd	Processing during grab
+c23732fb0037b135	Action of pulling the black whip and swinging
+c237f33a57b0aa89	Loop if there is additional input
+c239c090e600a492	Vertical jump (Air)
+c23e2de77e01f2aa	Set toward the target direction
+c24b91a3fc3a784b	After firing the big shot, play the animation that removes the wings
+c27255c2e0d30fa5	Quirk 1 attack Air 2nd hit
+c28d4702910caba7	Shift to Land
+c2a10d5960c39531	Wall bounce damage
+c2a1cda7844b6676	Air Directional Melee 1st hit
+c2a8d57684493f9c	Variable group for Ground hold press
+c2bb8ab01a2cd359	Tech may not be allowed, so allow it
+c2c18143ca191f12	On counter success
+c2cee2546bcf7393	Quirk 1 attack Ground Guard release
+c2d5b30c07e1a3ad	Ground Melee attack 2nd hit (2nd shot)
+c2dbb9e7a6031531	Branch to dash
+c2e81b1f6f3a19fe	Remove guard detection
+c2ea45312a943ede	Flag for whether to add a wait time at tracking start
+c329b37fe186b991	Move direction setting
+c3337d0eedb171ef	Delete projectile
+c33aa920ebc23fb0	Special Quirk 1 Air coroutine processing
+c33cd3fb8c3bb3f7	Non-Rising
+c37204d238d8d8a7	Animation playback is also handled on the Chisaki 3 side, so just wait
+c39ab6984ba43737	Air maneuver end
+c3a010da660313c8	Update attack count
+c3bec9838e6d45cc	Return
+c3d150e3c132fd41	Save stick information
+c3dd5fcba39e0a8b	Auto tech on ring-out
+c3f584e37570b155	Remove rock
+c43581ec97c8e722	Adjust animation speed to guarantee recovery time
+c46e6dd47bed3073	Additional stop time
+c4990193858175a1	Just Attack Air Coroutine processing
+c4cb6d98283f5d22	Landing processing
+c4cf21e8cd7cf6e5	Face immediately
+c4e9930501c894ab	Wait for transformation motion
+c520705a2860aabe	Plus Ultra 1 Coroutine processing
+c533110df401ff91	Fooled by the hallucination and gets scared
+c53cb84587d05fd7	Play fire animation
+c561582771f6602c	Projectile spawn
+c5627ea351af71a9	Air mode action
+c5699a4f0c4d6b71	Check for stick input
+c572cc2a71405d09	Perform the same callback as the actual ActionRunEnd
+c579171436447cb4	Quirk 2 Ground 3rd hit
+c58fa78a81f21569	Quirk 1 - Weapon throw
+c5d808060c16fc91	Set movement value after tracking ends
+c6102b0c08a7be93	Quirk 2 attack Air 1st hit
+c6132fd2eec12b5f	Omitted (leaving the behavior in case it's used somewhere)
+c639c936452719b9	Jump back flip
+c645c75d3f849133	Tracking and additional input check
+c689fa3a4160a78e	Air Directional Quirk 1 attack 1st hit
+c6c830d9c2ff48d5	Vertical and horizontal direction setting
+c6d2ca47b94b2ced	Waiting for command input
+c6dc38ee114fb2a6	Output only a fixed number of them in order
+c6e4ff91bfab1604	Plus Ultra 1 Ground Charge
+c6f6c1976da8aca1	Coroutine processing
+c720265a5f8bfc20	==========================  Air Melee Charged ==========================
+c767b390e4de7311	The speed itself is set on the source side (because the rail angle is hard to get)
+c773aaa8996b1aa6	Movement ends, start decelerating
+c776f9d72150f6fc	Special Quirk 2 Ground coroutine processing
+c780f47c4aa4506d	Unguardable Attack Air 1st stage
+c793017641374f2a	Special idle motion is blocked for now at the end of 8
+c7aee53605580cae	Quirk 2 charge attack Air coroutine processing
+c7d08e02659b33ea	Counter window end motion
+c7da289268d4d351	========================== Ground Quirk 1 ==========================
+c7dc1e83aaea253b	===============================2nd Shot, 1st Wave
+c7f055bcfc20cf2b	Wall collision
+c80264ba96aac1eb	Reaches top speed while shifting into the kick
+c8187736a5226ca2	Turn initial setting
+c833bebae77e84c2	Damage motion setting
+c864196e96bac64e	Adjust animation speed for Rising and so on to tune overall frames
+c868e948025f94cd	Cancel wait
+c88a61be2de21ea2	Released the hover button after the minimum time elapsed
+c8bcfb4783445a07	Dark Shadow mode stick-input Quirk 2 Ground
+c8c9cf826ea6032d	Prohibit dash cancel
+c8ca59569bbe71b5	End if in Wei state, or the trigger was released after at least the minimum loop attack, or the projectile is dead
+c8ff663a3bc28308	Fire
+c90513ed8e161db2	Quirk 1 attack Ground High-speed movement to where the knife is stuck
+c91209348e4b9bc3	Specify the animation to play and the move direction from the index
+c95e21959c1fbcda	Ground Melee 1st hit
+c95fbe13d4f06105	Shift to ParkourJumpRise
+c9677747b1f8cdfd	Adjust the speed of inertia applied from some actions
+c9695052ec4e17e7	To next attack
+c9cd42e1934ae2b1	Stick movement
+c9cf7df0755ef486	Third stage
+c9e4e43475bd0bde	Sink blow-away hit reaction
+c9e94c1e74c77f44	ActionAttackUnique1 (camera shot)
+ca0e9143630a65af	Update the action time
+ca127d0bf3b64207	Limit number of meat that can be loaded
+ca3e1213e7e88640	Turn-around check
+ca4b637d0fd93123	Ground 1st hit during Rising
+ca7d75b0d0a31d2a	Get up
+ca932dfbeaae7dfc	Dark Shadow mode stick-input Quirk 2 Air
+cab8f533d23e2df5	Ground state setting
+cabde08f6470449c	Set untechable
+cac849a6f5a68347	Quirk 1 attack Ground Ice floor activation loop
+cad2de8b9911b191	Play attack animation
+cad80ac5c0e478db	Quirk 3 attack Ground Charge forward
+caf6401d1d307e8a	Ground Unguardable attack 1st hit
+cb2d4501e9ee6cc4	Until firing
+cb9c04c05751a23a	Stick-input Melee Air
+cba979c0c7fdcc17	Fiber restraint
+cbcbf53f71202535	Time at which cancel becomes possible
+cbd5172bdc1bb23f	The higher it goes, the higher the final fall speed
+cc0da9ecb7fc6cb3	During the whoosh-whoosh motion loop
+cc1476005cb6d2aa	Turn the body toward the move direction until the projectile spawns
+cc195efc7a4c2559	Processing during the wait loop for the 3-person simultaneous cutscene to end (override per character if needed)
+cc309a8dc837063d	Make unusable until landing once
+cc3ec2b8f3ff4438	Air attack 1st hit
+cca5724a350aaad1	After tracking
+cca5a5bc7794610c	Accept compression release, determine after the projectile comes out; actual disappearance is after ChangeSection
+cca9162a44d3c85a	Processing that occurs in ChangeSection
+cccb945304569117	Change behavior for each ChangeSection
+ccdd2069333c0fb8	Kick attack
+cce212716c57509a	PU 1 Ground
+cce4a915247a9a39	Giant illusion
+cd0a75b473bdca57	Whether turn-around processing is entered
+cd487e491e4c094b	Wait for the faint state to end
+cd665356af325b27	For max charge, fire all the meat held as well
+cd73ba052c5a4a6c	Return to the original speed
+cd9a66ee4efee895	Was the previous action an attack? If branched from a combo, it becomes the starting action
+cdbaeb692e69a50f	========================= Tag Combo Only =========================
+cdc2156c9442361c	Quirk 2 Ground coroutine processing
+cde03f55bc7286a3	Normal rush speed
+ce084479debe2324	Delete all
+ce3ac0d5bfc4e095	Huh?
+ce4fc9bb78a8fe7e	Change the display of gloves and boots depending on the Rising state
+ce72d48f3c98f63f	Rotating landing
+ce8d401bfc228ccd	Turn the body toward the move direction (specifying MoveDirection does not face while not moving, so specify the character direction directly)
+ceeb8e0a009a43ba	Special Quirk 2 Air 1st hit
+ceff1475beacaa69	Remove the amp
+cf1457d32d3d84a8	Start bounce processing
+cf171be088ddc958	Turn time setting
+cf2f4af5464a8ba2	Win/loss display
+cf530be144457e99	Minimum guaranteed time from after somersault until falling
+cf7ec268b6a75844	Air 2
+cf9bb34a9a8802e2	When death is cleared on the next round, wait a little and then get up
+cfa0b9f89bce9b67	Allow follow-up attacks with Tokoyami's input
+cffa0707ea22a097	To Tag attack
+d0153e2078745e94	Plus Ultra 1 Ground Loop Attack
+d015c924912dce28	Clear move value
+d021600b8278288e	Quirk 4 Beam fire return
+d02c9c25f07bfc47	Stamp throw
+d05ec1135fd2db22	Stun (dizzy) voice settings
+d070faf404cc5fd3	Derivation 3 Circle around
+d0950290ab7155c8	Minimum tracking time
+d0a7754df1a9ec88	Rush speed setting
+d0b4299167eb79d7	Flag for whether to move even outside tracking range
+d0c0c9afcc5e7f0e	Block Melee cancel until landing
+d0f6a22f899115b2	Hero Landing Ground 1st hit
+d11fb5511b37e0c8	Vertical movement value setting
+d166b08431339ee8	Update move amount
+d167445ea5e84765	Wait until the parent's tracking ends
+d16eb6d97ee5668e	Back to the original position
+d184b3ff873a125b	Fully jumped and airborne
+d19336e122145e62	Input check (loops while stick input or button is pressed)
+d19d3604fbe3e40e	Quirk 1 Ground 2nd hit
+d1bfb9ef096bd96f	Ground Melee attack 4th hit (Finisher)
+d1fcc9ce14f7743e	Change to the paper-limb state
+d20422339afd5166	Dash end
+d220d885947dd898	Pull
+d26977643fb0f4bb	Whether floating continues
+d274546e1d0d0613	Blow-away that does not cause Knockdown even on touching the ground
+d28d68299feebf36	Damage end
+d2a662b41e66daa6	Set the coroutine to launch
+d2ab4d6f997f38d6	Quirk 2 attack Ground 1st hit (when Rising)
+d2ca7be61f6f7dea	Side throw
+d2dab3d6733bac7f	Return from slow motion
+d2daf2fc602a4012	Track while locked on
+d2dc4a17e2b800d4	Voice setting
+d2e61084d402eb8b	Quirk 4
+d2e928f1d6904a4b	Turn update for tech
+d2f7b0031c07db0c	Hero Landing (Air)
+d302dc554cb3d4f2	Projectile control time setting
+d31b46b1996b1f5a	Ground Stick-input Quirk 2 attack 2nd hit Empowered state
+d32258e4036696c2	Tether animation blend
+d35df576f33950b1	Loop
+d3643f8f0799cd9f	Grab throw damage (release)
+d36d5f99aba79cc3	Stagger -> getting punched event
+d373370ecff5c31e	Whether landing is possible
+d38e169174cd9c21	Counter slide (movement end)
+d38f31f16948a8d0	End the loop when max Hit is reached
+d39597d8ccd26d62	Special Quirk 2
+d3b7334d898514d5	End movement in line with ChangeSection
+d3cad8979c0c2e2f	Target offset setting
+d3ee7f779cbabdaa	========================== Ground Quirk 22 ==========================
+d408f2d6f147bf6b	Coroutine tick processing
+d4124832c3811ca1	Shuffle step right
+d4265e901b523ed1	Special Quirk 2 attack Ground 1st hit
+d4935dfe0a215fe5	Jump command disabled
+d4a8e6fbe1b692c3	Stick-input Quirk 1 attack Ground 1st hit
+d4b8973544492b0f	Ground uppercut
+d4c2dc04e9640884	Final hit flying kick landing
+d4c6908f2145632a	Disable Quirk 2 until landing once
+d4d453eba1967e61	Directional Quirk 2 Ground coroutine processing
+d4e176cfbc2e5a51	Quirk 2 Underground dive to uppercut
+d4f02b8c13124d9c	If it is a Sidekick
+d4f2bb649bab4e25	Air (for Story)
+d4f8f0bb804a7ca6	Branch between Ground processing and Air processing
+d4f98c297848f6bf	Wait for the event sequence to end
+d50cd0e61bd435ef	Quirk 2 Ground (Wyoming Smash)_2
+d510b7bc6520a068	Add guard detection
+d51f17591eb260af	Quirk 4 attack Ground coroutine processing
+d5299ce68d9f070a	Wait for Full Rising cutscene to end
+d52e2b0496b76faa	Set Inertia performance
+d52fdf30541f9193	Warp processing
+d53d8bd4f99f91ee	Play lower body motion
+d55b4047fd20d481	Written in Common because Quirk 1 uses the same thing
+d56aa889d3cc5a7f	Quirk 2 Air Slam
+d56d493220309ca0	Did the grab succeed?
+d577d3c484730669	Turn the system-side cancel routes OFF
+d58765012ece6d08	For temporary debugging
+d59788a5cbe6123e	Punch
+d5a9a31e1b7f2185	If the opponent could not be restrained for some reason, delete the wire
+d5cfa0999f265f2a	Rebound when the kick hits (Air)
+d5d449a9ae24dfec	N Deku
+d5d5f4ecf680d8b6	Clear the special voice playback flag
+d5db44a2890681dd	Quirk 2 attack Ground Smash down
+d5fda246866928cd	Stick direction
+d604091555b423b3	UpTransition          = Attack.GetAttackParamAsFloat("PlusUltra1.Ground[0].Ascent.Speed Change Time")
+d609018ab5f1120d	Normal move speed
+d62debeceba69c5b	Function called on action end (not executed unless this is defined)
+d633242711289d39	Special Quirk 1 Ground (Forward step)
+d655fc03ffc0c717	Deku's unguardable move: dash cancel, Melee disabled
+d67fbd21328c5b2f	End processing differs between Rising and normal
+d684be9aabbfba63	Charge level up?
+d68d07416b148cb4	Movement-related processing
+d693dca0db0e3e1e	Rolling jump
+d6abb719bc0201b4	Normal Drive derivation
+d6cd790ca264fac8	Make dash cancel possible
+d6de6af503091bce	02 Single shot to the right
+d6e45c0589a4ab2c	Special Quirk 1 attack Air coroutine processing
+d6e895798bb53cb8	Victory cutscene
+d718635308efb632	Sidekick Plus Ultra 1 Ground
+d72a66e60a5d9904	Animation speed setting by loop count
+d75fc9f238a554c2	Dash jump (Air)
+d7803d030f2b0657	Ground 3rd hit back jump
+d7a3a30b8680c50f	Ground 1st hit
+d7cf591420621600	Ground Stick-input Quirk 2 attack 1st hit
+d7cfdf17630f5b74	Torque Over exclusive consecutive drill kick
+d7db4b06150c41f8	Turn initialization (in InitializeActionAttack it is not reflected unless the previous attack hit)
+d7eb48de4632019f	Quirk 2 Air Pull
+d810fb493436c924	Plus Ultra 1 Ground Downward Slash
+d83d6feed175c1f7	Make cancelable with Quirk 3
+d8506b3754e60b4a	Black whip with no terrain
+d86e2d19c1e7e64a	Dash cancel is enabled at this timing
+d8714b3582239cc3	========================== Ground Quirk 1 Linked Rising ==========================
+d88c563fe1491231	Move straight down
+d894ab02cfa2cce2	Play a dedicated motion on the upper body during Rising
+d8ace69d3f44315a	PU Attack 1 Ground 1st hit
+d8b5ddf6a41ed850	Ground Quirk 2 attack While grabbing
+d8c5bad72947feb2	Special cutscene Super Plus Ultra Sidekick call
+d8dbf255ebe4f292	If it cannot stick, start bounce processing
+d8e5d043fe182bce	Delete bird projectile
+d8ebe908a58ea629	Derivation 1 Explosion
+d8ee21e497cfb360	Torque Over Cancel on
+d8f7d3a7f385e39b	Update Return To Normal ad, check enable setting
+d90ca24a447cf09b	Event request
+d940095a4d4b485b	Left-right sweep (reverse)
+d94fbaf1a17d9b9c	Turn body toward stick direction
+d97415acf0cb7f27	Net restraint
+d99baacf7f084e50	Set techable
+d9a3ba3eacee6fb3	Quirk 1 Air coroutine processing
+d9b32df29dd3e96a	Honestly I started feeling tracking is not needed, so commented out for now
+d9bff236fc23a120	Treated as a constant; the magic number felt unpleasant
+d9cfa0162e8d9c03	So that it slides off the wall
+d9d12afbacb60b95	Quirk 3 branch (Air)
+d9db02d07adb1f8a	Update
+d9e3aa20932cdb5a	Start multiple threads?
+d9f5da8b73f5580b	Insect hit reaction
+da192723875394b0	Stun (dizzy)
+da24cc5835c66e9a	Plus Ultra 1 Ground
+da436405785802ea	Fall transition
+da4c222843fd1a1d	If it hit, move from the recoil
+da88e2c2083e4eab	Can only branch into Target Combo if the stamina gauge remains
+da93ddc12d2e0cac	Rotating landing based on time
+dab47039196c9eff	Do not place turrets on the side where the tentacles are out on half the body
+dae72c2069397037	Get the move direction from the stick input direction by index
+daeaf32f5b876c58	Get-up voice setting
+daf2896d78f5d49f	Special Quirk 1 attack Ground
+db1d6004b7b3999c	Do not Reenable, because it interferes with the recast time controlled on the source side
+db21439c52e185a3	Shift to VirtualDash
+db21fe19e38f4265	Tracking processing (at030_ExAttack1Air_0 & at031_ExAttack1Air_1)
+db2206624719c080	Vertical and horizontal direction setting after homing ends
+db2b968a4611a69d	Additional time or minimum guaranteed time
+db32b97153851c42	Charge ends when the charge-end button is pressed or the level reaches max
+db35d5cde8b9352a	Plus Ultra 1 when the parent is Chisaki Ver3
+db3630b41731e1b3	Move speed setting
+db5aa287e6975f1c	Guard Cancel Attack Air Coroutine processing
+db624e101b91636b	Restore this here if you want to fire while playing the motion
+db66327287fcf69b	If grabbed when the cutscene starts, pass through walls
+db8e213d56537839	Update the move direction to the opposite of the target direction
+db9296d8c7c99143	Stick-input Quirk 1 attack Air 1st hit
+db9b82c21d0a0e43	Rebound when the kick hits
+db9ba28ca736ed29	Stop
+dba91ce54249a0cf	Update spline tracking
+dba93d043603962c	After the minimum wait time, fire the projectile and transition to a waiting state for what to do next
+dbacddf734313e03	Notify Ability here
+dbf664852d9fa01e	Quirk 1 attack Air Small knife throw
+dbfd6785cf1bc181	========================== Air Quirk 2 ==========================
+dc0601f5a5f3805f	Delete when transitioning from riding to jump
+dc1816841aa8b3be	Plus Ultra 1 during Rising Ground 1st hit
+dc2a44194b089dd1	Quirk 1 attack Ground Ice floor activation
+dc3acbdfc89793eb	Return the number of coroutines
+dc3d24d2a9b4e279	state.AddDamageToGrabTarget("Air Quirk 4 (Slam)", "grab")
+dc4f062945b532dd	Corpse-kicked hit reaction
+dc4f840e4a2aac24	Tracking is handled by Tokoyami or by itself depending on whether it is attached
+dc676a69997352fa	Set win/loss
+dc86e33239a3a060	Clear BlendInTime on the next Idle motion playback and play it
+dcba8687d1be50a4	Management flag
+dcc0c486081de595	Directional Quirk 2 attack Ground 2nd hit
+dcd6417a3ece8a25	Ground / Air common
+dcddc607b4f12a77	Plus Ultra 1 Air Finisher
+dce9e399f2265438	End check is on the program side
+dcf357f810e0252f	Counter slide (before moving)
+dcfc3ef75b433aba	Base attack time during Rising
+dd32bd50618556ac	Lift it up and drop it
+dd49f9b748bca56a	Special Quirk 2 Air
+dd5d628218f37c36	Fall time
+dd710e916c5837ab	If dash is held down, go straight into dash
+dd86741699200db1	Clear transition flag
+dd9e211ccd50cfa1	Disable Air Quirk 1 attack
+ddac24cf63b48364	Move the processing for sub-character change to c++
+ddb2fb2117a70cec	Start voltage at the ChangeSection point
+ddb648f3f1ddb3cc	Format where the projectile adjusts the fire interval, so it fires independently of other moves
+ddbb88a4deebeea9	During normal
+dde06d5cfdae69d2	Lower the guard state
+dde23d4fde106a0e	PU Attack 1 Ground Consecutive Kicks
+dde484389d669952	Start spline tracking
+de24e4036002c537	Fire a fixed number at fixed intervals
+de331628a77145e8	Prediction.StartPrediction(true, "EAttackPredictionColor::Red", "ECrisisDetectionType::Dangerous") Detach the attack telegraph component from the character for now
+de34c75879933e93	String conversion
+de3c6668774cd26c	Wait for sequence playback to end
+de82597e60195158	Disable Air Melee attack
+dea87a0aa2eedda1	Quirk 2 Air empowered version
+deb486c2ac73d290	Grab setting
+ded2cc45c9df2986	Approach dash, so keep Inertia low
+dee781f2d78807fa	Tracking during pounce wind-up motion
+df29b2236840a75a	Ground step animation
+df84a4a862fff883	Wait for projectile spawn
+df86e688e0f88619	Extend time up to a fixed number of times
+dfcfaa70f2c9c5cc	Add missing info in the pre-registered list
+dfeb31b79a8b7dec	Put into Air state
+dfefde4a96cc162e	Quirk transfer attack in story (+ Rising ends and character weakens)
+e01dc62c71f99f6b	End if the grab has not finished
+e06248ab2819611c	Rush in
+e06fc5c3ff6c663e	Clear Inertia
+e08816c2c31b59af	PU charge end (insurance)
+e0951ae555922556	Forced neck-look end
+e0c6c0d3ef7f5119	If there is also button input, ascend and keep floating
+e0dbf44feac17aac	In the Air, fall with arms raised
+e12eed02003436b0	Branch to Rail Action
+e1441a288dbde48d	Play attack part animation
+e14b6e9470d2f2b5	Clear Stage Destruction status
+e168178a1b500340	Adjust speed here because we don't want to add more montages
+e16ed4259e2bd11e	Stick-input Quirk 2 attack Ground coroutine processing
+e1a7e7acba43430d	Grab throw end wait override
+e1d6d47eac547d06	Reportedly, with the debugger enabled the processing speed changes by 3x to 10x, so write this only when debugging
+e23ec8c0f89588c7	========================== Air Special Quirk 2 ==========================
+e24083a550ad8b07	When returning from a thread
+e254362440468d41	Air state
+e254c59d3d9bb79c	Ground/Air parameter allocation
+e25cf4f10f5d0268	Recharge
+e278ee8d77f807ad	Ground Guard Cancel
+e2ae27a03d950f6f	Set to Ground state
+e2e5d950bcfc329c	During pole rotation
+e318972ec0fa36ca	Set vertical direction only when the attack hits
+e323875e8ae304bf	Stab
+e3282e88239575de	Delete Quirk 1 projectile
+e34797875ac7423d	Set dodge resistance state
+e3576624df571bf0	Charge Quirk 2 Air coroutine processing
+e359e62ee4e95263	Reenable is on the C++ side
+e35ba77e1dac5c86	Vertical movement setting
+e36cf9c750752dcc	Kick branch
+e3cdc19020b04b70	==========================  Ground Special Melee 1 Charged ==========================
+e4031960bea055b4	Electric shock restraint
+e42059e927bb69d0	Variables for breakdancing
+e42085beb18217d4	Plus Ultra 1 Ground 1st hit Loop
+e4271003fe56ce39	Air Melee attack 3rd hit
+e44a578d1abb5a08	Rotate slightly, 10 seconds per revolution
+e44d8ca3a0bf1359	Special Quirk 1 Ground
+e45894306c51a69c	In the Air, set the speed if there is room to move
+e45d296607cf8ab5	Air anchor movement
+e484dc560992b890	Branch
+e4cc1fb08bdaf255	Quirk 4 Heavy throw
+e4d53e1cd8cb8a49	Set the time to move sideways after vaulting ends
+e52999b5fb4ef1cc	The transition destination changes depending on the stick input state at this point
+e5392d09c435b07f	Air Quirk 2 attack 1st hit
+e54c0e8a244879e3	Wire restraint
+e5590a0d9ac24fa4	Flag to only move even while stuck in the enemy
+e55fa8f0a19c5344	If the prediction line was not generated due to taking damage or similar
+e561936e0b64455d	Wait for burning state to end
+e56c9ae7b86e5200	Hit a wall
+e5886d5b73a16c81	Decide whether to exit the loop by releasing the key or by time
+e58a85c3d1b95826	Prediction projectile
+e5ae17df5ea903e5	Right sweep
+e5c7affac3d214b5	Quirk 4 Drag down_loop
+e5ca59109a21b1a2	Switch damage processing
+e5eefb30a1a9d535	Quirk 1
+e5f49da10216b602	Clear pitch rotation
+e62c8cf98c7617f3	Ground jump parameter setting
+e64ebc924b25f1cb	Derivation 3 Circle around, ascend
+e67e839e2cbdca98	After the first spawn finishes, spawn projectile 2 next
+e67f835f534afade	Stick-input Quirk 2 Ground
+e684fa9c9d512de4	Generating via cpp since setting it on every ActionAttackParam is a hassle
+e68d2d158e336891	Do not turn around during post-attack recovery
+e6a38923a3c2086a	Special Quirk 1 Air (Kick)
+e6ab605cdf1f6794	Quirk 4 Pounce
+e6bb8c8e6e629b24	Air Quirk 2 attack 3rd hit
+e71819123cf1968d	Wait for Love Rush
+e7274c626731d339	Convert to string
+e77a6920f217be3b	Ground Melee attack 2nd hit
+e81bff074df1041d	Spinning damage
+e82daa9081350a7c	Fall speed correction when entering from some actions
+e8355a1272d1b122	Air (Dark Shadow)
+e83d2055d59746c6	Special Quirk 1
+e8445754d3e893ed	Ground Melee attack 3rd hit
+e8473ae54437cff3	Tracking wait
+e888a5d2c74da04f	Ground return
+e88e08ca584c209b	Get the horizontal vector at the moment of the grab
+e8a8a54dfd14a743	Guard Break
+e8a97acc765314cd	Circle around Black Whip
+e8db393006e2c4a9	Play return animation
+e8e40b963ed9e297	========================== Air Special Quirk 1 ==========================
+e90797d059fb698b	===============================1st Shot Test
+e917172b5ed01f28	If AI, taking the gauge into account (if Level 5) at or below minimum speed
+e925e8e2e61d0629	Put into hardened state
+e92b2b3265d3b043	If there is stick input, change the travel direction to the stick direction; update the move direction toward the target direction
+e933844e343166ef	Ground Sidekick attack 2nd hit
+e959ae213ea43287	Set the discard flag at the charge end timing
+e9a6bd603e9d6200	Cannot be used until landing
+e9c35f5605a68987	Rising Quirk 2 attack Ground 1st hit
+e9c4cce865fda7cf	Rock attach
+e9d3144df269998c	Quirk 2 attack Ground coroutine processing
+e9d45452a809f673	Action start function; made a function variable so it can be overridden on the character side
+e9ed6f9a8f0c39e9	Projectile rapid-fire processing
+ea15e61ce0f13d6b	Plus Ultra 1 Air coroutine processing
+ea20d4b777ebe214	Disable Air Quirk 4 until landing once; for when not disabled by Return To Normal
+ea40439aa4e9a88b	Quirk 2 Air
+ea484b85e5b40e70	==============================Right Side
+ea6c4378dd379d0b	Air maneuver continues
+ea6fa5f360b65179	Special Quirk 2 Ground 2nd hit
+ea8164675e592114	Shooting start (fire the standby projectile)
+ea91123cd185a1b9	Quirk 4 Attack Air 2nd hit Uppercut
+ea9da35ac2f58194	Quirk 1 Loop
+eab92c1e27ea05d2	Air (during Rising)
+eae6b7b9ee106cda	Transform into the paper-limb state
+eae945d65be5bd13	Check for when you want to transition to dash from each action
+eaf8f8170628da9a	Directional Melee Ground coroutine processing
+eafb0a62a43e55ff	Rush standby time
+eb2f6ea8095aaad7	00 Sustained to the right
+eb4feb6e3343ee9d	Unguardable Attack Ground 1st stage
+eb72672d4e384035	In the case of a wall
+eb989ed3e03efd11	Create playlist of special idle motions
+ebad3e35fe0cbc94	Tracking processing (at040_AttackUnguardable1_0 & at041_AttackUnguardable1_1)
+ebb65ae8fd15e13a	Get level
+ebb93d3b53a46bf6	Effect
+ebba3dcc4bab1fcf	state.AddDamageToGrabTarget("Ground Plus Ultra 1_1")
+ebd64f4045b79de9	Unlock Air ascend/descend
+ebfc353ab6f18bf4	Rising processing
+ec328be4a40e197e	Quirk 2 attack Ground Tape shot
+ec47c3fcd827515b	Update the move direction to the enemy direction
+ec675eaaecb5b948	Update move direction
+ec709f8ae9618a49	Wait for sticky state to end
+ecba1b6f576aa079	Kick branch input window end
+ecc8edea5c443d0c	End
+ecd762a72f316471	Wait until the previous attack's hit slow ends
+ececd5c7c14d4b11	Brake action processing
+ed192633cfd10d45	To rush
+ed1b32ed78ddab1a	If the attack connects, end the attack motion
+ed277bf82544737b	So that the direction does not change after the hit
+ed57d286d80b5790	Finished eating
+ed9dee22526679cb	Horizontal movement value setting
+eda0fa00a1876d95	While floating
+edb721d3c2cff456	Animation loop processing
+ede04ece8d7abcca	Sticking damage start processing
+edefd5ec1f4ce102	Ground 3rd hit
+edf09dba5b8598f0	Is the attack Ground or Air?
+edfeb84b9ceb87d7	Waiting for charge start
+ee03e832d0772f73	Back or left input
+ee0b90819858e2ed	Suppress root motion movement
+ee13c52d1336cc54	Grab position of the stomp on Air Melee 5th hit
+ee21c5d6320e75cf	Ground Sidekick attack Loop attack
+ee5e50a762578217	Set to Air state
+ee93f53f63671461	Common processing
+eebb016cf215f39b	Move direction initial setting
+eecf13bdfe243249	Dedicated voice during Rising
+eed691711ad55c68	Right slam
+eedf5b13a4555621	Initialize special idle motion
+eee098966b6c5fe5	Get-up attack
+eee469151ba742d5	Sidekick Air 1st stage
+ef10d6cf4a9e2d9e	Set so movement value can be changed with the stick (except AI)
+ef2ab30107f1c166	Straight blow-away damage
+ef680bda3bb8b765	Set the move direction to the character's facing
+ef6938b49a805477	Parkour Action common processing
+ef73da9d914533c3	========================== Ground Special Melee Charged ==========================
+ef7d6ac1689c098b	Override because we want to change the animation
+ef9523bc39a1ea1b	Ground Sidekick attack Attack return
+efa3e069eac240c4	Speed is on the source side
+efd48aa48f8a9124	Set the damage frequency of the Giant Swing
+efd761c86091e070	Ground Sidekick attack 1st hit
+f0005b69d5e4a24d	Completed, so return to Idle
+f000d60b1b0bad68	Fall control ON
+f0086d7b7e230855	Animation playback
+f02ea2009ae2fb75	Slam behavior of pseudo Air Plus 1
+f02ecda159dd47f4	There is a lot of processing to do in between, so tracking is handled on its own
+f0644a9ccddbb5a0	Loop related
+f09616b484278e9c	Quirk Attack 1 Air coroutine processing
+f0ac751f78112751	To loop phase
+f0bd4e025ab2a7ba	Quirk 2 Ground (Wyoming Smash tracking)_1
+f0c3145c35be1eff	Burn damage
+f0d99eb96c9c1cf1	Special Quirk 2 Air coroutine processing
+f10b730433e3b8e6	Sidekick Ground Coroutine processing
+f11b96ec35db469f	Log display function alias
+f12ada65ca162422	Air Target Combo starter, Plus Ultra finisher
+f141e86cc827e0f6	Hit check
+f1615ba181e5a5e5	Melee attack Air coroutine processing
+f16b074562db1e76	The return value of TrackingProcess may be nil
+f187a5bcf0b7e3ac	ActionAttackExUnique1 (pseudo dash)
+f1b43ef9a5e03291	Elapsed time
+f1b8ee91d2d699b7	Even if the stick is tilted and held after a wall dash, speed is maintained and the character launches into the air
+f1cd6f5bb2da03ce	Launcher
+f1eb186c5fcd42a6	Chisaki 3 only pseudo-warp projectile (so the Tag projectile does not spawn in the void)
+f1ee51767f6da753	Activate ice floor in place without jumping onto it
+f22754892f418892	2nd hit flag
+f22e101fbc78876d	Connect to tech
+f22e67b1e2688d3a	Air dash jump parameter setting
+f23a6b1d3f8a31a0	Special Melee attack Ground 2nd hit
+f23ebca74f9a342d	Air Target Combo starter, Quirk Move 4 finisher (with counter attack)
+f26570ae3a4be058	Quirk 2 Air 2nd hit
+f26ca7a56080cfb1	End animation
+f2709a5961dd2c16	Shift to OraOraBattleEvent
+f2787631e916b038	Special Melee attack Air 1st hit (2nd shot)
+f29ded96a18af50b	Special Melee attack Air Wind-up motion
+f2a38378440f6c32	Deal slam damage (there is no hit-reaction motion for the victim after the slam, so deal it here)
+f2ddca81d87b5957	Enhanced Quirk 2 air coroutine processing
+f2e263a959ecf5e3	Transformation
+f2e508cf0009304d	Air Quirk 2 2nd hit
+f2e78fa91aa05bbb	Force shift to JumpTop
+f2ff58382ebcfde8	When the max count has not been reached
+f302453e7e23d365	Directional Quirk 2 attack Air 1st hit
+f33bcc875c3d75b7	Clipped from near the start of sa072_AttackUnique4Air_2
+f379a235118ebbc7	Movement only
+f38f4c97e29e61e4	Restore push collision
+f3a2975d97a27835	When the thread has ended
+f3c2966b836894b5	Ground1_JetCount = Attack.GetAttackParamAsArrayNum("SidekickAttack.Ground[0].Jet Rotation")
+f3ce6b00c76e04e0	Use the return value as a Sleep count and skip that many Ticks
+f40df5cb24a8d08b	Quirk 1 attack Air Rising 1st hit
+f4165d4817098c99	Quirk 2 attack Ground Rush
+f4214fa60a08b88c	Quirk 2 attack Ground End motion
+f422ed758eeec2dc	Release Melee cancel after landing
+f42c5a120c4f9906	After 4 hits, switch to a status with high knockback power
+f43929bb99ade4a9	Target offset
+f453628bb045633b	Seal Quirk 1
+f4733648beae2af5	Set general damage timer
+f4764b826139abad	Grab setting without correction
+f49e86becb9c4dd1	Set dash wait time
+f4a317591da80af5	Air coroutine processing
+f4bf6bcbb355a80e	The attack connected
+f4e6cd7fd243f58c	Quirk transfer attack in story
+f4e71f63f20c1d33	Quirk 1 attack Air 1st hit
+f4fc4660888a7d4d	Flag for whether to take Ground Quirk 1's special landing motion
+f50287cb0410adb1	Release the grab
+f505b691f1ff7b04	Combo transition check
+f511abc761845046	The higher it goes, the more downward force is forcibly applied
+f5218bdeceef683b	Resume rock replenish
+f531ad445f42c1a6	Update to increase push count
+f5447c9931eb4663	========================== Air Special Melee ==========================
+f547a094fdce7cf5	Charge Quirk 2 Air
+f57524e3383c1a9b	Air Quirk 1 Downward 2nd hit
+f5a3828379ddfa71	========================== Sidekick ==========================
+f5aeacabb0adfe57	Tag Combo motions have a fixed duration, so applying slow motion at a good timing should apply it uniformly to all characters, in theory
+f5b204948db40c74	Wait for next round to start
+f5ca47e451e3012b	Dark Shadow mode stick-input Melee attack Air
+f5d882aa59c33438	Air Quirk 1 attack 2nd hit
+f5de23afc0bf4219	Position adjustment toward target
+f6360da3278932d7	Button mashing
+f63632d96021afd1	End virtual action
+f64b938d62bc2906	Plus Ultra 1 Air
+f65e8210dd1dc359	Create split
+f67ccda3925f4041	Watch the time and start accepting Dash Cancel
+f681ccd8295518a3	Implement Rising dash as a jump
+f6ba632f9dfa22f0	Quirk 2 Ground Rising version
+f6bf7611150bebba	Air parameters
+f6c0ec8fbf1bc103	Quirk 1 Return
+f6cfdc7ca66ee2a5	Coroutine processing
+f6d4056556a9bbf8	Quirk 1 Air 1st hit
+f6e9646de4f79a6f	Erase the previous action
+f6ecbdc32c8f4e06	Stick determination
+f6f1734fe1cff2ed	Command check
+f6fa7b35fab23157	Stop behavior speed when the attack connects
+f6fbfbb8c927c2a7	Guard Cancel Attack Ground 1st stage
+f735ae22ca112d64	Shift to Dash End
+f7440faa38f303f2	During Ground Rising
+f773cf96b25c6602	Projectile derivation
+f77474502025efeb	Quirk 3 attack Ground Grab
+f78df6bc9e388a42	Dash count
+f7a5092aa9a063d5	Unlock Air dash
+f7e200734b03334d	Release knockback
+f7e36546750047c4	Measure the opponent's voice from when the projectile spawns
+f8078f5ab3ded38b	S Deku Ground/Air
+f80caee11896bcce	Wait time for returning from slow motion
+f823dfbcd844babf	So the opponent does not go down when hit during PU
+f826f494c5c294b8	PU 1
+f8663f94d463340d	Quirk 2 attack
+f869e17219525f9c	Quirk 1 that makes itself believe it is Air dashing
+f87b14be2370baaa	During dash end action
+f8853e6d70e93802	The tracking motion is not played, so do not play the original attack motion at the end
+f8af878fcba870cb	Quirk 4 Air 1st hit (grab)
+f8df69a9ea5a0e14	Script processed as a coroutine during the action
+f8ed5bd916fc30f0	Restore turn performance of the long-press run state
+f8f1e00205ce03c2	TransformWaitTime = character.GetActionParamAsFloat("Guard Time")
+f8f6b291a6c60213	Rising check
+f906b4c16c75f403	Landing recovery when a Sidekick swap was performed
+f90b0ab3f660458a	During Rising Air 3rd hit
+f92259284311f174	Load projectile data
+f93a023e8acae7a8	Rush motion
+f941fdfae57ba0e0	========================== Charged ==========================
+f9441c85c41d50ab	Play animation at battle start
+f9523a31de0f9f34	Re-grab setting
+f98608546d3d744b	Ground Directional Quirk 1 1st hit
+f98af3fbd8bae042	Move to cutscene position
+f99ec67facb40c5f	Adjust forward speed according to the distance to the opponent
+f9b4bd6e8c985c02	Quirk 2 attack Ground 2nd hit
+f9ccd415430233c3	Set voice setting time (assumes 40f)
+f9cfc5a1289414bb	Cancel setup release
+f9d20c6c79733e05	Block root movement because the action camera shifts (if the motion moves the character, use jointroot)
+f9f7b2a01144ac12	Quirk 4 attack Air coroutine processing
+f9fa9d53efa1fcf8	Sidekick 3-Person Plus Ultra Attack Ground 1st stage
+fa1562a1fad0850c	Floating Unguardable during Rising
+fa453fbdc37d2350	Horizontal direction setting
+fa56d00d5e918500	Whether the flying kick hit
+faa256a5dc6f21dc	Right foot backward sweep coroutine processing
+faa320f1b8311c20	Special Quirk 1 Air (Back step)
+faa741a2cf3b7095	Air Stick-Input Quirk 1 2nd hit
+faad60848ee6199d	========================== Air Quirk 1 Linked Rising ==========================
+fabb22e61583c5db	Clear the input from activating this move
+fac4b0b2df20a311	Special Quirk Rising 1_1
+fada428a31543520	Charge branch
+faf3aec70a605d77	Quirk 3 Ground coroutine processing
+fb0090cce6a4cc6f	Firing angle check
+fb10416d0de1afbb	Reset movement
+fb2b09648d601676	Loop time expired, end
+fb37464af97fad37	Ground Quirk 2 3rd hit
+fb584e08c7b418b3	Get the turn pivot and direction before the move starts
+fb5c080570dd089c	When touching the ground, play landing slide motion
+fb6e4872b7202b8d	Camera
+fb99f75737177f01	Disable Air Directional Melee attack
+fbbbd70eb01a7981	========================== Ground Charge Quirk 1 ==========================
+fbde3b323eebc1e7	To idle action
+fbec5ec6956f9edd	Dash cancel action setting
+fc01c53816899086	Ground Stick-input Quirk 2 1st hit
+fc13c94fbaf976a1	Ground Stick-input Melee starter, Ground Stick-input Quirk 2, Air Melee 2 hits, random Finisher
+fc42c40a94a210c9	Separate rush speed between Rising and normal
+fc599a2ca095381a	Allow shift to ParkourJumpTop
+fc8acb488521d2b9	Tape shot
+fc8f3101c0050a98	===============================2nd Shot, 2nd Wave
+fc9d12503c96ee47	3-Person PU Ground Coroutine processing
+fcb8c6c8fc460646	Remove tether
+fcba97153086ee83	Returns the total number of targets
+fccd70abd94f45fc	Clear the charge state
+fcfac9ff615d5919	Enable push collision
+fcfd7a99b96b7eea	Air Sidekick attack 2nd hit Dark Shadow call
+fd02deabbb710853	Ground Melee 3rd hit
+fd251394717c23e4	Move link
+fd2b078107e1ccfe	If canceled midway through any move, remove Dark Shadow
+fd2bd412592cd9f8	Ground Directional Melee attack 2nd hit Empowered
+fd4a7ce512197680	Quirk 2 attack Ground Charge
+fd4e561de730d51e	Wait for the widget
+fd6d10e7ff79ee3d	During knockback
+fd85061911946bea	========================== Ground Special Quirk 2 Charged ==========================
+fd85666ef54ef3a5	Quirk 2 attack Fall
+fd98da75f6ec3c9d	Update Turn To Normal, check enable setting
+fda25b0a953ec3ee	Override Run's Coroutine
+fdb94e0618d0e845	Ground sink damage processing
+fdc360fbcada097e	Start dithering (enemy only)
+fdce374630d7dd18	Change parameters in line with the final hit approach
+fdecd478d9ac7609	Do not exit the loop during hit slow
+fdee97eede948d0d	Move start flag
+fdfde67a20d462a1	Loop the rush motion up to the specified count
+fe2afdf987a1cdd4	Tick processing of the action coroutine
+feaf9fd211c04169	Ground-stuck damage processing
+fec21af606f46de8	Various processing at Tag Combo action start
+fed6621fefc59cbe	If there is additional input at or below a certain speed
+fedd66f992198017	Kirishima Unbreakable-exclusive hit reaction
+fee262dd373184eb	So it does not fall at speed 0, it falls after the speed is applied
+ff042e55c9e7263e	Horizontal movement setting
+ff0a52e6e12886dc	Directional Quirk 2 attack Air 2nd hit
+ff6a2fdbca5e3ce2	First update
+ff8b714fde81b9d4	Cancelable with dodge
+ff8dfde775a6ee1a	Stop movement -> idle
+ff9e44de43393497	Float into the Air when performed from Rising dash
+ffc5d36e53e24bf9	Calculate motion speed
+ffdcee6c0b33ea8e	========================== Plus Ultra 2 ==========================
