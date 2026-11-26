@@ -1,0 +1,20 @@
+{
+	"FileVersion": 3,
+	"EngineAssociation": "5.4",
+	"Category": "",
+	"Description": "AJ dev project (generated stubs)",
+	"Plugins": [
+		{ "Name": "UEFormat", "Enabled": true },
+		{ "Name": "PythonScriptPlugin", "Enabled": true },
+		{ "Name": "EditorScriptingUtilities", "Enabled": true },
+		{ "Name": "Niagara", "Enabled": true }
+	],
+	"Modules": [
+		{ "Name": "SystemModule", "Type": "Runtime", "LoadingPhase": "Default" },
+		{ "Name": "CommonModule", "Type": "Runtime", "LoadingPhase": "Default" },
+		{ "Name": "UIModule", "Type": "Runtime", "LoadingPhase": "Default" },
+		{ "Name": "OutgameModule", "Type": "Runtime", "LoadingPhase": "Default" },
+		{ "Name": "BattleModule", "Type": "Runtime", "LoadingPhase": "Default" },
+		{ "Name": "AJDevTools", "Type": "Editor", "LoadingPhase": "Default" }
+	]
+}

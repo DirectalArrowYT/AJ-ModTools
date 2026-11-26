@@ -24,6 +24,9 @@ from the original scripts:
 
 Animation import (`.ueanim`, montages, the skeleton GUID) is in [../anim/](../anim/). This kit doesn't repeat it.
 
+To edit a fighter's existing moves (load a fighter, preview a montage, add effects, ship and test), see
+[devloop/](devloop/README.md): a dev project with the game's classes generated from a UE4SS dump.
+
 ## Files
 
 | File | What it is |
