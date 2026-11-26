@@ -1,0 +1,31 @@
+[package]
+name = "example"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+description = "Starter kit for native (ASI) mods for MY HERO ACADEMIA All's Justice"
+publish = false
+
+[lib]
+# cdylib = a Windows DLL. Rename example.dll to example.asi to install it.
+crate-type = ["cdylib"]
+
+[dependencies]
+windows-sys = { version = "0.59", features = [
+    "Win32_Foundation",
+    "Win32_System_Diagnostics_Debug",
+    "Win32_System_Kernel",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Memory",
+    "Win32_System_SystemServices",
+    "Win32_System_Threading",
+] }
+
+[profile.release]
+opt-level = 2
+lto = true
+# Never unwind a panic into game code.
+panic = "abort"
+
+[profile.dev]
+panic = "abort"

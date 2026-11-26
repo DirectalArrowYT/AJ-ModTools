@@ -1,0 +1,20 @@
+{
+ "_": "Example: a new costume group 3 (AssetIds 301-310) for Pl01. Slot and file names here are placeholders: take the real ones from your own export. Keys starting with _ are ignored.",
+ "char": "Pl01",
+ "group": 3,
+ "colours": 10,
+ "_src_root": "Optional. Folder under HeroGame/Content where the \"src\" paths start. Default: Character/Player/<char>/Model.",
+ "physics": "/Game/Character/Player/Pl01/Model/Pl01_001/Mesh/SK_pl01_001_PhysicsAsset",
+ "_shadow_physics": "Optional. Default: /Game/Character/Player/Pl00/Model/Pl00_001/Mesh/SK_pl00_001_Shadow",
+ "_post_process_anim_bp": "Optional. Default: /Game/Character/Player/Pl00/Blueprint/ABP_Pl00_Ex. Set to \"\" for none.",
+ "sections": [
+  {"slot": "MII_Pl01300_body_CV",        "src": "Pl01_3{CC}/Mat/MII_Pl013{CC}_body"},
+  {"slot": "MII_Pl01300_boots_CV",       "src": "Pl01_3{CC}/Mat/MII_Pl013{CC}_boots"},
+  {"slot": "MII_Pl01300_Rarm_hideA_CV",  "src": "Pl01_300/Mat/MII_Pl01300_Rarm_hideA"},
+  {"slot": "MII_Pl01000_face",           "aj": "/Game/Character/Player/Pl01/Model/Pl01_000/Mat/MII_Pl01000_face"},
+  {"slot": "MII_Pl01000_hair",           "aj": "/Game/Character/Player/Pl01/Model/Pl01_000/Mat/MII_Pl01000_hair"}
+ ],
+ "tex_remap": {
+  "/Game/Character/Player/Pl01/Model/Pl01_300/Tex/T_pl01_300_arm_D": "/Game/Character/Player/Pl01/Model/Pl01_001/Tex/T_pl01_001_arm_D"
+ }
+}
