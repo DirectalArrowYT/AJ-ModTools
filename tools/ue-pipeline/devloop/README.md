@@ -17,9 +17,10 @@ No game files are included or downloaded. Everything comes from your own copy of
   with every notify (none lose a field);
 - a scripted `AN_PlayEffect` added to a move cooks and packs, with the skeleton GUID detected and patched
   automatically. The cooked montage keeps the game's own notifies;
-- the effect preview fires in the montage editor.
+- the effect preview fires in the montage editor;
+- in a match, the shipped pak plays: the move works as before and the added effect shows at its new time.
 
-Not tested yet: the shipped pak in a match (that's the next check). Not tested at all: Windows.
+Not tested yet: Windows, and fighters other than Deku.
 
 ## What you need
 
