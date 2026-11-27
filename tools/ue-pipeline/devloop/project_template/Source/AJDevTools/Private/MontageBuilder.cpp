@@ -2,6 +2,7 @@
 #include "Animation/AnimMontage.h"
 #include "Animation/AnimSequence.h"
 #include "Animation/Skeleton.h"
+#include "Engine/SkeletalMesh.h"
 #include "Animation/AnimNotifies/AnimNotify.h"
 #include "Animation/AnimNotifies/AnimNotifyState.h"
 #include "Dom/JsonObject.h"
@@ -219,16 +220,26 @@ FString UMontageBuilder::BuildMontageFromJson(const FString& JsonFile, const FSt
 		for (const auto& SGv : ST->GetObjectField(TEXT("AnimTrack"))->GetArrayField(TEXT("AnimSegments")))
 		{
 			const TSharedPtr<FJsonObject> SG = SGv->AsObject();
-			FString SeqName = RefToPath(SG->GetObjectField(TEXT("AnimReference")));
-			SeqName = FPackageName::ObjectPathToObjectName(SeqName);
-			const FString* NewPath = SeqMap.Find(SeqName);
-			UAnimSequenceBase* Seq = NewPath ? LoadObject<UAnimSequenceBase>(nullptr, **NewPath) : nullptr;
-			if (!Seq) return TEXT("ERROR missing sequence ") + SeqName;
+			// A cooked montage can have a segment with no animation (its clip was left out of the cook). The game
+			// keeps it as an empty span, so we do too: same timing, no reference.
+			const TSharedPtr<FJsonObject>* Ref = nullptr;
+			UAnimSequenceBase* Seq = nullptr;
+			if (SG->TryGetObjectField(TEXT("AnimReference"), Ref) && Ref && Ref->IsValid())
+			{
+				FString SeqName = FPackageName::ObjectPathToObjectName(RefToPath(*Ref));
+				const FString* NewPath = SeqMap.Find(SeqName);
+				Seq = NewPath ? LoadObject<UAnimSequenceBase>(nullptr, **NewPath) : nullptr;
+				if (!Seq) return TEXT("ERROR missing sequence ") + SeqName;
+			}
+			else
+			{
+				Log += TEXT("  empty segment kept (no clip in the cooked game)\n");
+			}
 			FAnimSegment Seg;
 			Seg.SetAnimReference(Seq, false);
 			Seg.StartPos = Num(SG, TEXT("StartPos"));
 			Seg.AnimStartTime = Num(SG, TEXT("AnimStartTime"));
-			Seg.AnimEndTime = Num(SG, TEXT("AnimEndTime"), Seq->GetPlayLength());
+			Seg.AnimEndTime = Num(SG, TEXT("AnimEndTime"), Seq ? Seq->GetPlayLength() : 0.f);
 			Seg.AnimPlayRate = Num(SG, TEXT("AnimPlayRate"), 1.f);
 			Seg.LoopingCount = (int32)Num(SG, TEXT("LoopingCount"), 1.f);
 			Track.AnimTrack.AnimSegments.Add(Seg);
@@ -306,4 +317,18 @@ FString UMontageBuilder::GetSkeletonGuid(const FString& SkeletonPath)
 	if (!Skel) return FString();
 	const FGuid G = Skel->GetGuid();
 	return FString::Printf(TEXT("%08X-%08X-%08X-%08X"), G.A, G.B, G.C, G.D);
+}
+
+FString UMontageBuilder::SetPreviewMesh(const FString& AnimAssetPath, const FString& MeshPath)
+{
+	UAnimationAsset* A = LoadObject<UAnimationAsset>(nullptr, *AnimAssetPath);
+	USkeletalMesh* M = LoadObject<USkeletalMesh>(nullptr, *MeshPath);
+	if (!A || !M) return FString::Printf(TEXT("ERROR can't load %s"), A ? *MeshPath : *AnimAssetPath);
+	if (A->GetPreviewMesh() == M) return FString();
+	A->SetPreviewMesh(M, true);
+	UPackage* Pkg = A->GetOutermost();
+	FSavePackageArgs Args;
+	Args.TopLevelFlags = RF_Public | RF_Standalone;
+	const FString File = FPackageName::LongPackageNameToFilename(Pkg->GetName(), FPackageName::GetAssetPackageExtension());
+	return UPackage::SavePackage(Pkg, A, *File, Args) ? FString() : FString::Printf(TEXT("ERROR save failed %s"), *AnimAssetPath);
 }

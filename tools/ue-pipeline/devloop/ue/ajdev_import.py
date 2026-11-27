@@ -10,9 +10,13 @@ listed as `placeholder` and `ajdev.py ship` refuses to pack them.
 """
 import json
 import os
+import sys
 import traceback
 
 import unreal
+
+sys.path.insert(0, os.environ.get('AJDEV_UE_DIR') or os.path.dirname(os.path.abspath(__file__)))
+from ajdev_ue import tools, EAL, exists, import_file, mark, is_marked, preview_mics  # noqa: E402
 
 MAN = json.load(open(os.environ['AJDEV_MANIFEST']))
 RES = os.environ['AJDEV_RESULT']
@@ -24,26 +28,6 @@ def log(s):
     out.append(s)
     with open(RES, 'w') as f:
         f.write('\n'.join(out) + '\n')
-
-
-tools = unreal.AssetToolsHelpers.get_asset_tools()
-EAL = unreal.EditorAssetLibrary
-
-
-def exists(path):
-    return EAL.does_asset_exist(path)
-
-
-def import_file(f, dest, name):
-    t = unreal.AssetImportTask()
-    t.filename = f
-    t.destination_path = dest
-    t.destination_name = name
-    t.automated = True
-    t.save = True
-    t.replace_existing = True
-    tools.import_asset_tasks([t])
-    return unreal.load_asset('%s/%s.%s' % (dest, name, name))
 
 
 # stand-in factories by class name; anything else is reported as `missing` (the notify that uses it is dropped)
@@ -58,20 +42,6 @@ for _k, _n in (('NiagaraSystem', 'NiagaraSystemFactoryNew'), ('SoundWave', None)
         FACTORIES[_k] = (lambda n=_n: getattr(unreal, n)())
 
 
-TAG = 'AJDevPlaceholder'
-
-
-def mark(a):
-    # tag stand-ins so a later import (or a copied project) still knows they are not real game assets
-    EAL.set_metadata_tag(a, TAG, '1')
-    EAL.save_loaded_asset(a, only_if_is_dirty=False)
-
-
-def is_marked(path):
-    a = unreal.load_asset(path)
-    return bool(a) and EAL.get_metadata_tag(a, TAG) == '1'
-
-
 def stand_in(cls, path):
     if exists(path):
         return 'made' if is_marked(path) else 'have'
@@ -84,6 +54,32 @@ def stand_in(cls, path):
         return None
     mark(a)
     return 'made'
+
+
+def apply_look(look, mesh_path):
+    """the look's preview materials (see ajdev_ue.preview_mics), set on the mesh's slots"""
+    res, mics = preview_mics(look)
+    mesh = unreal.load_asset(mesh_path) if exists(mesh_path) else None
+    if not mesh:
+        return res + ['look: no mesh at %s' % mesh_path]
+    mats = list(mesh.get_editor_property('materials'))
+    slots, names = look.get('slots', []), look.get('slot_names', [])
+    by_name = {}
+    for i, p in enumerate(slots):
+        for k in (names[i] if i < len(names) else '', p.rsplit('/', 1)[-1]):
+            if k:
+                by_name[k.lower()] = p
+    done = 0
+    for i, sm_ in enumerate(mats):
+        nm = str(sm_.get_editor_property('material_slot_name')).lower()
+        p = by_name.get(nm) or (slots[i] if len(mats) == len(slots) else None)
+        if p in mics:
+            sm_.set_editor_property('material_interface', mics[p])
+            done += 1
+    mesh.set_editor_property('materials', mats)
+    EAL.save_loaded_asset(mesh, only_if_is_dirty=False)
+    res.append('look %s: %d of %d slots textured' % (mesh_path, done, len(mats)))
+    return res
 
 
 try:
@@ -116,6 +112,16 @@ try:
                 mark(a)
         if exists(mp) and is_marked(mp):
             log('placeholder %s' % mp)   # a re-import of the game's mesh: never ship it
+
+    look_only = os.environ.get('AJDEV_LOOK_ONLY') == '1'
+    if MAN.get('look') and m:
+        for l in apply_look(MAN['look'], '%s/%s' % (m['dest'], m['name'])):
+            log(l)
+    # the fighter's anims and montages preview on its own mesh (the shared skeleton would pick any fighter's)
+    preview = ['%s/%s' % (it['dest'], it['name']) for it in MAN['anims']] + \
+              ['%s/%s' % (mo['dest'], mo['name']) for mo in MAN['montages']]
+    if look_only:
+        MAN['anims'], MAN['refs'], MAN['montages'] = [], [], []
 
     seqmap = {}
     for it in MAN['anims']:
@@ -152,6 +158,16 @@ try:
             for l in skipped:
                 log('  ' + l.strip())
     unreal.EditorLoadingAndSavingUtils.save_dirty_packages(True, True)
+    if m and exists('%s/%s' % (m['dest'], m['name'])) and hasattr(unreal.MontageBuilder, 'set_preview_mesh'):
+        n = 0
+        for p in preview:
+            if exists(p):
+                r = unreal.MontageBuilder.set_preview_mesh(p, '%s/%s' % (m['dest'], m['name']))
+                if r:
+                    log('preview mesh %s %s' % (p, r))
+                else:
+                    n += 1
+        log('preview mesh %s on %d assets' % (m['name'], n))
     # read last: importing a mesh can add bones to the shared skeleton, and that gives it a new GUID
     g = unreal.MontageBuilder.get_skeleton_guid(SKEL) if hasattr(unreal.MontageBuilder, 'get_skeleton_guid') else ''
     if g:

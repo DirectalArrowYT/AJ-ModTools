@@ -26,4 +26,9 @@ public:
 	// ajdev.py swaps it for the game skeleton's GUID in cooked files.
 	UFUNCTION(BlueprintCallable, Category = "AJDev")
 	static FString GetSkeletonGuid(const FString& SkeletonPath);
+
+	// Make an animation asset (sequence or montage) preview on MeshPath instead of whatever mesh shares its skeleton.
+	// Saves the asset. Returns "" or "ERROR ...".
+	UFUNCTION(BlueprintCallable, Category = "AJDev")
+	static FString SetPreviewMesh(const FString& AnimAssetPath, const FString& MeshPath);
 };

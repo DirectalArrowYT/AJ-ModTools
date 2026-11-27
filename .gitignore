@@ -1,2 +1,6 @@
 __pycache__/
 *.pyc
+# third-party libraries some tools unpack next to themselves (never redistribute)
+*.so
+*.dll
+*.dylib
