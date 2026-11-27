@@ -1,0 +1,316 @@
+AJ DEV EDITOR: STEP-BY-STEP SETUP
+=================================
+
+This guide takes you from nothing to an Unreal Engine 5.4 editor that has
+All's Justice fighters in it. You can open any move, scrub through it, see
+hitboxes, cameras and sounds drawn on top, add effects, and pack your changes
+as a mod.
+
+README.md (next to this file) explains how everything works. This file only
+gives the steps, in order. Do them one at a time, and do the "Check" at the end
+of each step before you go on.
+
+Time: about an hour the first time, most of it downloads and builds.
+Disk: about 60 GB for the engine, plus about 300 MB per fighter.
+Memory: 16 GB of RAM is the minimum, 32 GB is comfortable.
+
+The commands are written for Linux. Windows notes are marked "Windows:".
+
+Wherever you see these, put in your own paths:
+
+  <UE>       where Unreal Engine 5.4 is,   e.g. ~/Unreal/UE_5.4
+  <DEV>      a new empty folder for this,  e.g. ~/AJDev
+  <TOOLS>    your AJ-ModTools checkout,    e.g. ~/AJ-ModTools
+  <GAME>     the game's folder,            e.g. ~/.steam/steam/steamapps/common/MY HERO ACADEMIA All's Justice
+
+
+---------------------------------------------------------------------------
+STEP 1. Install Unreal Engine 5.4
+---------------------------------------------------------------------------
+
+It has to be 5.4, the same version as the game.
+
+  Linux:   download "Linux_Unreal_Engine_5.4.0.zip" from
+           https://www.unrealengine.com/linux and unzip it to <UE>.
+  Windows: install 5.4 from the Epic Games Launcher, and also install
+           Visual Studio 2022 with the "Game development with C++" workload.
+
+Check:   <UE>/Engine/Binaries/Linux/UnrealEditor-Cmd exists
+         (Windows: <UE>\Engine\Binaries\Win64\UnrealEditor-Cmd.exe).
+
+
+---------------------------------------------------------------------------
+STEP 2. Get the other tools
+---------------------------------------------------------------------------
+
+You need four things besides the engine:
+
+  a) Python 3.9 or newer.            Check: python3 --version
+
+  b) retoc, which packs the mod.     https://github.com/trumank/retoc
+     Download a release build, or build it with cargo.
+                                     Check: retoc --help
+
+  c) A CUE4Parse command-line tool that can read the game's files. We call it
+     "fmcli". It must support these commands, because ajdev runs them:
+
+        fmcli <game> ls     <glob>                     --dir <paks>
+        fmcli <game> json   <glob> -o <dir>            --dir <paks>
+        fmcli <game> export <glob> -o <dir> --mesh ueformat --no-json --dir <paks>
+
+     Ours is a small fork of FModel's CLI. You give it the game's AES key
+     yourself (in its own config). ajdev never sees or handles the key.
+                                     Check: fmcli aj ls 'HeroGame/Content/Character/Player/Pl01/*'
+                                            prints a list of files.
+
+  d) A UE4SS header dump of the game, the folder called "CXXHeaderDump".
+     Install UE4SS into the game once, start the game, and press UE4SS's
+     "dump CXX headers" key. Copy the CXXHeaderDump folder somewhere safe.
+     You can remove UE4SS from the game again afterwards; you only need it
+     for the dump.
+                                     Check: CXXHeaderDump has BattleModule.hpp,
+                                            CommonModule.hpp and others in it.
+
+
+---------------------------------------------------------------------------
+STEP 3. Get AJ-ModTools
+---------------------------------------------------------------------------
+
+  git clone <AJ-ModTools repo URL> <TOOLS>
+
+Check:   <TOOLS>/tools/ue-pipeline/devloop/ajdev.py exists.
+
+From here on, "devloop" means <TOOLS>/tools/ue-pipeline/devloop.
+
+
+---------------------------------------------------------------------------
+STEP 4. Get the UEFormat plugin and make one small change
+---------------------------------------------------------------------------
+
+UEFormat is the Unreal plugin that imports the game's meshes and animations.
+
+  1. Download it: https://github.com/h4lfheart/UEFormat
+  2. Make the "UEF_SKELETON" change: about 20 lines in two files. It is
+     written out in <TOOLS>/tools/ue-pipeline/README.md, in the section
+     "The UEF_SKELETON change to UEFormat". Without it, imports stop and wait
+     for a dialog nobody can click.
+     (Why: every AJ fighter shares one skeleton. The change makes the importer
+     use that skeleton instead of asking.)
+  3. Build the plugin for your engine:
+
+       <UE>/Engine/Build/BatchFiles/RunUAT.sh BuildPlugin \
+         -Plugin=/path/to/UEFormat/UEFormat.uplugin -Package=/path/to/UEFormat_built
+
+     (Windows: RunUAT.bat, same arguments.)
+
+Check:   UEFormat_built/Binaries/ has a library file in it.
+
+
+---------------------------------------------------------------------------
+STEP 5. Make the dev project
+---------------------------------------------------------------------------
+
+The project must be called HeroGame, like the game, or the mods it makes will
+not load.
+
+  mkdir -p <DEV>/HeroGame/Source <DEV>/HeroGame/Plugins
+  cd <TOOLS>/tools/ue-pipeline
+  cp devloop/project_template/HeroGame.uproject <DEV>/HeroGame/
+  cp -r devloop/project_template/Source/.      <DEV>/HeroGame/Source/
+  cp -r config-templates/Config                <DEV>/HeroGame/
+  cp -r /path/to/UEFormat_built                <DEV>/HeroGame/Plugins/UEFormat
+
+Then turn your header dump into C++ "stubs": empty copies of the game's
+classes, so the editor can load and save the game's moves.
+
+  python3 devloop/gen_stubs.py /path/to/CXXHeaderDump <DEV>/HeroGame/Source \
+    --engine <UE>/Engine --report <DEV>/stubs_report.md
+
+Check:   <DEV>/HeroGame/Source has these folders: AJDevTools, BattleModule,
+         CommonModule, OutgameModule, SystemModule, UIModule.
+         CommonModule/Private has AJDevPreviewFX.cpp (the effect preview).
+
+
+---------------------------------------------------------------------------
+STEP 6. Build the editor
+---------------------------------------------------------------------------
+
+Close any Unreal Editor first. On Linux:
+
+  <UE>/Engine/Build/BatchFiles/Linux/Build.sh HeroGameEditor Linux Development \
+    -Project=<DEV>/HeroGame/HeroGame.uproject -WaitMutex -MaxParallelActions=6
+
+It takes a few minutes. If your PC runs out of memory, lower
+-MaxParallelActions (4 is safe on 16 GB). You can also run it under a memory
+cap so it can't freeze the PC:
+
+  systemd-run --user --scope -p MemoryMax=12G <the Build.sh command above>
+
+Windows: right-click HeroGame.uproject > "Generate Visual Studio project
+files", open the .sln, and build "HeroGameEditor", Development Editor.
+
+Check:   the last lines say "Total execution time" with no "error".
+         <DEV>/HeroGame/Binaries/Linux has libUnrealEditor-AJDevTools.so.
+
+
+---------------------------------------------------------------------------
+STEP 7. Make a folder with only the game's own paks
+---------------------------------------------------------------------------
+
+Point ajdev at the unmodded game files only. If you have mods installed, the
+fighters would come in with your mods' changes mixed in.
+
+Make a folder of links to just the base game files:
+
+  mkdir -p <DEV>/vpaks
+  cd "<GAME>/HeroGame/Content/Paks"
+  for f in global.ucas global.utoc HeroGame-Windows.*; do
+    ln -s "$PWD/$f" <DEV>/vpaks/
+  done
+
+Windows: copy those 6 files (or use mklink) into <DEV>\vpaks.
+
+Check:   ls <DEV>/vpaks shows 6 files: global.ucas, global.utoc and four
+         HeroGame-Windows files. No mod folders.
+
+
+---------------------------------------------------------------------------
+STEP 8. Write the settings file
+---------------------------------------------------------------------------
+
+Copy devloop/ajdev.env.example to <DEV>/ajdev.env and fill it in. Ours looks
+like this (one setting per line, no quotes, spaces in paths are fine):
+
+  AJDEV_PROJECT=<DEV>/HeroGame/HeroGame.uproject
+  AJDEV_WORK=<DEV>/work
+  AJDEV_ENGINE=<UE>/Engine/Binaries/Linux/UnrealEditor-Cmd
+  AJDEV_FMCLI=/path/to/fmcli aj
+  AJDEV_PAKS=<DEV>/vpaks
+  AJDEV_RETOC=/path/to/retoc
+  AJDEV_SIG=/path/to/any_mod_P.sig
+  AJDEV_EDITOR_MEM=12G
+  AJDEV_TOOL_MEM=6G
+
+  - AJDEV_FMCLI is the program and then the game name, with a space between.
+  - AJDEV_SIG can be any mod's .sig file; the game doesn't check it.
+  - The two _MEM lines cap memory on Linux. Leave them out on Windows.
+
+Then tell ajdev where the file is. Do this in every new terminal, or add it
+to your shell's startup file:
+
+  export AJDEV_CONFIG=<DEV>/ajdev.env
+  (Windows PowerShell:  $env:AJDEV_CONFIG = "<DEV>\ajdev.env")
+
+Check:   cd devloop && python3 ajdev.py status
+         must not print "ajdev: set ...". Before step 9 it may complain that
+         there is no baseline yet; that's fine.
+
+
+---------------------------------------------------------------------------
+STEP 9. Bring in a fighter
+---------------------------------------------------------------------------
+
+Fighters are numbered PlNN: Pl01 is Deku, Pl02 is Bakugo, and so on.
+
+  cd devloop
+  python3 ajdev.py fetch Pl01 Pl02     (reads them from the game, ~2 min each)
+  python3 ajdev.py import Pl01         (puts them in the project, ~1 min each)
+  python3 ajdev.py import Pl02
+
+Do "import" one fighter at a time. "fetch" can take several at once.
+
+Check:   the import output ends with "baseline: ... assets", and has many
+         "montage ..." lines (Deku has about 380).
+         A line like "costume 001 is a placeholder ... using costume 100" is
+         normal: some fighters' default outfit is empty in the game files,
+         so another outfit is used for the preview.
+
+
+---------------------------------------------------------------------------
+STEP 10. (Optional) Bring in a stage
+---------------------------------------------------------------------------
+
+  python3 ajdev.py stage St809
+
+Check:   it ends with "level /Game/AJDev/Stages/St809 ... placements".
+         It's a look-alike of the stage for previewing, not the real level.
+
+
+---------------------------------------------------------------------------
+STEP 11. Open the editor
+---------------------------------------------------------------------------
+
+Always open it with this command, not by double-clicking the .uproject. The
+command sets the shared skeleton so later imports keep working.
+
+  python3 ajdev.py open
+
+  - Moves:  Content Browser > Character > Player > Pl01 > Animation >
+            any AM_... file. Press play in the montage window.
+            Hitboxes (red/orange spheres), the body capsule (green), cameras
+            and sounds are drawn over the preview.
+  - Stage:  File > Open Level > /Game/AJDev/Stages/St809
+
+Linux app-menu shortcut (optional): save this as
+~/.local/share/applications/ajdev-unreal.desktop, with your paths:
+
+  [Desktop Entry]
+  Type=Application
+  Name=AJ Unreal Editor
+  Exec=bash -c 'export AJDEV_CONFIG=<DEV>/ajdev.env; cd <TOOLS>/tools/ue-pipeline/devloop && exec systemd-run --user --scope -q -p MemoryMax=16G python3 ajdev.py open'
+  Icon=<UE>/Engine/Content/Editor/Slate/Old/UnrealEd_icon.png
+  Terminal=false
+  Categories=Development;
+
+Check:   the editor opens, and a move plays on the fighter's own textured
+         body (not a grey or wrong character).
+
+You are now set up.
+
+
+---------------------------------------------------------------------------
+STEP 12. Make a change and test it in game
+---------------------------------------------------------------------------
+
+  1. In the editor, change a move (for example, right-click a notify track >
+     Add Notify > AN_PlayEffect) and save.
+  2. See what you changed:   python3 ajdev.py status
+  3. Pack it:                python3 ajdev.py ship
+     This writes <DEV>/work/pak/zzz_AJDev_P.pak, .sig, .ucas and .utoc.
+  4. Copy those 4 files to where your other mods go
+     (<GAME>/HeroGame/Content/Paks/~mods/), start the game and try the move.
+
+README.md explains what "ship" does and its limits. The main one: setting a
+value to exactly 0 or false may not reach the game. Use 0.001 instead.
+
+
+---------------------------------------------------------------------------
+PROBLEMS WE RAN INTO
+---------------------------------------------------------------------------
+
+"invalid choice: 'fetch Pl01 Pl02'" when running ajdev from a script
+  Your shell (zsh) didn't split the words. Run the script with bash, or type
+  the command directly.
+
+The PC freezes or the build gets killed
+  Out of memory. Lower -MaxParallelActions, and keep the _MEM caps in the
+  settings file. Don't run a build and a fetch at the same time.
+
+The import stops and never finishes
+  The UEFormat change in step 4 is missing or the plugin wasn't rebuilt
+  after it. The importer is waiting for a skeleton dialog.
+
+The fighter is grey, or a move plays on the wrong character
+  You opened the .uproject directly. Close it and use "python3 ajdev.py open".
+  If it's still wrong, run: python3 ajdev.py look PlNN
+
+"ajdev: set AJDEV_..." errors
+  AJDEV_CONFIG isn't set in this terminal (step 8), or a line in the settings
+  file is misspelled.
+
+A liboodle-data-shared.so file appears in devloop
+  fmcli drops it there. It's harmless and git ignores it.
+
+Something about mods showing up in the imported fighter
+  AJDEV_PAKS points at the game's whole Paks folder. Use the vpaks folder
+  from step 7.
