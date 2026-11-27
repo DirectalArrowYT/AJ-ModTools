@@ -288,6 +288,15 @@ value to exactly 0 or false may not reach the game. Use 0.001 instead.
 PROBLEMS WE RAN INTO
 ---------------------------------------------------------------------------
 
+"Cannot create a Vulkan device" / editor closes a few seconds after opening
+  Seen with NVIDIA 620 drivers. Add this to the end of your project's
+  Config/DefaultEngine.ini:
+      [SystemSettings]
+      r.Vulkan.RayTracing=0
+  If it still fails with VK_ERROR_INITIALIZATION_FAILED in VulkanSwapChain,
+  make sure no other UnrealEditor is still running (ps -e | grep Unreal),
+  then open it again.
+
 "invalid choice: 'fetch Pl01 Pl02'" when running ajdev from a script
   Your shell (zsh) didn't split the words. Run the script with bash, or type
   the command directly.
