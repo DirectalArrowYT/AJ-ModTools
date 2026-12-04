@@ -1,6 +1,7 @@
 # AJ's custom engine and new shader code
 
-Status: research, 2026-12-03. Nobody has drawn a new material shader in game with this yet.
+Status: research, 2026-12-03. **A stock-compiled unlit opaque material now draws in game**
+([experiments/shader-exp-a](../experiments/shader-exp-a/README.md)). See "Which stock shaders work" below.
 
 ## Summary
 
@@ -59,11 +60,29 @@ Base types: 2 int32, 3 uint32, 4 float, 5 texture, 8 sampler. `cols`/`elems` are
   `FillShadow/*`, `TranslucentControl*`, `PostProcessCharacterMask`, `PostProcessFog`,
   `MergeOutline/TranslucencyMaterialFlags`.
 
+## Which stock shaders work
+
+Diffing the stock 5.4.0 dump (`data/stock540-ub-layouts.tsv`) against AJ gives `data/ub-diff.md`
+(`tools/ubdiff/ubdiff.py`). Of the 160 uniform buffers stock registers:
+
+- 155 are identical.
+- 4 differ: `View`, `InstancedView`, `TranslucentBasePass` (appended only), `DeferredLight`.
+- `Scene` wasn't found by the dump.
+
+The shipping game does not reject the layout-hash mismatch. A shader breaks only if it **reads** something that moved:
+
+- `View` scalars from offset 2452 on (`CameraCut`, directional/atmosphere light, fog, sky...). Everything before that,
+  including the matrices, `GameTime` and `PreExposure`, is unchanged. Per-member offsets: `data/view-member-offsets.tsv`.
+- `View` resources from `SkyIrradianceEnvironmentMap` on (bound by index, shifted by 2 by `ToonLut`).
+  `MaterialTexture*Sampler`, `Shared*Sampler`, the noise textures and `PreIntegratedBRDF` are unchanged.
+
+Experiment A confirmed it for unlit opaque: it draws, MI parameters work, and the time-based panning works.
+
 ## What that means for modders
 
-1. **Unlit / translucent materials:** a 5.4.4 source build with the `View` additions above (and
-   `TranslucentControlEnable` for translucent) should compile shaders whose layout matches. This is the smallest engine
-   patch, and the next thing to test.
+1. **Unlit / translucent materials:** simple ones may already work from a stock editor (see above). Materials that read
+   moved members need a 5.4.4 source build with the `View` additions above (and `TranslucentControlEnable` for
+   translucent), so the compiled layout matches.
 2. **Lit / toon materials** also need `MSM_ToonShadow` and the toon lighting code in the base pass. Those have to be
    rebuilt from AJ's own DXBC (disassembly), because their source isn't shipped.
 3. A material without the outline/offset-shadow shader types is expected to simply not draw in those passes (no outline).
