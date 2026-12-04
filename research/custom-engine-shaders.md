@@ -88,6 +88,9 @@ Experiments B–E ([experiments/shader-exp-be](../experiments/shader-exp-be/READ
 - I–K ([experiments/shader-exp-ik](../experiments/shader-exp-ik/README.md)): a masked mesh draws. A masked Cascade
   sprite isn't drawn, and an opaque one draws black (and probably stalls rendering). So for now, effects that need
   particles should reuse AJ's own particle materials through MIs.
+- L–M ([experiments/shader-exp-lm](../experiments/shader-exp-lm/README.md)): opaque sprites stay black even with a
+  constant emissive that reads neither `ParticleColor` nor UVs. They write depth, so only the colour is lost. The
+  cause is the Cascade sprite vertex factory path in AJ, not the material graph.
 
 ## What that means for modders
 
