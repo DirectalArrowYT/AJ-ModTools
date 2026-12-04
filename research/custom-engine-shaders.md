@@ -119,6 +119,11 @@ shader maps (which shader types each loaded material holds per vertex factory):
   map has exactly AJ's 12-type set, Skylight PS included, still draws black. The `SpriteVF` UB is identical too. The
   remaining suspect is the sprite base-pass VS reading a `View` member that moved (e.g. `GPUSceneViewId`,
   `StereoPassIndex`), which would misplace our colour draw while AJ's own depth shaders still place depth correctly.
+- **Q** ([experiments/shader-exp-q](../experiments/shader-exp-q/README.md)): the same emitter with an MI of AJ's own
+  sprite master `M_SolidColor` (`Color` = magenta) **draws magenta**. The emitter and sprite vertex data are fine, and
+  AJ-compiled sprite shaders draw them. Only our stock-compiled sprite shader code fails. The partner checked the
+  `View` members the sprite VS reads and none moved, so the next step is a bytecode diff against AJ's own sprite
+  shaders. Until then, sprite effects should use MIs of AJ's sprite masters (or mesh emitters).
 
 ## What that means for modders
 
