@@ -77,6 +77,11 @@ The shipping game does not reject the layout-hash mismatch. A shader breaks only
   `MaterialTexture*Sampler`, `Shared*Sampler`, the noise textures and `PreIntegratedBRDF` are unchanged.
 
 Experiment A confirmed it for unlit opaque: it draws, MI parameters work, and the time-based panning works.
+Experiments B–E ([experiments/shader-exp-be](../experiments/shader-exp-be/README.md)):
+
+- Textured unlit and **default lit** opaque also draw.
+- **Translucent materials (mesh or Cascade sprite) crash** the game in a worker thread (`AJGAME.exe+0x2a7a9d8`). The
+  likely cause is AJ's extra translucent passes, not `View`.
 
 ## What that means for modders
 

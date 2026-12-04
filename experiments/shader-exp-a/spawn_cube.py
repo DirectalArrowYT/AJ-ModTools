@@ -5,6 +5,7 @@ import uewidget as W, uecall as U, nextmatch as nm
 from ueprobe import probe
 MESH = sys.argv[1] if len(sys.argv) > 1 else "/Game/ModTest/Shader/SM_ShaderTest.SM_ShaderTest"
 DIST = float(sys.argv[2]) if len(sys.argv) > 2 else 450
+YOFF = float(sys.argv[3]) if len(sys.argv) > 3 else 0
 mesh = W.load(MESH)
 info = probe(r'''
 local cls = StaticFindObject("/Script/Engine.StaticMeshActor")
@@ -22,7 +23,7 @@ for cm in cms:
     if best is None and any(abs(v) > 1 for v in loc):
         best = (loc, rot)
 loc, rot = best
-pitch, yaw = math.radians(rot[0]), math.radians(rot[1])
+pitch, yaw = math.radians(rot[0]), math.radians(rot[1] + YOFF)
 p = (loc[0] + DIST*math.cos(pitch)*math.cos(yaw), loc[1] + DIST*math.cos(pitch)*math.sin(yaw), loc[2] + DIST*math.sin(pitch))
 y2 = math.radians(rot[1] + 35) / 2
 xf = struct.pack("<4d", 0, 0, math.sin(y2), math.cos(y2)) + struct.pack("<4d", *p, 0) + struct.pack("<4d", 1.2, 1.2, 1.2, 0)
