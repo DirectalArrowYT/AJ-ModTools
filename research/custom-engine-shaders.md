@@ -85,6 +85,9 @@ Experiments B–E ([experiments/shader-exp-be](../experiments/shader-exp-be/READ
 - F–H ([experiments/shader-exp-fh](../experiments/shader-exp-fh/README.md)): alpha translucency crashes in every
   TranslucencyPass tried. Additive doesn't crash but isn't drawn. A masked Cascade sprite didn't crash, but nothing was
   visible (unclear why).
+- I–K ([experiments/shader-exp-ik](../experiments/shader-exp-ik/README.md)): a masked mesh draws. A masked Cascade
+  sprite isn't drawn, and an opaque one draws black (and probably stalls rendering). So for now, effects that need
+  particles should reuse AJ's own particle materials through MIs.
 
 ## What that means for modders
 
