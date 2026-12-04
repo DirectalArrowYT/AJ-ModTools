@@ -115,9 +115,10 @@ shader maps (which shader types each loaded material holds per vertex factory):
 - Stock 5.4 only compiles the Skylight PS for lit materials. AJ's renderer most likely asks for the Skylight PS on the
   sprite path. With it missing, the sprite gets no base-pass draw: depth from the default depth shader, colour stays
   cleared, so it's black. Mesh particles (O) and static meshes (A) evidently don't take that route.
-- Next test: a **default-lit** opaque sprite (black base colour, magenta emissive). Stock compiles the Skylight PS for
-  lit materials, so if the theory holds it draws magenta. If it does, an engine-side fix is to compile the Skylight
-  permutation for unlit sprite materials too.
+- **Ruled out by P** ([experiments/shader-exp-p](../experiments/shader-exp-p/README.md)): a default-lit sprite whose
+  map has exactly AJ's 12-type set, Skylight PS included, still draws black. The `SpriteVF` UB is identical too. The
+  remaining suspect is the sprite base-pass VS reading a `View` member that moved (e.g. `GPUSceneViewId`,
+  `StereoPassIndex`), which would misplace our colour draw while AJ's own depth shaders still place depth correctly.
 
 ## What that means for modders
 
