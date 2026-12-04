@@ -124,6 +124,11 @@ shader maps (which shader types each loaded material holds per vertex factory):
   AJ-compiled sprite shaders draw them. Only our stock-compiled sprite shader code fails. The partner checked the
   `View` members the sprite VS reads and none moved, so the next step is a bytecode diff against AJ's own sprite
   shaders. Until then, sprite effects should use MIs of AJ's sprite masters (or mesh emitters).
+- **Diff (b)** ([experiments/shader-diff-b](../experiments/shader-diff-b/README.md)): our sprite VS/PS against
+  `M_SolidColor`'s. Bindings and VS inputs match, and the VS position math is bit-identical. AJ's PS also writes
+  `SV_Target5 = 0` and its VS has an unused `PARTICLE_VELOCITY` interpolant. Target5 isn't the cause, though: AJ's
+  meshes write it too, our working meshes don't, and our black lit sprite P does. The cause is probably outside the
+  base-pass bytecode (a pipeline that fails to build, or a pass/permutation choice). Next: a bytecode transplant test.
 
 ## What that means for modders
 
