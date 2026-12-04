@@ -94,6 +94,9 @@ Experiments B–E ([experiments/shader-exp-be](../experiments/shader-exp-be/READ
 - N ([experiments/shader-exp-n](../experiments/shader-exp-n/README.md)): a hard-coded literal colour (no parameters,
   no MI) is black too, so the material parameter buffer isn't the cause either. The colour output is lost on the
   sprite path itself.
+- O ([experiments/shader-exp-o](../experiments/shader-exp-o/README.md)): the same literal colour on a Cascade **mesh**
+  emitter draws magenta. Only the sprite vertex factory is broken. Mesh emitters (e.g. a camera-facing plane) are a
+  working route for opaque/masked particle effects today.
 
 ## What that means for modders
 
