@@ -1,5 +1,8 @@
 //! ajshaderdump.asi: dumps AJ's FShaderParametersMetadata (uniform buffer / parameter struct layouts) to TSV.
-//! Read-only. Waits 40 s after load, scans the exe image's writable sections for metadata objects.
+//! Read-only. Waits 40 s after load, scans the exe image's writable sections for metadata objects, shader types and
+//! vertex factory types (types.rs). Creating `ajshaderdump.go` next to the exe later runs a heap scan for frozen mesh
+//! shader maps (which shader types each loaded material holds per vertex factory).
+mod types;
 use std::ffi::c_void;
 use std::io::Write;
 use windows_sys::Win32::Foundation::{BOOL, HMODULE, TRUE};
@@ -13,7 +16,7 @@ pub unsafe extern "system" fn DllMain(m: HMODULE, r: u32, _: *mut c_void) -> BOO
     TRUE
 }
 
-fn readable(p: usize, n: usize) -> bool {
+pub(crate) fn readable(p: usize, n: usize) -> bool {
     unsafe {
         let mut mbi: MEMORY_BASIC_INFORMATION = std::mem::zeroed();
         if VirtualQuery(p as *const c_void, &mut mbi, std::mem::size_of::<MEMORY_BASIC_INFORMATION>()) == 0 { return false; }
@@ -21,8 +24,8 @@ fn readable(p: usize, n: usize) -> bool {
         p + n <= mbi.BaseAddress as usize + mbi.RegionSize
     }
 }
-fn rd<T: Copy>(p: usize) -> Option<T> { if readable(p, std::mem::size_of::<T>()) { Some(unsafe { std::ptr::read_unaligned(p as *const T) }) } else { None } }
-fn wstr(p: usize) -> Option<String> {
+pub(crate) fn rd<T: Copy>(p: usize) -> Option<T> { if readable(p, std::mem::size_of::<T>()) { Some(unsafe { std::ptr::read_unaligned(p as *const T) }) } else { None } }
+pub(crate) fn wstr(p: usize) -> Option<String> {
     if p == 0 { return None; }
     let mut s = String::new();
     for i in 0..256 {
@@ -72,6 +75,7 @@ fn run() {
         }
     }
     writeln!(log, "done: {found} metadata objects").ok();
+    types::run(base, lo, hi, sec0, nsec as usize, &exe_dir, &mut log);
 }
 
 /// Metadata layout (UE 5.4 shipping): 0 LayoutName, 8 StructTypeName, 16 ShaderVariableName, 24 StaticSlotName,

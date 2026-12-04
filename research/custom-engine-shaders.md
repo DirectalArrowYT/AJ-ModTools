@@ -98,6 +98,27 @@ Experiments B–E ([experiments/shader-exp-be](../experiments/shader-exp-be/READ
   emitter draws magenta. Only the sprite vertex factory is broken. Mesh emitters (e.g. a camera-facing plane) are a
   working route for opaque/masked particle effects today.
 
+### Why Cascade sprites draw black (shader-map dump, 2026-12-03)
+
+`tools/shaderdump` now also dumps the vertex factory and shader type tables, and can scan the heap for frozen mesh
+shader maps (which shader types each loaded material holds per vertex factory):
+[`aj-vertexfactories.tsv`](data/aj-vertexfactories.tsv), [`aj-shadertypes.tsv`](data/aj-shadertypes.tsv),
+[`aj-meshmaps-battle.tsv`](data/aj-meshmaps-battle.tsv) (a battle), and
+[`aj-meshmaps-battle-plus-expN.tsv`](data/aj-meshmaps-battle-plus-expN.tsv) (the same after spawning N).
+
+- No AJ-only base-pass or sprite shader types exist. The 56 AJ-only types ([list](data/aj-only-shadertypes.txt)) are
+  outline, translucent-control, character-mask and post-process ones. The vertex factory list matches stock apart from
+  water.
+- The **stock-cooked N** sprite map holds `TBasePassVSFNoLightMapPolicy` + `TBasePassPSFNoLightMapPolicy` only.
+- **AJ's own** `FParticleSpriteVertexFactory` maps almost all also hold `TBasePassPSFNoLightMapPolicySkylight`
+  (e.g. 9 maps with exactly VS + PS + PS-Skylight).
+- Stock 5.4 only compiles the Skylight PS for lit materials. AJ's renderer most likely asks for the Skylight PS on the
+  sprite path. With it missing, the sprite gets no base-pass draw: depth from the default depth shader, colour stays
+  cleared, so it's black. Mesh particles (O) and static meshes (A) evidently don't take that route.
+- Next test: a **default-lit** opaque sprite (black base colour, magenta emissive). Stock compiles the Skylight PS for
+  lit materials, so if the theory holds it draws magenta. If it does, an engine-side fix is to compile the Skylight
+  permutation for unlit sprite materials too.
+
 ## What that means for modders
 
 1. **Unlit / translucent materials:** simple ones may already work from a stock editor (see above). Materials that read
@@ -117,4 +138,7 @@ cargo build --release --target x86_64-pc-windows-gnu
 ```
 
 Copy `ajshaderdump.dll` as `ajshaderdump.asi` next to `AJGAME.exe` (any ASI loader). About 40 s after start it
-writes `ajshaderdump_ub.tsv` and a log next to the exe. It only reads memory. Remove it afterwards.
+writes `ajshaderdump_ub.tsv`, `ajshaderdump_vf.tsv`, `ajshaderdump_shadertypes.tsv` and a log next to the exe.
+Creating an empty `ajshaderdump.go` there later scans the heap for frozen mesh shader maps (about 2 s) and writes
+`ajshaderdump_meshmaps_<n>.tsv`: per vertex factory, each distinct set of shader types and how many maps hold it.
+Scan before and after loading an asset to tell its maps apart. It only reads memory. Remove it afterwards.
