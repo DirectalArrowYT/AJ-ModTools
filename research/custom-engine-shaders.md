@@ -129,6 +129,10 @@ shader maps (which shader types each loaded material holds per vertex factory):
   `SV_Target5 = 0` and its VS has an unused `PARTICLE_VELOCITY` interpolant. Target5 isn't the cause, though: AJ's
   meshes write it too, our working meshes don't, and our black lit sprite P does. The cause is probably outside the
   base-pass bytecode (a pipeline that fails to build, or a pass/permutation choice). Next: a bytecode transplant test.
+- **T** ([experiments/shader-exp-t](../experiments/shader-exp-t/README.md)): with `M_SolidColor`'s VS + PS (emissive
+  patched to a literal) swapped into N's cook, the sprite **draws magenta**. The same repack with our own shaders stays
+  black. So the cause is in our compiled sprite VS/PS bytes after all, not in the map, emitter or material. Mixing
+  one of ours with one of AJ's crashes (mismatched interpolants), so VS vs PS is still open.
 
 ## What that means for modders
 
