@@ -157,3 +157,9 @@ writes `ajshaderdump_ub.tsv`, `ajshaderdump_vf.tsv`, `ajshaderdump_shadertypes.t
 Creating an empty `ajshaderdump.go` there later scans the heap for frozen mesh shader maps (about 2 s) and writes
 `ajshaderdump_meshmaps_<n>.tsv`: per vertex factory, each distinct set of shader types and how many maps hold it.
 Scan before and after loading an asset to tell its maps apart. It only reads memory. Remove it afterwards.
+
+## Working route: cook against AJ's layouts (2026-12-03)
+
+The [UrFxAJLayout](../tools/ue-plugin/README.md) editor plugin (`-AJLayout`) patches View, InstancedView and TranslucentBasePass to AJ's
+layouts before cooking. With it, stock-5.4 cooks of opaque, sprite, additive and translucent materials all draw in game
+([shader-exp-aj](../experiments/shader-exp-aj/README.md)). No engine source build is needed.

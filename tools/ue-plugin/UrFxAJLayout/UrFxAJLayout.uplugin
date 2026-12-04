@@ -1,0 +1,10 @@
+{
+	"FileVersion": 3,
+	"Version": 1,
+	"VersionName": "1.0",
+	"FriendlyName": "UrFx AJ Layout",
+	"Description": "With -AJLayout, cooks material shaders against All's Justice's View / InstancedView / TranslucentBasePass uniform-buffer layouts.",
+	"Category": "Editor",
+	"CanContainContent": false,
+	"Modules": [ { "Name": "UrFxAJLayout", "Type": "Editor", "LoadingPhase": "PreDefault" } ]
+}
