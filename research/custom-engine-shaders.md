@@ -91,6 +91,9 @@ Experiments B–E ([experiments/shader-exp-be](../experiments/shader-exp-be/READ
 - L–M ([experiments/shader-exp-lm](../experiments/shader-exp-lm/README.md)): opaque sprites stay black even with a
   constant emissive that reads neither `ParticleColor` nor UVs. They write depth, so only the colour is lost. The
   cause is the Cascade sprite vertex factory path in AJ, not the material graph.
+- N ([experiments/shader-exp-n](../experiments/shader-exp-n/README.md)): a hard-coded literal colour (no parameters,
+  no MI) is black too, so the material parameter buffer isn't the cause either. The colour output is lost on the
+  sprite path itself.
 
 ## What that means for modders
 
