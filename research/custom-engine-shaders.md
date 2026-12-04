@@ -82,6 +82,9 @@ Experiments B–E ([experiments/shader-exp-be](../experiments/shader-exp-be/READ
 - Textured unlit and **default lit** opaque also draw.
 - **Translucent materials (mesh or Cascade sprite) crash** the game in a worker thread (`AJGAME.exe+0x2a7a9d8`). The
   likely cause is AJ's extra translucent passes, not `View`.
+- F–H ([experiments/shader-exp-fh](../experiments/shader-exp-fh/README.md)): alpha translucency crashes in every
+  TranslucencyPass tried. Additive doesn't crash but isn't drawn. A masked Cascade sprite didn't crash, but nothing was
+  visible (unclear why).
 
 ## What that means for modders
 
