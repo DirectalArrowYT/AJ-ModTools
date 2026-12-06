@@ -10,8 +10,12 @@ No game files are included. Export what you need from your own copy of the game.
 [Moveset Studio](tools/moveset-studio/) is the dev tool this repo is built around: a standalone app for making
 and editing movesets without opening Unreal Editor. Open a fighter, scrub a move, see the model, hitboxes and
 effects, change the move, and export a mod pak. The intended workflow is **Moveset Studio + Blender**, nothing else.
-Status: phase 1, a read-only viewer (moves, frame timeline, animated model, hitboxes). Editing and export are next.
-See its [design](tools/moveset-studio/DESIGN.md).
+Status: phase 2. Edits hitboxes, damage values and notify timing (hit/cancel windows) with a live preview, and exports
+a DB pak plus an IoStore container for montages. See its [app README](tools/moveset-studio/app/README.md) and
+[design](tools/moveset-studio/DESIGN.md).
+
+**Agents:** use it headless (list → show → set/time → export); see [AGENTS.md](tools/moveset-studio/AGENTS.md).
+Add anything it can't do to [FEATURE_REQUESTS.md](tools/moveset-studio/FEATURE_REQUESTS.md).
 
 ## Other tools
 

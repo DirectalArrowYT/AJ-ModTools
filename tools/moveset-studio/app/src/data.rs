@@ -264,8 +264,12 @@ impl Montage {
 
     /// montage time of the nearest game-frame boundary to `t` (frames are uneven under ANS_AnimSpeed)
     pub fn snap(&self, t: f32) -> f32 {
-        let target = self.frame(t).round();
-        let (mut lo, mut hi) = (0.0f32, self.length.max(t));
+        self.time_of_frame(self.frame(t).round())
+    }
+
+    /// montage time where one-based game frame `target` starts
+    pub fn time_of_frame(&self, target: f32) -> f32 {
+        let (mut lo, mut hi) = (0.0f32, self.length.max(1.0) * 10.0);
         for _ in 0..40 {
             let mid = 0.5 * (lo + hi);
             if self.frame(mid) < target {

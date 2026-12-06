@@ -1,6 +1,7 @@
 //! Moveset Studio, phase 1: read-only viewer. Open a fighter, pick a move, scrub its timeline,
 //! see the model animate with hit windows and hitboxes. See ../DESIGN.md.
 
+mod cli;
 mod data;
 mod png;
 mod project;
@@ -1131,24 +1132,8 @@ fn check(pl: &str, attack: Option<&str>) -> anyhow::Result<()> {
 
 fn main() -> eframe::Result {
     let args: Vec<String> = std::env::args().collect();
-    if args.get(1).map(|a| a == "--export").unwrap_or(false) {
-        let dir = PathBuf::from(args.get(2).map(|s| s.as_str()).unwrap_or("."));
-        let r = Project::open_or_new(&dir).and_then(|p| project::export(&p, &Fmcli::from_env(), &|s| eprintln!("{s}")));
-        match r {
-            Ok((pak, report)) => println!("{report}\nwrote {}", pak.display()),
-            Err(e) => {
-                eprintln!("error: {e:#}");
-                std::process::exit(1);
-            }
-        }
-        return Ok(());
-    }
-    if args.get(1).map(|a| a == "--check").unwrap_or(false) {
-        if let Err(e) = check(args.get(2).map(|s| s.as_str()).unwrap_or("Pl02"), args.get(3).map(|s| s.as_str())) {
-            eprintln!("error: {e:#}");
-            std::process::exit(1);
-        }
-        return Ok(());
+    if let Some(code) = cli::run(&args) {
+        std::process::exit(code);
     }
     let opts = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default().with_inner_size([1500.0, 950.0]).with_title("Moveset Studio"),

@@ -1,0 +1,56 @@
+# Moveset Studio for agents (headless)
+
+Moveset Studio is the main AJ-ModTools tool. Use it for moveset work instead of hand-editing DB JSON or
+running dbedit/pakbuild yourself. When it can't do something you need, **add it to
+[FEATURE_REQUESTS.md](FEATURE_REQUESTS.md)**. Finding those gaps is half the point of using it.
+
+Everything below runs without a window. Changes land in a project folder (`edits.txt` + `timing.txt`), the
+same files the app opens, so the user can open your project in the GUI and see every change.
+
+## Setup (once per machine)
+
+```bash
+cd AJ-ModTools/tools/moveset-studio/app
+cargo build --release                      # binary: target/release/moveset-studio
+../uatool/build.sh                         # only for timing edits: tools/bin/uatool (needs .NET 10 SDK)
+cargo install --git https://github.com/trumank/retoc retoc_cli --root ../..   # only for timing edits: tools/bin/retoc
+export FMCLI=/path/to/fmcli                # FModel's headless CLI; its games.json gives the AES key and Paks path
+export MS_CACHE=/somewhere/with/space      # export cache (Linux desktop: under /mnt/OneForAll/tmp, never /tmp)
+```
+
+On Linux, fmcli runs under a 6 GB memory cap by itself. The first `--list` of a fighter exports its DB, Lua, anim
+table and mesh into the cache, which takes a minute. After that, commands take about a second.
+
+## The loop
+
+```bash
+MS=target/release/moveset-studio
+P=~/MovesetProjects/BakugoJab              # a project = a folder; created on first write
+
+$MS --list Pl02                            # attacks, and per attack: anim index, anim key, DB step, montage
+$MS --show Pl02 Melee 1 $P                 # that move: notifies with #index and frames, then every hitbox
+                                           # and damage value as `<file> <path> = <value>` (project edits applied)
+$MS --set  $P Character/Player/Pl02/Attack/Melee/AttackParam.json 'Melee_Ground_1.コリジョン[0].半径' 60
+$MS --time $P Pl02 Melee 1 1 f5 f10        # notify #1 (ANS_AttackMelee) open frames 5-10; seconds work too
+$MS --changes $P                           # everything the project changes
+$MS --export $P                            # -> $P/out/zzz_<Name>loose_P.pak (DB) and zzz_<Name>_P.utoc/.ucas/.pak (montages)
+$MS --revert $P all                        # or: <file> <path>   or: time <montage> <notify#>
+```
+
+- Copy `<file>` and `<path>` from `--show` output. Quote paths, since they contain Japanese and `[ ]`.
+- `--set` checks the path exists and the type matches, and puts the vanilla value in the project. Setting a value
+  back to vanilla removes the edit.
+- Frames are game frames as the timeline shows them: one-based, 60 fps, after `ANS_AnimSpeed`. For an instant
+  notify, give the same start and end.
+- Only montage notifies (`#N`) can be retimed. Notifies marked `clip` live in the animation clip (effects, sounds,
+  faces), and moving them isn't supported yet.
+- Export checks every DB change against vanilla, reads the pak back, converts the montage container back and
+  compares every value. A non-zero exit code means it failed; the message says why.
+
+## Rules
+
+- The tool never writes to the game folder. Installing the `zzz_*` files into `Paks/~mods` is the dev-install
+  coordinator's job (on the Linux desktop, the coordinator session), and only while AJ is closed.
+- Game files and exported paks stay off GitHub and public places. Projects belong outside the repo.
+- Don't bypass the tool for something it covers. If it's missing something, add a request; a stopgap by hand is
+  fine as long as the request is filed.

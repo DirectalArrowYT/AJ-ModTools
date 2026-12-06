@@ -63,7 +63,8 @@ The first Open of a fighter takes a few fmcli runs; moves load lazily (montage, 
   - `retoc`: `cargo install --git https://github.com/trumank/retoc retoc_cli --root <AJ-ModTools>/tools`,
     or any retoc on `PATH`.
 
-`moveset-studio --check Pl02 Melee` loads without a window and prints what joined up (a quick smoke test).
+Everything also works without a window (`moveset-studio --help`): `--list`, `--show`, `--set`, `--time`, `--revert`,
+`--changes`, `--export`, and `--check Pl02 Melee` (smoke test). See [../AGENTS.md](../AGENTS.md).
 
 ## Layout
 
@@ -76,4 +77,5 @@ The first Open of a fighter takes a few fmcli runs; moves load lazily (montage, 
 | `src/render.rs` | wgpu offscreen viewport shown as an egui image |
 | `src/project.rs` | project edits (dbedit format), timing edits, live apply, export |
 | `src/zen.rs` | montage timing export: retoc + uatool, IoStore container, read-back check |
+| `src/cli.rs` | headless commands |
 | `src/main.rs` | UI |

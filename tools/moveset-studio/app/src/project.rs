@@ -50,7 +50,7 @@ pub fn path_text(p: &[Seg]) -> String {
     s
 }
 
-fn parse_path(t: &str) -> Vec<Seg> {
+pub fn parse_path(t: &str) -> Vec<Seg> {
     let mut out = Vec::new();
     let mut cur = String::new();
     let mut chars = t.chars().peekable();
