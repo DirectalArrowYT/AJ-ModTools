@@ -136,22 +136,32 @@ pub struct Project {
     pub timing: Vec<Timing>,
 }
 
-/// a montage notify retimed: (start, duration) in montage seconds
+/// a notify retimed or removed. Times are as the asset stores them: montage seconds for montage notifies,
+/// clip seconds for clip notifies (those go into a copy of the clip that only this montage plays)
 #[derive(Clone, Debug, PartialEq)]
 pub struct Timing {
     /// /Game/... montage package path
     pub montage: String,
-    /// index in the montage's Notifies array
+    /// "" for a montage notify, else the /Game/... clip package path
+    pub clip: String,
+    /// index in the asset's Notifies array
     pub idx: usize,
     pub name: String,
     pub old: (f32, f32),
     pub new: (f32, f32),
+    pub removed: bool,
 }
 
-/// timing.txt: `@ <montage>` then `<idx> <NotifyName> <t> <dur> -> <t> <dur>`
+impl Timing {
+    pub fn is(&self, montage: &str, clip: &str, idx: usize) -> bool {
+        self.montage == montage && self.clip == clip && self.idx == idx
+    }
+}
+
+/// timing.txt: `@ <montage>` then `[clip <clip>] <idx> <NotifyName> <t> <dur> -> (<t> <dur> | removed)`
 pub fn timing_text(v: &[Timing]) -> String {
     let mut v: Vec<&Timing> = v.iter().collect();
-    v.sort_by(|a, b| a.montage.cmp(&b.montage).then(a.idx.cmp(&b.idx)));
+    v.sort_by(|a, b| a.montage.cmp(&b.montage).then(a.clip.cmp(&b.clip)).then(a.idx.cmp(&b.idx)));
     let mut out = String::new();
     let mut cur = "";
     for t in v {
@@ -159,7 +169,11 @@ pub fn timing_text(v: &[Timing]) -> String {
             out.push_str(&format!("@ {}\n", t.montage));
             cur = &t.montage;
         }
-        out.push_str(&format!("{} {} {} {} -> {} {}\n", t.idx, t.name, t.old.0, t.old.1, t.new.0, t.new.1));
+        if !t.clip.is_empty() {
+            out.push_str(&format!("clip {} ", t.clip));
+        }
+        let new = if t.removed { "removed".to_string() } else { format!("{} {}", t.new.0, t.new.1) };
+        out.push_str(&format!("{} {} {} {} -> {new}\n", t.idx, t.name, t.old.0, t.old.1));
     }
     out
 }
@@ -172,13 +186,21 @@ pub fn parse_timing(s: &str) -> Vec<Timing> {
             cur = m.trim().to_string();
             continue;
         }
-        let w: Vec<&str> = l.split_whitespace().collect();
-        if w.len() != 7 || w[4] != "->" {
+        let mut w: Vec<&str> = l.split_whitespace().collect();
+        let mut clip = String::new();
+        if w.len() > 2 && w[0] == "clip" {
+            clip = w[1].to_string();
+            w.drain(..2);
+        }
+        let removed = w.len() == 6 && w[5] == "removed";
+        if !(removed || w.len() == 7) || w[4] != "->" {
             continue;
         }
         let n = |i: usize| w[i].parse::<f32>().unwrap_or(0.0);
         if let Ok(idx) = w[0].parse() {
-            out.push(Timing { montage: cur.clone(), idx, name: w[1].into(), old: (n(2), n(3)), new: (n(5), n(6)) });
+            let old = (n(2), n(3));
+            let new = if removed { old } else { (n(5), n(6)) };
+            out.push(Timing { montage: cur.clone(), clip, idx, name: w[1].into(), old, new, removed });
         }
     }
     out
@@ -209,16 +231,16 @@ impl Project {
         Ok(())
     }
 
-    /// record a notify's new timing; dropped again when it is back at vanilla
-    pub fn set_timing(&mut self, montage: &str, idx: usize, name: &str, old: (f32, f32), new: (f32, f32)) {
-        let i = self.timing.iter().position(|t| t.montage == montage && t.idx == idx);
-        let same = (new.0 - old.0).abs() < 1e-6 && (new.1 - old.1).abs() < 1e-6;
-        match (i, same) {
+    /// record a notify's new timing or removal; dropped again when it is back at vanilla
+    pub fn set_timing(&mut self, e: Timing) {
+        let i = self.timing.iter().position(|t| t.is(&e.montage, &e.clip, e.idx));
+        let vanilla = !e.removed && (e.new.0 - e.old.0).abs() < 1e-6 && (e.new.1 - e.old.1).abs() < 1e-6;
+        match (i, vanilla) {
             (Some(i), true) => {
                 self.timing.remove(i);
             }
-            (Some(i), false) => self.timing[i].new = new,
-            (None, false) => self.timing.push(Timing { montage: montage.into(), idx, name: name.into(), old, new }),
+            (Some(i), false) => self.timing[i] = e,
+            (None, false) => self.timing.push(e),
             (None, true) => {}
         }
     }

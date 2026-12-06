@@ -31,7 +31,8 @@ $MS --list Pl02                            # attacks, and per attack: anim index
 $MS --show Pl02 Melee 1 $P                 # that move: notifies with #index and frames, then every hitbox
                                            # and damage value as `<file> <path> = <value>` (project edits applied)
 $MS --set  $P Character/Player/Pl02/Attack/Melee/AttackParam.json 'Melee_Ground_1.コリジョン[0].半径' 60
-$MS --time $P Pl02 Melee 1 1 f5 f10        # notify #1 (ANS_AttackMelee) open frames 5-10; seconds work too
+$MS --time $P Pl02 Melee 1 '#1' f5 f10     # notify #1 (ANS_AttackMelee) open frames 5-10; seconds work too
+$MS --remove $P Pl02 Melee 1 at001_Attack1_1:3   # drop a clip's effect from this move only (--restore undoes)
 $MS --changes $P                           # everything the project changes
 $MS --export $P                            # -> $P/out/zzz_<Name>loose_P.pak (DB) and zzz_<Name>_P.utoc/.ucas/.pak (montages)
 $MS --revert $P all                        # or: <file> <path>   or: time <montage> <notify#>
@@ -42,8 +43,10 @@ $MS --revert $P all                        # or: <file> <path>   or: time <monta
   back to vanilla removes the edit.
 - Frames are game frames as the timeline shows them: one-based, 60 fps, after `ANS_AnimSpeed`. For an instant
   notify, give the same start and end.
-- Only montage notifies (`#N`) can be retimed. Notifies marked `clip` live in the animation clip (effects, sounds,
-  faces), and moving them isn't supported yet.
+- Notify ids: `#N` is a montage notify, `<clip>:N` one that lives in the animation clip (effects, sounds, faces).
+  Both can be retimed or removed. A clip edit goes into a copy of the clip that only this montage plays, so a clip
+  shared with other moves or fighters is left alone. `--show` notes when a clip carries its own effect/sound
+  notifies: those fire in every montage that plays the clip, so check them before hunting in the montage.
 - Export checks every DB change against vanilla, reads the pak back, converts the montage container back and
   compares every value. A non-zero exit code means it failed; the message says why.
 

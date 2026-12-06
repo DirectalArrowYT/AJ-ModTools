@@ -294,11 +294,11 @@ fn load_move(fm: &Fmcli, f: &Fighter, attack: usize, anim: usize, log: &dyn Fn(S
     let mut notifies = montage.notifies.clone();
     let mut clips = Vec::new();
     let mut warnings = Vec::new();
-    for seg in &montage.segments {
+    for (si, seg) in montage.segments.iter().enumerate() {
         log(format!("clip {}", seg.clip_name()));
         match import::clip_files(fm, &f.pl, &seg.clip_path) {
             Ok((json, anim)) => {
-                match data::read_clip_notifies(&json, seg) {
+                match data::read_clip_notifies(&json, seg, si) {
                     Ok(v) => notifies.extend(v),
                     Err(e) => warnings.push(format!("{}: {e:#}", seg.clip_name())),
                 }
@@ -473,41 +473,35 @@ impl App {
         }
     }
 
-    /// put this project's timing edits on the open move (montage notifies back to vanilla first)
+    /// put this project's timing edits on the open move
     fn apply_timing(&mut self) {
-        let Some(mv) = self.mv.as_mut() else { return };
-        let path = mv.montage.path.clone();
-        for list in [&mut mv.notifies, &mut mv.montage.notifies] {
-            for n in list.iter_mut().filter(|n| n.idx.is_some()) {
-                n.t = n.v_t;
-                n.dur = n.v_dur;
-                if let Some(e) = self.project.timing.iter().find(|e| e.montage == path && Some(e.idx) == n.idx && e.name == n.name) {
-                    n.t = e.new.0;
-                    n.dur = e.new.1;
-                }
-            }
+        if let Some(mv) = self.mv.as_mut() {
+            apply_timing(&self.project, mv);
         }
-        mv.montage.refresh_speeds();
     }
 
-    /// retime notify `i` of the open move (montage notifies only) and record it in the project
+    /// retime notify `i` of the open move to montage time t + dur and record it in the project
     fn retime(&mut self, i: usize, t: f32, dur: f32) {
-        let Some(mv) = self.mv.as_mut() else { return };
-        let Some(n) = mv.notifies.get_mut(i) else { return };
-        let Some(idx) = n.idx else { return };
-        let len = mv.montage.length;
-        let t = t.clamp(0.0, len);
-        let dur = if n.v_dur > 0.0 || n.dur > 0.0 { dur.clamp(1.0 / 240.0, (len - t).max(1.0 / 240.0)) } else { 0.0 };
-        n.t = t;
-        n.dur = dur;
-        let (name, old) = (n.name.clone(), (n.v_t, n.v_dur));
-        if let Some(mn) = mv.montage.notifies.iter_mut().find(|m| m.idx == Some(idx)) {
-            mn.t = t;
-            mn.dur = dur;
+        let Some(mv) = self.mv.as_ref() else { return };
+        let Some(e) = timing_for(mv, i, Some((t, dur))) else { return };
+        self.project.set_timing(e);
+        self.apply_timing();
+        self.dirty = true;
+    }
+
+    /// remove notify `i` from the open move (or bring it back)
+    fn set_removed(&mut self, i: usize, removed: bool) {
+        let Some(mv) = self.mv.as_ref() else { return };
+        let Some(mut e) = timing_for(mv, i, None) else { return };
+        if !removed {
+            // restoring keeps any retime; only drop the removal
+            if let Some(n) = mv.notifies.get(i) {
+                e.new = cur_raw(mv, n);
+            }
         }
-        mv.montage.refresh_speeds();
-        let path = mv.montage.path.clone();
-        self.project.set_timing(&path, idx, &name, old, (t, dur));
+        e.removed = removed;
+        self.project.set_timing(e);
+        self.apply_timing();
         self.dirty = true;
     }
 
@@ -606,6 +600,7 @@ impl App {
         let a = &f.attacks[attack];
         let mut changed = false;
         let mut timing_set: Option<(usize, f32, f32)> = None;
+        let mut remove_set: Option<(usize, bool)> = None;
         egui::ScrollArea::vertical().show(ui, |ui| {
             let m = self.mv.as_ref().unwrap();
             ui.heading(&a.anims[anim].key);
@@ -619,6 +614,9 @@ impl App {
                 if let Some(n) = m.notifies.get(i) {
                     ui.strong(&n.name);
                     let src = if n.clip.is_empty() { "montage".to_string() } else { format!("clip {}", n.clip) };
+                    if n.removed {
+                        ui.colored_label(Color32::from_rgb(230, 120, 90), "removed by this project");
+                    }
                     ui.label(format!(
                         "{src}\n{:.3}s{}  f{:.1}{}",
                         n.t,
@@ -626,7 +624,7 @@ impl App {
                         m.montage.frame(n.t),
                         if n.dur > 0.0 { format!("-{:.1}", m.montage.frame(n.t + n.dur)) } else { String::new() }
                     ));
-                    if n.idx.is_some() {
+                    if n.idx.is_some() && !n.removed {
                         let (mut t0, mut d0) = (n.t, n.dur);
                         let edited = (n.t - n.v_t).abs() > 1e-6 || (n.dur - n.v_dur).abs() > 1e-6;
                         let mut revert = false;
@@ -649,8 +647,22 @@ impl App {
                         if revert {
                             timing_set = Some((i, n.v_t, n.v_dur));
                         }
-                    } else {
-                        ui.label(egui::RichText::new("clip notify: timing lives in the clip, not editable here").weak());
+                    }
+                    if n.idx.is_some() {
+                        ui.horizontal(|ui| {
+                            if n.removed {
+                                if ui.button("Restore").clicked() {
+                                    remove_set = Some((i, false));
+                                }
+                            } else if ui.button("Remove").on_hover_text("drop this notify from this move (Delete key)").clicked() {
+                                remove_set = Some((i, true));
+                            }
+                        });
+                        if !n.clip.is_empty() {
+                            ui.label(
+                                egui::RichText::new("clip notify: edits go into a copy of the clip that only this montage plays").weak().size(11.0),
+                            );
+                        }
                     }
                     if !n.props.is_null() {
                         ui.add(egui::Label::new(
@@ -740,6 +752,9 @@ impl App {
         if changed {
             self.dirty = true;
         }
+        if let Some((i, r)) = remove_set {
+            self.set_removed(i, r);
+        }
         if let Some((i, t0, d0)) = timing_set {
             self.retime(i, t0, d0);
         }
@@ -772,11 +787,13 @@ impl App {
                         revert_t = Some(i);
                     }
                     let am = e.montage.rsplit('/').next().unwrap_or(&e.montage);
-                    ui.label(
-                        egui::RichText::new(format!("{am}  {}  {:.3}+{:.3}s -> {:.3}+{:.3}s", e.name, e.old.0, e.old.1, e.new.0, e.new.1))
-                            .monospace()
-                            .size(11.0),
-                    );
+                    let clip = e.clip.rsplit('/').next().map(|c| format!(" [{c}]")).filter(|_| !e.clip.is_empty()).unwrap_or_default();
+                    let what = if e.removed {
+                        "removed".to_string()
+                    } else {
+                        format!("{:.3}+{:.3}s -> {:.3}+{:.3}s", e.old.0, e.old.1, e.new.0, e.new.1)
+                    };
+                    ui.label(egui::RichText::new(format!("{am}{clip}  {}  {what}", e.name)).monospace().size(11.0));
                 });
             }
             if let Some(i) = revert_t {
@@ -905,13 +922,19 @@ impl App {
                         _ => Color32::from_gray(150),
                     };
                     let c = if self.selected == Some(i) { Color32::WHITE } else { c };
-                    let edited = n.idx.is_some() && ((n.t - n.v_t).abs() > 1e-6 || (n.dur - n.v_dur).abs() > 1e-6);
+                    let edited = !n.removed && ((n.t - n.v_t).abs() > 1e-6 || (n.dur - n.v_dur).abs() > 1e-6);
                     let rect = if n.dur > 0.0 {
                         egui::Rect::from_min_max(egui::pos2(tx(n.t), y + 2.0), egui::pos2(tx(n.t + n.dur).max(tx(n.t) + 2.0), y + row_h - 2.0))
                     } else {
                         egui::Rect::from_center_size(egui::pos2(tx(n.t), y + row_h / 2.0), egui::vec2(5.0, row_h - 4.0))
                     };
-                    p.rect_filled(rect, 2.0, c);
+                    if n.removed {
+                        // removed: dim outline with a strike through, still clickable to restore
+                        p.rect_stroke(rect, 2.0, Stroke::new(1.0_f32, c.gamma_multiply(0.6)), egui::StrokeKind::Inside);
+                        p.line_segment([rect.left_bottom(), rect.right_top()], Stroke::new(1.0_f32, Color32::from_rgb(230, 120, 90)));
+                    } else {
+                        p.rect_filled(rect, 2.0, c);
+                    }
                     if edited {
                         // vanilla outline under the edited bar
                         let vr = if n.v_dur > 0.0 {
@@ -935,6 +958,9 @@ impl App {
             let grab = hover.and_then(|(i, rect)| {
                 let n = &m.notifies[i];
                 n.idx?;
+                if n.removed {
+                    return None;
+                }
                 let pp = resp.hover_pos()?;
                 Some(if n.dur > 0.0 && (pp.x - rect.right()).abs() < 4.0 {
                     Grab::End
@@ -953,7 +979,11 @@ impl App {
             }
             if let Some((i, _)) = hover {
                 let n = &m.notifies[i];
-                let tip = if n.idx.is_some() { "\ndrag to move, drag an edge to resize (Alt: no frame snap)" } else { "" };
+                let tip = if n.removed {
+                    "\nremoved by this project: select it and press Restore"
+                } else {
+                    "\ndrag to move, drag an edge to resize (Alt: no frame snap), Delete removes it"
+                };
                 resp.clone().on_hover_text(format!(
                     "{}  f{:.1}{}\n{}{tip}",
                     n.name,
@@ -1005,6 +1035,12 @@ impl App {
             let same = self.mv.as_ref().and_then(|m| m.notifies.get(i)).map(|n| (n.t - t0).abs() < 1e-7 && (n.dur - d0).abs() < 1e-7);
             if same == Some(false) {
                 self.retime(i, t0, d0);
+            }
+        }
+        let del = ui.input(|i| i.key_pressed(egui::Key::Delete)) && !ui.ctx().egui_wants_keyboard_input();
+        if let (true, Some(i)) = (del, self.selected) {
+            if self.mv.as_ref().and_then(|m| m.notifies.get(i)).is_some_and(|n| !n.removed) {
+                self.set_removed(i, true);
             }
         }
     }
@@ -1218,7 +1254,7 @@ fn main() -> eframe::Result {
 
 /// Simple-timeline lane for a notify name: (sort order, English label), or None to hide it
 /// outside Advanced (sections, anim end, camera presets and other engine bookkeeping).
-fn simple_lane(name: &str) -> Option<(u8, &'static str)> {
+pub fn simple_lane(name: &str) -> Option<(u8, &'static str)> {
     let n = name;
     Some(if n.starts_with("ANS_AttackMelee") || n.starts_with("ANS_Attack") && !n.contains("Cancel") {
         (0, "Hit window")
@@ -1236,5 +1272,84 @@ fn simple_lane(name: &str) -> Option<(u8, &'static str)> {
         (6, "Face")
     } else {
         return None;
+    })
+}
+
+/// the project's timing edits on a loaded move: retimes and removals, montage and clip notifies
+fn apply_timing(p: &project::Project, m: &mut Move) {
+    let segs = m.montage.segments.clone();
+    let path = m.montage.path.clone();
+    for list in [&mut m.notifies, &mut m.montage.notifies] {
+        for n in list.iter_mut() {
+            n.t = n.v_t;
+            n.dur = n.v_dur;
+            n.removed = false;
+            let Some(idx) = n.idx else { continue };
+            let seg = n.seg.and_then(|s| segs.get(s));
+            let clip = seg.map(|s| s.clip_path.as_str()).unwrap_or("");
+            let Some(e) = p.timing.iter().find(|e| e.is(&path, clip, idx) && e.name == n.name) else { continue };
+            n.removed = e.removed;
+            if e.removed {
+                continue;
+            }
+            match seg {
+                Some(s) => {
+                    n.t = s.montage_time(e.new.0);
+                    n.dur = e.new.1 / s.rate.abs().max(1e-6);
+                }
+                None => {
+                    n.t = e.new.0;
+                    n.dur = e.new.1;
+                }
+            }
+        }
+    }
+    m.montage.refresh_speeds();
+}
+
+/// a notify's current timing as its asset stores it (clip seconds for clip notifies)
+fn cur_raw(m: &Move, n: &data::Notify) -> (f32, f32) {
+    match n.seg.and_then(|s| m.montage.segments.get(s)) {
+        Some(s) => (s.clip_time(n.t), n.dur * s.rate.abs()),
+        None => (n.t, n.dur),
+    }
+}
+
+/// the project entry for notify `i` of a move: at montage time `to` (t, dur), or its current timing
+fn timing_for(m: &Move, i: usize, to: Option<(f32, f32)>) -> Option<project::Timing> {
+    let n = m.notifies.get(i)?;
+    let idx = n.idx?;
+    let seg = n.seg.and_then(|s| m.montage.segments.get(s));
+    let (lo, hi) = match seg {
+        Some(s) => (s.start_pos, s.start_pos + s.len()),
+        None => (0.0, m.montage.length),
+    };
+    let mut new = match to {
+        Some((t, dur)) => {
+            let t = t.clamp(lo, hi);
+            let dur = if n.v_dur > 0.0 || n.dur > 0.0 { dur.clamp(1.0 / 240.0, (hi - t).max(1.0 / 240.0)) } else { 0.0 };
+            let mut moved = n.clone();
+            moved.t = t;
+            moved.dur = dur;
+            cur_raw(m, &moved)
+        }
+        None => cur_raw(m, n),
+    };
+    // keep vanilla values exact when an edit lands on them
+    for v in [&mut new.0, &mut new.1] {
+        for o in [n.v_raw.0, n.v_raw.1] {
+            if (*v - o).abs() < 1e-5 {
+                *v = o;
+            }
+        }
+    }
+    Some(project::Timing {
+        montage: m.montage.path.clone(),
+        clip: seg.map(|s| s.clip_path.clone()).unwrap_or_default(),
+        idx,
+        name: n.name.clone(),
+        old: n.v_raw,
+        new,
+        removed: n.removed,
     })
 }

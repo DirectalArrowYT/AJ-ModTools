@@ -183,11 +183,11 @@ fn link(p: &mut Value, segs: &[Seg], t: f64) {
     set(p, "LinkValue", fl(t));
 }
 
-/// apply one montage's timing edits to its UAssetAPI JSON
-fn retime(j: &mut Value, edits: &[&Timing]) -> Result<()> {
+/// apply timing edits and removals to an asset's Notifies (montage: segment links; clip: plain times)
+fn apply(j: &mut Value, edits: &[&Timing]) -> Result<()> {
     let d = montage_props(j)?;
     let segs = segments(d);
-    let notifies = prop_mut(d, "Notifies").and_then(|p| p["Value"].as_array_mut()).context("montage has no Notifies")?;
+    let notifies = prop_mut(d, "Notifies").and_then(|p| p["Value"].as_array_mut()).context("asset has no Notifies")?;
     for e in edits {
         let n = notifies.get_mut(e.idx).with_context(|| format!("notify #{} missing", e.idx))?;
         let p = &mut n["Value"];
@@ -195,12 +195,22 @@ fn retime(j: &mut Value, edits: &[&Timing]) -> Result<()> {
         if name != e.name {
             bail!("notify #{} is {name}, project has {} (did the game update?)", e.idx, e.name);
         }
+        if e.removed {
+            continue;
+        }
         let (t, dur) = (e.new.0 as f64, e.new.1.max(0.0) as f64);
         link(p, &segs, t);
         set(p, "Duration", fl(dur));
         if let Some(el) = prop_mut(p, "EndLink") {
             link(&mut el["Value"], &segs, t + dur);
         }
+    }
+    // removals last, from the back, so the indices above stay valid
+    let mut gone: Vec<usize> = edits.iter().filter(|e| e.removed).map(|e| e.idx).collect();
+    gone.sort_unstable();
+    gone.dedup();
+    for i in gone.into_iter().rev() {
+        notifies.remove(i);
     }
     Ok(())
 }
@@ -220,7 +230,72 @@ fn read_back(j: &Value) -> Result<Vec<(String, f64, f64)>> {
         .collect())
 }
 
-/// project timing edits -> out/zzz_<name>_P.{utoc,ucas,pak}, checked by converting it back
+/// the package a montage's own copy of `clip` lives in: next to the montage, so no other montage plays it
+pub fn clip_copy_path(montage: &str, clip: &str) -> String {
+    let (dir, am) = montage.rsplit_once('/').unwrap_or(("/Game", montage));
+    let c = clip.rsplit('/').next().unwrap_or(clip);
+    format!("{dir}/MovesetStudio/{am}/{c}")
+}
+
+/// make sure `name` (and its base when it ends in _N, as FNames store it) is in the asset's NameMap
+fn add_name(j: &mut Value, name: &str) {
+    let mut want = vec![name.to_string()];
+    if let Some((base, n)) = name.rsplit_once('_') {
+        if !n.is_empty() && n.chars().all(|c| c.is_ascii_digit()) && !n.starts_with('0') {
+            want.push(base.to_string());
+        }
+    }
+    if let Some(map) = j["NameMap"].as_array_mut() {
+        for w in want {
+            if !map.iter().any(|v| v == w.as_str()) {
+                map.push(Value::String(w));
+            }
+        }
+    }
+}
+
+/// point the montage's import of package `from` at package `to`
+fn repoint(j: &mut Value, from: &str, to: &str) -> Result<()> {
+    let mut hit = false;
+    for i in j["Imports"].as_array_mut().into_iter().flatten() {
+        if i["ObjectName"] == from && i["ClassName"] == "Package" {
+            i["ObjectName"] = Value::String(to.into());
+            hit = true;
+        }
+    }
+    if !hit {
+        bail!("montage does not import {from}");
+    }
+    add_name(j, to);
+    Ok(())
+}
+
+fn package_imports(j: &Value) -> Vec<String> {
+    j["Imports"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|i| i["ClassName"] == "Package")
+        .filter_map(|i| i["ObjectName"].as_str().map(String::from))
+        .collect()
+}
+
+fn write_asset(z: &ZenTools, work: &Path, content: &Path, pkg: &str, mut j: Value) -> Result<()> {
+    // retoc to-zen drops names past this count
+    j["NamesReferencedFromExportDataCount"] = serde_json::json!(j["NameMap"].as_array().map(|a| a.len()).unwrap_or(0));
+    let short = pkg.rsplit('/').next().unwrap_or(pkg);
+    let ej = work.join(format!("{short}.{:x}.edited.json", pkg.len() * 31 + pkg.bytes().map(|b| b as usize).sum::<usize>()));
+    std::fs::write(&ej, serde_json::to_string(&j)?)?;
+    let dst = content.join(rel(pkg)?.1);
+    std::fs::create_dir_all(dst.parent().unwrap())?;
+    run(Command::new(&z.uatool).arg("fromjson").arg(&ej).arg(&dst)).context("uatool fromjson")?;
+    Ok(())
+}
+
+/// project timing edits -> out/zzz_<name>_P.{utoc,ucas,pak}, checked by converting it back.
+/// Montage notifies are edited in the montage. Clip notifies are edited in a copy of the clip under
+/// <montage dir>/MovesetStudio/<montage>/, and the montage is pointed at that copy, so the game's clip
+/// (which other montages and fighters may share) stays as it is.
 pub fn export(p: &Project, z: &ZenTools, cache: &Path, name: &str, log: &dyn Fn(String)) -> Result<(PathBuf, String)> {
     let work = p.dir.join("zen");
     let _ = std::fs::remove_dir_all(&work);
@@ -228,24 +303,44 @@ pub fn export(p: &Project, z: &ZenTools, cache: &Path, name: &str, log: &dyn Fn(
     std::fs::create_dir_all(&content)?;
     let outd = p.dir.join("out");
     std::fs::create_dir_all(&outd)?;
-    let mut by: BTreeMap<&str, Vec<&Timing>> = BTreeMap::new();
+    let mut by: BTreeMap<&str, BTreeMap<&str, Vec<&Timing>>> = BTreeMap::new();
     for t in &p.timing {
-        by.entry(t.montage.as_str()).or_default().push(t);
+        by.entry(t.montage.as_str()).or_default().entry(t.clip.as_str()).or_default().push(t);
     }
     let mut report = String::new();
-    for (m, edits) in &by {
+    // package -> (expected notifies, expected package imports)
+    let mut expect: Vec<(String, Vec<(String, f64, f64)>, Vec<String>)> = Vec::new();
+    for (m, assets) in &by {
         let short = m.rsplit('/').next().unwrap_or(m);
         log(format!("montage {short}"));
-        let src = legacy(z, cache, m)?;
-        let mut j = tojson(z, &src, &work.join(format!("{short}.json")))?;
-        retime(&mut j, edits).with_context(|| short.to_string())?;
-        // retoc to-zen drops names past this count
-        j["NamesReferencedFromExportDataCount"] = serde_json::json!(j["NameMap"].as_array().map(|a| a.len()).unwrap_or(0));
-        let ej = work.join(format!("{short}.edited.json"));
-        std::fs::write(&ej, serde_json::to_string(&j)?)?;
-        let dst = content.join(rel(m)?.1);
-        std::fs::create_dir_all(dst.parent().unwrap())?;
-        run(Command::new(&z.uatool).arg("fromjson").arg(&ej).arg(&dst)).context("uatool fromjson")?;
+        let mut mj = tojson(z, &legacy(z, cache, m)?, &work.join(format!("{short}.json")))?;
+        for (clip, edits) in assets {
+            if clip.is_empty() {
+                apply(&mut mj, edits).with_context(|| short.to_string())?;
+                continue;
+            }
+            let cshort = clip.rsplit('/').next().unwrap_or(clip);
+            let copy = clip_copy_path(m, clip);
+            log(format!("clip {cshort} -> copy for {short}"));
+            let mut cj = tojson(z, &legacy(z, cache, clip)?, &work.join(format!("{cshort}.json")))?;
+            apply(&mut cj, edits).with_context(|| format!("{short} clip {cshort}"))?;
+            cj["FolderName"] = Value::String(copy.clone());
+            add_name(&mut cj, &copy);
+            repoint(&mut mj, clip, &copy).with_context(|| short.to_string())?;
+            expect.push((copy.clone(), read_back(&cj)?, package_imports(&cj)));
+            write_asset(z, &work, &content, &copy, cj)?;
+            report.push_str(&format!("{short}: clip {cshort} -> own copy {copy}\n"));
+        }
+        expect.push((m.to_string(), read_back(&mj)?, package_imports(&mj)));
+        write_asset(z, &work, &content, m, mj)?;
+        for e in assets.values().flatten() {
+            let c = if e.clip.is_empty() { String::new() } else { format!(" [{}]", e.clip.rsplit('/').next().unwrap_or("")) };
+            if e.removed {
+                report.push_str(&format!("{short}{c}  #{} {}  removed\n", e.idx, e.name));
+            } else {
+                report.push_str(&format!("{short}{c}  #{} {}  {:.4}+{:.4} -> {:.4}+{:.4}\n", e.idx, e.name, e.old.0, e.old.1, e.new.0, e.new.1));
+            }
+        }
     }
     let utoc = outd.join(format!("zzz_{name}_P.utoc"));
     for ext in ["utoc", "ucas", "pak"] {
@@ -265,24 +360,31 @@ pub fn export(p: &Project, z: &ZenTools, cache: &Path, name: &str, log: &dyn Fn(
     }
     let back = work.join("back");
     run(Command::new(&z.retoc).args(["to-legacy", "--version", "UE5_4"]).arg(&chk).arg(&back)).context("retoc check")?;
-    for (m, edits) in &by {
-        let short = m.rsplit('/').next().unwrap_or(m);
-        let got = read_back(&tojson(z, &back.join(rel(m)?.1), &work.join(format!("{short}.back.json")))?)?;
-        for e in edits {
-            let ok = got
-                .get(e.idx)
-                .map(|(n, t, d)| n == &e.name && (t - e.new.0 as f64).abs() < 1e-4 && (d - e.new.1.max(0.0) as f64).abs() < 1e-4)
-                .unwrap_or(false);
-            if !ok {
-                bail!("{short} #{} {}: container reads back {:?}", e.idx, e.name, got.get(e.idx));
-            }
-            report.push_str(&format!(
-                "{short}  {}  {:.4}+{:.4} -> {:.4}+{:.4}  ok\n",
-                e.name, e.old.0, e.old.1, e.new.0, e.new.1
-            ));
+    let ours: Vec<String> = expect.iter().map(|e| e.0.clone()).collect();
+    for (pkg, want, imports) in &expect {
+        let short = pkg.rsplit('/').next().unwrap_or(pkg);
+        let f = back.join(rel(pkg)?.1);
+        if !f.is_file() {
+            bail!("{pkg} is missing from the container");
+        }
+        let bj = tojson(z, &f, &work.join(format!("{short}.back.json")))?;
+        let got = read_back(&bj)?;
+        let same = got.len() == want.len()
+            && got.iter().zip(want).all(|(g, w)| g.0 == w.0 && (g.1 - w.1).abs() < 1e-4 && (g.2 - w.2).abs() < 1e-4);
+        if !same {
+            bail!("{short}: container notifies differ\n want {want:?}\n got  {got:?}");
+        }
+        // packages outside the container read back as /Engine/UnknownPackage (the check only has global.utoc),
+        // so compare the count, and by name only the packages this container holds (the montage -> clip copy link)
+        let gi = package_imports(&bj);
+        if gi.len() != imports.len() {
+            bail!("{short}: container has {} package imports, expected {}", gi.len(), imports.len());
+        }
+        if let Some(miss) = imports.iter().find(|i| ours.contains(i) && !gi.contains(i)) {
+            bail!("{short}: container lost the import {miss}");
         }
     }
-    report.push_str(&format!("{} montage(s) in {}\n", by.len(), utoc.display()));
+    report.push_str(&format!("checked {} package(s) read back exactly\n{} montage(s) in {}\n", expect.len(), by.len(), utoc.display()));
     Ok((utoc, report))
 }
 

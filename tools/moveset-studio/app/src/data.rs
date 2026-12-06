@@ -110,11 +110,17 @@ pub struct Notify {
     pub props: Value,
     /// "" for montage notifies, else the clip name they come from
     pub clip: String,
-    /// index in the montage's Notifies array (montage notifies only: those are the editable ones)
+    /// index in its asset's Notifies array (the montage's, or the clip's for clip notifies)
     pub idx: Option<usize>,
-    /// vanilla timing, before project edits
+    /// clip notifies: index of the montage segment that plays the clip
+    pub seg: Option<usize>,
+    /// vanilla timing in montage seconds, before project edits
     pub v_t: f32,
     pub v_dur: f32,
+    /// vanilla timing as the asset stores it (clip seconds for clip notifies)
+    pub v_raw: (f32, f32),
+    /// the project removes this notify
+    pub removed: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -185,9 +191,12 @@ fn read_notifies(props: &Value, objs: &BTreeMap<String, Value>, clip: &str) -> V
         out.push(Notify {
             t,
             dur,
-            idx: clip.is_empty().then_some(i),
+            idx: Some(i),
+            seg: None,
             v_t: t,
             v_dur: dur,
+            v_raw: (t, dur),
+            removed: false,
             name: n.get("NotifyName").and_then(|v| v.as_str()).unwrap_or("?").to_string(),
             track: n.get("TrackIndex").map(|v| f(v) as i32).unwrap_or(0),
             props: p,
@@ -234,7 +243,7 @@ pub fn read_montage(path: &Path) -> Result<Montage> {
 }
 
 /// a clip's own notifies (effects, sounds, face changes), mapped into montage time through a segment
-pub fn read_clip_notifies(path: &Path, seg: &Segment) -> Result<Vec<Notify>> {
+pub fn read_clip_notifies(path: &Path, seg: &Segment, si: usize) -> Result<Vec<Notify>> {
     let ex = exports(path)?;
     let seq = ex
         .iter()
@@ -248,6 +257,9 @@ pub fn read_clip_notifies(path: &Path, seg: &Segment) -> Result<Vec<Notify>> {
     for n in v.iter_mut() {
         n.t = seg.montage_time(n.t);
         n.dur /= seg.rate.abs().max(1e-6);
+        n.v_t = n.t;
+        n.v_dur = n.dur;
+        n.seg = Some(si);
     }
     Ok(v)
 }
@@ -257,7 +269,7 @@ impl Montage {
         self.speeds = self
             .notifies
             .iter()
-            .filter(|n| n.name == "ANS_AnimSpeed")
+            .filter(|n| n.name == "ANS_AnimSpeed" && !n.removed)
             .map(|n| (n.t, n.t + n.dur, n.props.get("Speed").map(f).filter(|s| *s > 0.0)))
             .collect();
     }
@@ -318,7 +330,7 @@ impl Montage {
     }
     /// is a hit window (ANS_AttackMelee) open at montage time t
     pub fn hit_open(&self, t: f32) -> bool {
-        self.notifies.iter().any(|n| n.name == "ANS_AttackMelee" && n.t <= t && t < n.t + n.dur)
+        self.notifies.iter().any(|n| n.name == "ANS_AttackMelee" && !n.removed && n.t <= t && t < n.t + n.dur)
     }
 }
 

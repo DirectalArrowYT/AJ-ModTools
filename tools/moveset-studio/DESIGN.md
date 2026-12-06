@@ -228,10 +228,16 @@ Duration, EndLink, segment link fields as in Deluxe's monoma_copy/make_moves.py)
 `zzz_<Name>_P.utoc`, holding only the changed montages, then converted back and checked. Tested on Bakugo's jab
 (hit window 0.035 -> 0.100 s, cancel window moved): reads back exact. Not loaded in game yet.
 
+Clip notifies and removal (done 2026-12-05): effects, sounds and face changes on the AnimSequence can be moved or
+removed, and so can montage notifies. Since clips are shared, export writes the edited clip as a new package
+`<montage dir>/MovesetStudio/<montage>/<clip>` (same object name, FolderName set) and repoints the montage's package
+import to it. Checked: the copy's animation data reads back byte-identical, notifies match, and the montage
+import resolves to the copy inside the container. Timeline: simple named lanes by default, Advanced shows raw rows.
+Not loaded in game yet.
+
 Still to do in phase 2:
-- Move clip notifies (effects, sounds): they live in the AnimSequence, so the clip needs the same round trip.
 - Adding or removing hitboxes and DB rows (dbedit only changes existing values), and `dblist.txt` for new files.
-- ActionAttackParam / CustomizeAttackParam panels; English names for value strings, not just keys.
+- ActionAttackParam / CustomizeAttackParam panels.
 - Port dbedit/pakbuild into the app so export needs no Python.
 
 ## 10. Phases

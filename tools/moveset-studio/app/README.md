@@ -30,8 +30,11 @@ The first Open of a fighter takes a few fmcli runs; moves load lazily (montage, 
 ## Using it
 
 - Left: attacks (DB `Attack/<Name>`), each with the anim ids its Lua plays and the `InitializeActionAttack` step.
-- Bottom: the montage notifies (white/red/blue) and the clips' own notifies (green: effects, sounds, face changes).
-  Frame numbers are game frames at 60 fps after `ANS_AnimSpeed`. Click to scrub, click a notify to inspect it.
+- Bottom: the timeline. By default it shows named lanes (Hit window, Cancel window, Combo link, Speed change,
+  Effects, Sounds, Face) and hides engine bookkeeping; tick **Advanced** for one row per raw notify, with the clips'
+  own notifies in green. Frame numbers are game frames at 60 fps after `ANS_AnimSpeed`. Click to scrub, click a
+  notify to inspect it.
+- Names and values show in English (from `locale/`); hover one for the Japanese the game uses.
 - Centre: drag to orbit, right/middle drag to raise the camera, scroll to zoom. Hitboxes are solid red while
   `ANS_AttackMelee` is open, faint otherwise.
 - Right: the selected notify's properties, the step's AttackParam hitboxes and their DamageParam rows, the Lua plan.
@@ -47,15 +50,21 @@ The first Open of a fighter takes a few fmcli runs; moves load lazily (montage, 
   with the dbedit change list next to it. Copy both into `~mods` yourself; the app never writes to the game.
 - Needs Python 3 for now (dbedit and pakbuild are Python). `moveset-studio --export <project>` does the same without a window.
 
-### Timing (hit windows, cancel windows, any montage notify)
+### Timing (hit windows, cancel windows, effects, sounds, any notify)
 
 - On the timeline, drag a montage notify to move it, or drag its left or right edge to change when it opens or
   closes. It snaps to game frames (hold Alt to place it freely). The selected notify also has start/length number
   fields in the right panel. Edited notifies get a yellow outline with the vanilla position in grey, and the
-  viewport's hit window follows at once. Green clip notifies live in the animation clip and can't be moved here yet.
-- Saved to `<project>/timing.txt` (`@ <montage>` then `<index> <NotifyName> <old start> <old length> -> <new ...>`).
+  viewport's hit window follows at once.
+- **Remove** (button, or the Delete key) drops the selected notify from this move; it stays on the timeline struck
+  through, with **Restore** to bring it back.
+- Effects, sounds and face changes usually live in the animation clip, which other moves and fighters may share.
+  Moving or removing one makes the export write a copy of the clip under
+  `<montage folder>/MovesetStudio/<montage>/` and points only this montage at it; the game's clip stays as it is.
+- Saved to `<project>/timing.txt` (`@ <montage>` then `[clip <clip>] <index> <NotifyName> <old start> <old length>
+  -> <new start> <new length>` or `-> removed`; clip entries are in clip seconds).
 - Export turns them into a small IoStore container, `<project>/out/zzz_<Name>_P.utoc/.ucas/.pak`, holding only the
-  changed montages: your game's montage is converted to a legacy asset (`retoc to-legacy`, cached), edited as
+  changed montages and clip copies: your game's montage is converted to a legacy asset (`retoc to-legacy`, cached), edited as
   UAssetAPI JSON (`uatool`), and packed with `retoc to-zen`. Export converts the container back and checks every
   value. Copy the three files into `~mods` with the loose pak.
 - Needs two helpers, built once into `AJ-ModTools/tools/bin`:

@@ -4,7 +4,7 @@
 
 use crate::import::{self, Fmcli};
 use crate::project::{self, Project, Seg};
-use crate::{data, load_fighter, load_move, Fighter};
+use crate::{apply_timing, data, load_fighter, load_move, timing_for, Fighter, Move};
 use anyhow::{bail, Context, Result};
 use serde_json::Value;
 use std::path::{Path, PathBuf};
@@ -17,10 +17,14 @@ moveset-studio --show <PlNN> <Attack> <anim> [<project>]
                                                   as `<file> <path> = <value>`; with <project>, its edits applied
 moveset-studio --set <project> <file> <path> <value>
                                                   change one DB value (file and path as --show prints them)
-moveset-studio --time <project> <PlNN> <Attack> <anim> <notify#> <start> <end>
-                                                  retime a montage notify; times in seconds, or fN for game frame N
+moveset-studio --time <project> <PlNN> <Attack> <anim> <id> <start> <end>
+                                                  retime a notify; <id> as --show prints it (#N montage notify,
+                                                  <clip>:N clip notify); times in seconds, or fN for game frame N
                                                   (one-based, 60 fps after ANS_AnimSpeed, as the timeline shows)
-moveset-studio --revert <project> all|<file> <path>|time <montage> <notify#>
+moveset-studio --remove <project> <PlNN> <Attack> <anim> <id>
+moveset-studio --restore <project> <PlNN> <Attack> <anim> <id>
+                                                  drop a notify from this move, or bring it back
+moveset-studio --revert <project> all|<file> <path>|time <montage> <id>
 moveset-studio --changes <project>                list the project's edits
 moveset-studio --export <project>                 build out/zzz_<Name>loose_P.pak and/or out/zzz_<Name>_P.utoc
 moveset-studio --check <PlNN> [<Attack>]          smoke test
@@ -39,6 +43,8 @@ pub fn run(args: &[String]) -> Option<i32> {
         "--show" if a.len() >= 3 => show(a[0], a[1], a[2], a.get(3).copied()),
         "--set" if a.len() == 4 => set(a[0], a[1], a[2], a[3]),
         "--time" if a.len() == 7 => time(a[0], a[1], a[2], a[3], a[4], a[5], a[6]),
+        "--remove" if a.len() == 5 => remove(a[0], a[1], a[2], a[3], a[4], true),
+        "--restore" if a.len() == 5 => remove(a[0], a[1], a[2], a[3], a[4], false),
         "--revert" if a.len() >= 2 => revert(a[0], &a[1..]),
         "--changes" if a.len() == 1 => changes(a[0]),
         "--export" => export(a.first().copied().unwrap_or(".")),
@@ -138,20 +144,22 @@ fn show(pl: &str, attack: &str, anim: &str, proj: Option<&str>) -> Result<()> {
     for (name, t, next) in &mo.sections {
         println!("section {name} at {t:.4}s (f{:.1}) -> {next}", mo.frame(*t));
     }
-    println!("notifies (# = index for --time; clip notifies are in the anim clip and can't be retimed yet):");
+    println!("notifies (id for --time/--remove: #N montage notify, <clip>:N clip notify):");
     for n in &m.notifies {
-        let id = n.idx.map(|i| format!("#{i:<3}")).unwrap_or_else(|| "clip".into());
+        let id = format!("{:<5}", notify_id(n));
         let frames = if n.dur > 0.0 {
             format!("f{:.1}-f{:.1}", mo.frame(n.t), mo.frame(n.t + n.dur))
         } else {
             format!("f{:.1}", mo.frame(n.t))
         };
-        let edited = if n.idx.is_some() && ((n.t - n.v_t).abs() > 1e-6 || (n.dur - n.v_dur).abs() > 1e-6) {
+        let edited = if n.removed {
+            "   REMOVED".to_string()
+        } else if (n.t - n.v_t).abs() > 1e-6 || (n.dur - n.v_dur).abs() > 1e-6 {
             format!("   (vanilla {:.4}+{:.4}s)", n.v_t, n.v_dur)
         } else {
             String::new()
         };
-        let src = if n.clip.is_empty() { String::new() } else { format!("  [{}]", n.clip) };
+        let src = String::new();
         println!(
             "  {id} {:<28} {:.4}s +{:.4}s  {frames}{src}  {}{edited}",
             n.name,
@@ -159,6 +167,22 @@ fn show(pl: &str, attack: &str, anim: &str, proj: Option<&str>) -> Result<()> {
             n.dur,
             data::short_props(&n.props)
         );
+    }
+    for (si, sg) in m.montage.segments.iter().enumerate() {
+        let fx: Vec<&str> = m
+            .notifies
+            .iter()
+            .filter(|n| n.seg == Some(si) && !n.removed && crate::simple_lane(&n.name).is_some_and(|l| l.0 >= 4))
+            .map(|n| n.name.as_str())
+            .collect();
+        if !fx.is_empty() {
+            println!(
+                "note: clip {} carries {} effect/sound/face notifies of its own; they fire in this montage too \
+                 (--remove drops one for this move only)",
+                sg.clip_name(),
+                fx.len()
+            );
+        }
     }
     let ap_file = format!("{}/AttackParam.json", a.db_rel);
     let dp_file = format!("{}/DamageParam.json", a.db_rel);
@@ -187,17 +211,41 @@ fn show(pl: &str, attack: &str, anim: &str, proj: Option<&str>) -> Result<()> {
     Ok(())
 }
 
-fn apply_timing(p: &Project, m: &mut crate::Move) {
-    let path = m.montage.path.clone();
-    for list in [&mut m.notifies, &mut m.montage.notifies] {
-        for n in list.iter_mut().filter(|n| n.idx.is_some()) {
-            if let Some(e) = p.timing.iter().find(|e| e.montage == path && Some(e.idx) == n.idx && e.name == n.name) {
-                n.t = e.new.0;
-                n.dur = e.new.1;
-            }
-        }
+/// "#N" for a montage notify, "<clip>:N" for a clip notify
+fn notify_id(n: &data::Notify) -> String {
+    let i = n.idx.unwrap_or(0);
+    if n.clip.is_empty() {
+        format!("#{i}")
+    } else {
+        format!("{}:{i}", n.clip)
     }
-    m.montage.refresh_speeds();
+}
+
+fn find_notify(m: &Move, id: &str) -> Result<usize> {
+    let want = if id.contains(':') || id.starts_with('#') { id.to_string() } else { format!("#{id}") };
+    m.notifies.iter().position(|n| notify_id(n) == want).with_context(|| format!("no notify {want} (ids as --show prints them)"))
+}
+
+fn open_move(proj: &str, pl: &str, attack: &str, anim: &str) -> Result<(Project, Move)> {
+    let p = Project::open_or_new(Path::new(proj))?;
+    let (fm, f) = fighter(pl)?;
+    let ai = attack_index(&f, attack)?;
+    let ni: usize = anim.parse().context("<anim> is the index --list prints")?;
+    let mut m = load_move(&fm, &f, ai, ni, &log)?;
+    apply_timing(&p, &mut m);
+    Ok((p, m))
+}
+
+fn remove(proj: &str, pl: &str, attack: &str, anim: &str, id: &str, removed: bool) -> Result<()> {
+    let (mut p, m) = open_move(proj, pl, attack, anim)?;
+    let i = find_notify(&m, id)?;
+    let mut e = timing_for(&m, i, None).context("notify has no index")?;
+    e.removed = removed;
+    let what = format!("{} {} {}", import::slug(&m.montage.path), notify_id(&m.notifies[i]), e.name);
+    p.set_timing(e);
+    p.save()?;
+    println!("{what}: {}", if removed { "removed" } else { "restored" });
+    Ok(())
 }
 
 /// vanilla DB json for `file` (relative to DB/, as --show prints it) from the fmcli cache
@@ -230,14 +278,13 @@ fn set(proj: &str, file: &str, path: &str, value: &str) -> Result<()> {
     Ok(())
 }
 
-fn time(proj: &str, pl: &str, attack: &str, anim: &str, idx: &str, start: &str, end: &str) -> Result<()> {
-    let mut p = Project::open_or_new(Path::new(proj))?;
-    let (fm, f) = fighter(pl)?;
-    let ai = attack_index(&f, attack)?;
-    let ni: usize = anim.parse().context("<anim> is the index --list prints")?;
-    let m = load_move(&fm, &f, ai, ni, &log)?;
-    let idx: usize = idx.trim_start_matches('#').parse().context("<notify#> is the # --show prints")?;
-    let n = m.notifies.iter().find(|n| n.idx == Some(idx)).with_context(|| format!("no montage notify #{idx}"))?;
+fn time(proj: &str, pl: &str, attack: &str, anim: &str, id: &str, start: &str, end: &str) -> Result<()> {
+    let (mut p, m) = open_move(proj, pl, attack, anim)?;
+    let i = find_notify(&m, id)?;
+    let n = &m.notifies[i];
+    if n.removed {
+        bail!("{id} is removed in this project; --restore it first");
+    }
     let tm = |s: &str| -> Result<f32> {
         Ok(match s.strip_prefix('f') {
             Some(fr) => m.montage.time_of_frame(fr.parse().with_context(|| format!("bad frame {s}"))?),
@@ -253,9 +300,12 @@ fn time(proj: &str, pl: &str, attack: &str, anim: &str, idx: &str, start: &str, 
             }
         }
     }
-    let len = m.montage.length;
-    if !(0.0..=len + 1e-4).contains(&t0) || t1 > len + 1e-4 {
-        bail!("times must be inside the montage (0 to {len:.4}s)");
+    let (lo, hi) = match n.seg.and_then(|s| m.montage.segments.get(s)) {
+        Some(s) => (s.start_pos, s.start_pos + s.len()),
+        None => (0.0, m.montage.length),
+    };
+    if t0 < lo - 1e-4 || t0 > hi + 1e-4 || t1 > hi + 1e-4 {
+        bail!("times must be inside {} ({lo:.4} to {hi:.4}s)", if n.clip.is_empty() { "the montage" } else { "the clip's segment" });
     }
     let dur = if n.v_dur > 0.0 {
         if t1 <= t0 {
@@ -265,11 +315,13 @@ fn time(proj: &str, pl: &str, attack: &str, anim: &str, idx: &str, start: &str, 
     } else {
         0.0
     };
-    p.set_timing(&m.montage.path, idx, &n.name, (n.v_t, n.v_dur), (t0, dur));
+    let e = timing_for(&m, i, Some((t0, dur))).context("notify has no index")?;
+    p.set_timing(e);
     p.save()?;
     println!(
-        "{} #{idx} {}: {:.4}+{:.4}s -> {t0:.4}+{dur:.4}s (f{:.1}-f{:.1})",
+        "{} {} {}: {:.4}+{:.4}s -> {t0:.4}+{dur:.4}s (f{:.1}-f{:.1})",
         import::slug(&m.montage.path),
+        notify_id(n),
         n.name,
         n.v_t,
         n.v_dur,
@@ -287,15 +339,19 @@ fn revert(proj: &str, what: &[&str]) -> Result<()> {
             p.edits.clear();
             p.timing.clear();
         }
-        ["time", montage, idx] => {
-            let idx: usize = idx.trim_start_matches('#').parse()?;
-            p.timing.retain(|t| !(t.montage.ends_with(montage) && t.idx == idx));
+        ["time", montage, id] => {
+            let (clip, idx) = id.split_once(':').unwrap_or(("", id));
+            let idx: usize = idx.trim_start_matches('#').parse().context("<id> is #N or <clip>:N")?;
+            p.timing.retain(|t| {
+                let clip_ok = if clip.is_empty() { t.clip.is_empty() } else { t.clip.rsplit('/').next() == Some(clip) };
+                !(t.montage.ends_with(montage) && clip_ok && t.idx == idx)
+            });
         }
         [file, path] => {
             let segs = project::parse_path(path);
             p.edits.retain(|e| !(e.file == *file && e.path == segs));
         }
-        _ => bail!("--revert <project> all | <file> <path> | time <montage> <notify#>"),
+        _ => bail!("--revert <project> all | <file> <path> | time <montage> <id>"),
     }
     p.save()?;
     println!("removed {} change(s), {} left", before - p.change_count(), p.change_count());
