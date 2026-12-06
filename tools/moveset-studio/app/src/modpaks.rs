@@ -169,9 +169,11 @@ fn decode_entry(enc: &[u8], e: usize) -> Result<(u64, u64, bool)> {
 pub fn fighter_rel(path: &str, pl: &str) -> Option<(&'static str, String)> {
     let db = format!("HeroGame/Content/DB/Character/Player/{pl}/Attack/");
     let lua = format!("HeroGame/Content/Script/Character/Player/{pl}/Battle/Action/Attack/");
-    if path.len() > db.len() && path[..db.len()].eq_ignore_ascii_case(&db) {
+    let prj = format!("HeroGame/Content/DB/Character/Player/{pl}/Projectile/");
+    let under = |d: &str| path.len() > d.len() && path[..d.len()].eq_ignore_ascii_case(d);
+    if under(&db) || under(&prj) {
         Some(("db", path.to_string()))
-    } else if path.len() > lua.len() && path[..lua.len()].eq_ignore_ascii_case(&lua) {
+    } else if under(&lua) {
         Some(("lua", path.to_string()))
     } else {
         None
@@ -220,13 +222,14 @@ pub fn export_prefix(project_name: &str) -> String {
 fn modded_cache(fighter_dir: &Path, mods: &[ModPak], pl: &str) -> Result<Vec<String>> {
     let used: Vec<&ModPak> = mods.iter().filter(|m| m.touches(pl)).collect();
     let dir = fighter_dir.join("modded");
-    let sig: String = used
-        .iter()
+    // the first line changes when what's copied changes (v2: Projectile/)
+    let sig: String = std::iter::once("v2\n".to_string())
+        .chain(used.iter()
         .map(|m| {
             let md = std::fs::metadata(&m.path).ok();
             let t = md.as_ref().and_then(|m| m.modified().ok()).and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_secs()).unwrap_or(0);
             format!("{}\t{}\t{t}\n", m.path.display(), md.map(|m| m.len()).unwrap_or(0))
-        })
+        }))
         .collect();
     let names = used.iter().map(|m| m.name.clone()).collect();
     if used.is_empty() {
@@ -261,6 +264,205 @@ fn copy_tree(from: &Path, to: &Path) -> Result<()> {
     Ok(())
 }
 
+// ---- IoStore mods (.utoc/.ucas): montages, clips, anim tables ----
+//
+// fmcli mounts every container at once and, for a package a mod replaces, writes the vanilla one. So each mod
+// container is read on its own mount: `<cache>/_iostore/mod/<stem>/` (global + the container) for its file list and
+// JSON, and `<cache>/_iostore/full/<stem>/` (the game's own containers + the container) where retoc needs the
+// game's packages to name a montage's imports.
+
+/// a mod's IoStore container and the packages in it
+#[derive(Clone, Debug)]
+pub struct Container {
+    pub name: String,
+    pub utoc: PathBuf,
+    /// lower-case `herogame/content/...uasset` paths
+    files: std::collections::BTreeSet<String>,
+    /// size + mtime of the .utoc and .ucas (cache key)
+    sig: String,
+}
+
+fn pkg_file(game_path: &str) -> String {
+    let r = game_path.strip_prefix("/Game/").unwrap_or(game_path);
+    let r = r.split('.').next().unwrap_or(r);
+    format!("herogame/content/{}.uasset", r.to_lowercase())
+}
+
+impl Container {
+    pub fn stem(&self) -> &str {
+        self.name.strip_suffix(".pak").unwrap_or(&self.name)
+    }
+
+    /// the container carries this `/Game/...` package
+    pub fn holds(&self, game_path: &str) -> bool {
+        self.files.contains(&pkg_file(game_path))
+    }
+
+    /// any package under this folder (`/Game/Character/Player/Pl249/`)
+    pub fn holds_under(&self, game_dir: &str) -> bool {
+        let d = pkg_file(&format!("{}/x", game_dir.trim_end_matches('/')));
+        let d = &d[..d.len() - "x.uasset".len()];
+        self.files.range(d.to_string()..).next().is_some_and(|f| f.starts_with(d))
+    }
+
+    pub fn order(&self) -> u32 {
+        patch_order(&self.name)
+    }
+
+    /// size + mtime of its files: changes when the mod is rebuilt
+    pub fn sig(&self) -> &str {
+        &self.sig
+    }
+}
+
+/// remove the project's earlier timing containers (`zzz_<Name>_P` / `zzz_<Name>_N_P` .utoc/.ucas/.pak) from `out`
+pub fn remove_own_containers(out: &Path, project_name: &str) {
+    let loose = export_prefix(project_name);
+    for e in std::fs::read_dir(out).into_iter().flatten().flatten() {
+        let f = e.file_name().to_string_lossy().into_owned();
+        let Some((stem, ext)) = f.rsplit_once('.') else { continue };
+        if matches!(ext, "utoc" | "ucas" | "pak") && !stem.starts_with(&loose) && is_own_export(&format!("{stem}.pak"), project_name) {
+            let _ = std::fs::remove_file(e.path());
+        }
+    }
+}
+
+fn file_sig(p: &Path) -> String {
+    let md = std::fs::metadata(p).ok();
+    let t = md.as_ref().and_then(|m| m.modified().ok()).and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_secs()).unwrap_or(0);
+    format!("{}:{t}", md.map(|m| m.len()).unwrap_or(0))
+}
+
+fn link(src: &Path, dst: &Path) -> Result<()> {
+    if dst.symlink_metadata().is_ok() {
+        return Ok(());
+    }
+    #[cfg(unix)]
+    if std::os::unix::fs::symlink(src, dst).is_ok() {
+        return Ok(());
+    }
+    if std::fs::hard_link(src, dst).is_ok() {
+        return Ok(());
+    }
+    std::fs::copy(src, dst).with_context(|| format!("copy {}", src.display()))?;
+    Ok(())
+}
+
+/// the container's three files (.utoc/.ucas/.pak stub) linked into `dir`
+fn link_container(c: &Container, dir: &Path) -> Result<()> {
+    std::fs::create_dir_all(dir)?;
+    for ext in ["utoc", "ucas", "pak"] {
+        let f = c.utoc.with_extension(ext);
+        if f.is_file() {
+            link(&f, &dir.join(f.file_name().unwrap()))?;
+        }
+    }
+    Ok(())
+}
+
+/// global + the container
+pub fn mod_mount(cache: &Path, paks: &Path, c: &Container) -> Result<PathBuf> {
+    let d = cache.join("_iostore/mod").join(c.stem());
+    link_container(c, &d)?;
+    for g in ["global.utoc", "global.ucas"] {
+        link(&paks.join(g), &d.join(g))?;
+    }
+    Ok(d)
+}
+
+/// the game's own containers + the container (sorts after them, so retoc keeps the mod's copy of a package)
+pub fn full_mount(cache: &Path, paks: &Path, c: &Container) -> Result<PathBuf> {
+    let d = cache.join("_iostore/full").join(c.stem());
+    link_container(c, &d)?;
+    for e in std::fs::read_dir(paks)?.flatten() {
+        let p = e.path();
+        let ext = p.extension().and_then(|x| x.to_str()).unwrap_or("");
+        if p.is_file() && matches!(ext, "utoc" | "ucas" | "pak" | "sig") {
+            link(&p, &d.join(e.file_name()))?;
+        }
+    }
+    Ok(d)
+}
+
+/// is `name` (a .pak) one of the project's own exports? (`zzz_<Name>loose*` or the timing container `zzz_<Name>[_N]_P`)
+pub fn is_own_export(name: &str, project_name: &str) -> bool {
+    let loose = export_prefix(project_name);
+    if name.starts_with(&loose) {
+        return true;
+    }
+    let base = loose.strip_suffix("loose").unwrap_or(&loose);
+    match name.strip_prefix(base).and_then(|r| r.strip_prefix('_')) {
+        Some(r) => r == "P.pak" || r.strip_suffix("_P.pak").is_some_and(|n| !n.is_empty() && n.chars().all(|c| c.is_ascii_digit())),
+        None => false,
+    }
+}
+
+/// every mod IoStore container below the game's Paks folder, highest priority first, with its package list
+/// (read once per container with fmcli and cached under `<cache>/_iostore/`). `project`: the open project's name,
+/// whose own exports are skipped.
+pub fn containers(fm: &crate::import::Fmcli, project: Option<&str>, log: &dyn Fn(String)) -> Vec<Container> {
+    let Some(paks) = crate::roster::paks_dir(&fm.exe) else { return Vec::new() };
+    let mut out = Vec::new();
+    for utoc in crate::import::find_files(&paks, ".utoc") {
+        if utoc.parent() == Some(paks.as_path()) {
+            continue;
+        }
+        let name = format!("{}.pak", utoc.file_stem().unwrap_or_default().to_string_lossy());
+        if project.is_some_and(|p| is_own_export(&name, p)) {
+            continue;
+        }
+        let sig = format!("{} {}", file_sig(&utoc), file_sig(&utoc.with_extension("ucas")));
+        let mut c = Container { name, utoc, files: Default::default(), sig };
+        let list = fm.cache.join("_iostore").join(format!("{}.txt", c.stem()));
+        let cached = std::fs::read_to_string(&list).ok().filter(|t| t.lines().next() == Some(c.sig.as_str()));
+        let text = match cached {
+            Some(t) => t,
+            None => {
+                log(format!("indexing mod {}", c.name));
+                let r = mod_mount(&fm.cache, &paks, &c).and_then(|d| fm.run_dir(&d, &["ls", "**"]));
+                match r {
+                    Ok(ls) => {
+                        let t = format!("{}\n{}", c.sig, ls.trim());
+                        let _ = std::fs::write(&list, &t);
+                        t
+                    }
+                    Err(e) => {
+                        log(format!("mod {}: not read ({e:#})", c.name));
+                        continue;
+                    }
+                }
+            }
+        };
+        c.files = text.lines().skip(1).map(|l| l.trim().to_lowercase()).filter(|l| l.ends_with(".uasset")).collect();
+        out.push(c);
+    }
+    out.sort_by(|a, b| b.order().cmp(&a.order()).then_with(|| b.name.cmp(&a.name)));
+    out
+}
+
+/// the winning mod container for a `/Game/...` package, if a mod replaces or adds it
+pub fn owner<'a>(cs: &'a [Container], game_path: &str) -> Option<&'a Container> {
+    cs.iter().find(|c| c.holds(game_path))
+}
+
+/// fmcli JSON of a package as the winning mod has it, in `<cache>/<pl>/modded/<sub>/<container>/` (None: no mod has it).
+/// Imports to packages outside the container read as null (e.g. a montage's AnimReference).
+pub fn mod_json(fm: &crate::import::Fmcli, cs: &[Container], pl: &str, sub: &str, game_path: &str) -> Result<Option<PathBuf>> {
+    let Some(c) = owner(cs, game_path) else { return Ok(None) };
+    let paks = crate::roster::paks_dir(&fm.exe).context("game Paks folder not found")?;
+    let d = fm.dir(pl).join("modded").join(sub).join(crate::import::slug(game_path)).join(c.stem());
+    let stamp = d.join("container.txt");
+    if std::fs::read_to_string(&stamp).ok().as_deref() != Some(c.sig.as_str()) {
+        let _ = std::fs::remove_dir_all(&d);
+        let ds = d.to_string_lossy().into_owned();
+        let mount = mod_mount(&fm.cache, &paks, c)?;
+        let file = format!("{}.uasset", crate::import::game_to_pak(game_path));
+        fm.run_dir(&mount, &["json", &file, "-o", &ds])?;
+        std::fs::write(&stamp, &c.sig)?;
+    }
+    Ok(crate::import::find_files(&d, ".json").next())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -273,6 +475,8 @@ mod tests {
         // an export named _N_P with N = patch_number_above(order) lands above
         assert!(patch_order(&format!("zzz_Me_{}_P.pak", patch_number_above(300))) > 300);
         assert!(patch_order(&format!("zzz_Me_{}_P.pak", patch_number_above(100))) > 100);
+        assert!(is_own_export("zzz_Me_P.pak", "Me") && is_own_export("zzz_Me_3_P.pak", "Me") && is_own_export("zzz_Meloose_P.pak", "Me"));
+        assert!(!is_own_export("zzz_Me_Extra_P.pak", "Me") && !is_own_export("zzz_Mega_P.pak", "Me"));
     }
 }
 

@@ -26,6 +26,28 @@ impl Fmcli {
     }
 
     fn run(&self, args: &[&str]) -> Result<String> {
+        self.run_game(&self.game, args)
+    }
+
+    pub fn run_pub(&self, args: &[&str]) -> Result<String> {
+        self.run(args)
+    }
+
+    /// fmcli on a folder of containers of our own (`custom --dir`), with the game's AES key and engine version
+    pub fn run_dir(&self, dir: &Path, args: &[&str]) -> Result<String> {
+        let cfg = crate::roster::aj_config(&self.exe);
+        let aes = std::env::var("MS_AES").ok().or_else(|| cfg.as_ref().and_then(|c| c["aes"].as_str().map(String::from)));
+        let ver = cfg.as_ref().and_then(|c| c["version"].as_str().map(String::from)).unwrap_or_else(|| "GAME_UE5_4".into());
+        let d = dir.to_string_lossy().into_owned();
+        let mut a: Vec<&str> = args.to_vec();
+        a.extend(["--dir", &d, "--ver", &ver]);
+        if let Some(k) = aes.as_deref() {
+            a.extend(["--aes", k]);
+        }
+        self.run_game("custom", &a)
+    }
+
+    fn run_game(&self, game: &str, args: &[&str]) -> Result<String> {
         let mut cmd;
         if cfg!(target_os = "linux") && !self.mem_max.is_empty() && which("systemd-run") {
             cmd = Command::new("systemd-run");
@@ -33,11 +55,11 @@ impl Fmcli {
         } else {
             cmd = Command::new(&self.exe);
         }
-        cmd.arg(&self.game).args(args);
+        cmd.arg(game).args(args);
         let out = cmd.output().with_context(|| format!("run {}", self.exe.display()))?;
         if !out.status.success() {
             let e = String::from_utf8_lossy(&out.stderr);
-            bail!("fmcli {} failed: {}", args.join(" "), &e[e.len().saturating_sub(600)..]);
+            bail!("fmcli {} failed: {}", args.iter().take(2).copied().collect::<Vec<_>>().join(" "), &e[e.len().saturating_sub(600)..]);
         }
         Ok(String::from_utf8_lossy(&out.stdout).into_owned())
     }
@@ -107,6 +129,15 @@ pub fn slug(p: &str) -> String {
 pub fn import_fighter(fm: &Fmcli, pl: &str, force: bool, log: &dyn Fn(String)) -> Result<()> {
     log(format!("{pl}: attack DB"));
     fm.export(pl, "raw", &format!("{C}/DB/Character/Player/{pl}/Attack/**"), "db", force)?;
+    // projectile files (`弾名` in ActionAttackParam); the marker keeps older caches from re-running it each time
+    let prj_mark = fm.dir(pl).join("db/projectiles.txt");
+    if force || !prj_mark.exists() {
+        log(format!("{pl}: projectiles"));
+        let d = fm.dir(pl).join("db").to_string_lossy().into_owned();
+        // a fighter with no Projectile folder makes fmcli report no match: that's fine
+        let _ = fm.run_pub(&["raw", &format!("{C}/DB/Character/Player/{pl}/Projectile/**"), "-o", &d]);
+        std::fs::write(&prj_mark, "")?;
+    }
     log(format!("{pl}: attack Lua"));
     fm.export(pl, "raw", &format!("{C}/Script/Character/Player/{pl}/Battle/Action/Attack/**"), "lua", force)?;
     log(format!("{pl}: anim table"));

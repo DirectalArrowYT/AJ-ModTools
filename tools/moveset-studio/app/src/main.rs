@@ -41,6 +41,8 @@ struct Fighter {
     cancels: BTreeMap<String, Vec<roster::CancelTo>>,
     /// mod paks whose DB/Lua for this fighter are shown (lowest priority first); empty: vanilla
     mods: Vec<String>,
+    /// with mods: every mod IoStore container (highest priority first), for montages and clips a mod replaces or adds
+    containers: Arc<Vec<modpaks::Container>>,
 }
 
 fn collect_choices(v: &serde_json::Value, key: &str, out: &mut BTreeMap<String, std::collections::BTreeSet<String>>) {
@@ -264,6 +266,46 @@ const QUICK_DAMAGE: &[(&[&str], &str, &str)] = &[
 /// the Quick view: hit/cancel windows in frames, hitbox size/bone/offset, the main damage values
 #[allow(clippy::too_many_arguments)]
 /// every DamageParam row of an attack except `skip`, collapsed, editable (rows Lua applies by name have no hitbox)
+/// the move's projectile files (`弾名` in ActionAttackParam), every value editable
+fn projectile_rows(ui: &mut egui::Ui, proj: &mut Project, terms: &Terms, f: &Fighter, a: &Attack) -> bool {
+    fn walk(ui: &mut egui::Ui, proj: &mut Project, terms: &Terms, f: &Fighter, file: &str, root: &serde_json::Value, v: &serde_json::Value, path: Vec<Seg>) -> bool {
+        let mut changed = false;
+        let kids: Vec<(Seg, &serde_json::Value)> = match v {
+            serde_json::Value::Object(o) => o.iter().filter(|(k, _)| !k.starts_with("[コメント]")).map(|(k, x)| (Seg::Key(k.clone()), x)).collect(),
+            serde_json::Value::Array(a) => a.iter().enumerate().map(|(i, x)| (Seg::Idx(i), x)).collect(),
+            _ => return false,
+        };
+        let (leaves, groups): (Vec<_>, Vec<_>) = kids.into_iter().partition(|(_, x)| project::scalar_text(x).is_some());
+        if !leaves.is_empty() {
+            egui::Grid::new(("prj", file, format!("{path:?}"))).num_columns(3).show(ui, |ui| {
+                for (s, _) in leaves {
+                    let mut p = path.clone();
+                    p.push(s);
+                    changed |= edit_field(ui, proj, terms, &f.choices, file, root, p, 0.0);
+                }
+            });
+        }
+        for (s, x) in groups {
+            let label = match &s {
+                Seg::Key(k) => terms.label(k).to_string(),
+                Seg::Idx(i) => format!("[{i}]"),
+            };
+            let mut p = path.clone();
+            p.push(s);
+            ui.label(egui::RichText::new(label).strong());
+            ui.indent(("prji", file, format!("{p:?}")), |ui| changed |= walk(ui, proj, terms, f, file, root, x, p.clone()));
+        }
+        changed
+    }
+    let mut changed = false;
+    for (name, file, v) in &a.projectiles {
+        egui::CollapsingHeader::new(format!("Projectile {name}")).id_salt(("prjh", &a.name, name)).show(ui, |ui| {
+            changed |= walk(ui, proj, terms, f, file, v, v, Vec::new());
+        });
+    }
+    changed
+}
+
 fn damage_rows(ui: &mut egui::Ui, proj: &mut Project, terms: &Terms, f: &Fighter, a: &Attack, skip: &[String]) -> bool {
     let mut changed = false;
     let dp_file = format!("{}/DamageParam.json", a.db_rel);
@@ -457,12 +499,25 @@ fn load_fighter(fm: &Fmcli, pl: &str, force: bool, base: Option<&Project>, log: 
         Some(p) => modpaks::fighter_root(fm, pl, !p.vanilla, &modpaks::export_prefix(&p.name), log),
         None => modpaks::fighter_root(fm, pl, true, "", log),
     };
-    let mods = mods.into_iter().map(|m| m.name).collect();
+    let mut mods: Vec<String> = mods.into_iter().map(|m| m.name).collect();
+    let with_mods = base.map(|p| !p.vanilla).unwrap_or(true);
+    let containers = if with_mods { modpaks::containers(fm, base.map(|p| p.name.as_str()), log) } else { Vec::new() };
     log(format!("{pl}: reading"));
-    let table = match import::find_files(&dir.join("table"), ".json").next() {
+    let table_path = format!("/Game/Character/Common/AnimTable/DA_AnimTable_{pl}");
+    let modded_table = modpaks::mod_json(fm, &containers, pl, "table", &table_path).unwrap_or_else(|e| {
+        log(format!("{pl}: modded anim table not read ({e:#})"));
+        None
+    });
+    let table = match modded_table.or_else(|| import::find_files(&dir.join("table"), ".json").next()) {
         Some(p) => data::read_anim_table(&p)?,
         None => BTreeMap::new(),
     };
+    // mod containers that change this fighter's montages or anim table, lowest priority first like `mods`
+    for c in containers.iter().rev() {
+        if c.holds(&table_path) || c.holds_under(&format!("/Game/Character/Player/{pl}/Animation")) {
+            mods.push(c.name.clone());
+        }
+    }
     let luas: Vec<PathBuf> = import::find_files(&root.join("lua"), ".lua").collect();
     let mut attacks = Vec::new();
     for ap in import::find_files(&root.join("db"), "AttackParam.json") {
@@ -480,7 +535,20 @@ fn load_fighter(fm: &Fmcli, pl: &str, force: bool, base: Option<&Project>, log: 
             .map(|b| String::from_utf8_lossy(&b).into_owned())
             .unwrap_or_default();
         let db_rel = format!("Character/Player/{pl}/Attack/{name}");
-        attacks.push(data::build_attack(&name, &db_rel, &lua, data::read_db(&ap), data::read_db(&adir.join("DamageParam.json"))));
+        let mut a = data::build_attack(&name, &db_rel, &lua, data::read_db(&ap), data::read_db(&adir.join("DamageParam.json")));
+        // shared `EBattleAnimId` names the fighter's table lacks are other fighters' (the target's damage reactions)
+        // or common ones: not this move's anims
+        a.anims.retain(|m| table.contains_key(&m.key) || lua.contains(&format!("AnimationId::{}", m.key)) || !lua.contains(&format!("AnimId::{}", m.key)));
+        let mut names = Vec::new();
+        data::projectile_names(&data::read_db(&adir.join("ActionAttackParam.json")), &mut names);
+        let prj_dir = adir.parent().and_then(|d| d.parent()).map(|d| d.join("Projectile")).unwrap_or_default();
+        for n in names {
+            let p = prj_dir.join(format!("{n}.json"));
+            if p.is_file() {
+                a.projectiles.push((n.clone(), format!("Character/Player/{pl}/Projectile/{n}.json"), data::read_db(&p)));
+            }
+        }
+        attacks.push(a);
     }
     attacks.sort_by_key(|a| (roster::folder_label(&a.name).2, a.name.clone()));
     log(format!("{pl}: move names"));
@@ -513,14 +581,30 @@ fn load_fighter(fm: &Fmcli, pl: &str, force: bool, base: Option<&Project>, log: 
         collect_choices(&a.damage_param, "", &mut ch);
     }
     let choices = ch.into_iter().map(|(k, v)| (k, v.into_iter().collect())).collect();
-    Ok(Fighter { pl: pl.into(), attacks, table, model, textures, visible, skel, choices, moves, cancels, mods })
+    Ok(Fighter { pl: pl.into(), attacks, table, model, textures, visible, skel, choices, moves, cancels, mods, containers: Arc::new(containers) })
 }
 
 fn load_move(fm: &Fmcli, f: &Fighter, attack: usize, anim: usize, log: &dyn Fn(String)) -> anyhow::Result<Move> {
     let key = &f.attacks[attack].anims[anim].key;
     let path = f.table.get(key).ok_or_else(|| anyhow::anyhow!("{key} is not in DA_AnimTable_{}", f.pl))?;
     log(format!("montage {}", import::slug(path)));
-    let mut montage = data::read_montage(&import::montage_json(fm, &f.pl, path)?)?;
+    let mut montage = match modpaks::mod_json(fm, &f.containers, &f.pl, "am", path)? {
+        Some(j) => {
+            // a mod's montage, read on its own mount: imports outside its container (the clips) read as null, so
+            // take them from the game-wide mount (the same montage when the mod adds it, else the vanilla one)
+            let mut m = data::read_montage(&j)?;
+            if m.segments.iter().any(|s| s.clip_path.is_empty()) {
+                let v = data::read_montage(&import::montage_json(fm, &f.pl, path)?)?;
+                for (s, vs) in m.segments.iter_mut().zip(&v.segments) {
+                    if s.clip_path.is_empty() {
+                        s.clip_path = vs.clip_path.clone();
+                    }
+                }
+            }
+            m
+        }
+        None => data::read_montage(&import::montage_json(fm, &f.pl, path)?)?,
+    };
     montage.path = path.clone();
     let mut notifies = montage.notifies.clone();
     let mut clips = Vec::new();
@@ -989,6 +1073,11 @@ impl App {
                     ui.label(egui::RichText::new("No animation found for this move (its Lua isn't one the app can read), so there's no timeline or hitbox preview. Its damage rows are all editable here.").weak());
                     ui.separator();
                     changed = damage_rows(ui, &mut self.project, &self.terms, &f, a, &[]);
+                    if !a.projectiles.is_empty() {
+                        ui.separator();
+                        ui.strong("Projectiles");
+                        changed |= projectile_rows(ui, &mut self.project, &self.terms, &f, a);
+                    }
                     ui.separator();
                     self.changes_list(ui);
                 });
@@ -1107,6 +1196,13 @@ impl App {
             };
             if !self.full {
                 changed |= quick_values(ui, &mut self.project, &self.terms, &f, a, m, &key, &hb, &mut timing_set);
+                if !a.projectiles.is_empty() {
+                    ui.separator();
+                    egui::CollapsingHeader::new(format!("Projectiles this move fires ({})", a.projectiles.len())).id_salt("q_prj").show(ui, |ui| {
+                        ui.label(egui::RichText::new("size (スケール), hitbox radius (コリジョン 半径), lifetime (寿命), speed...").small().weak());
+                        changed |= projectile_rows(ui, &mut self.project, &self.terms, &f, a);
+                    });
+                }
             } else {
             if key.is_empty() {
                 ui.strong("No AttackParam step");
@@ -1174,6 +1270,12 @@ impl App {
                 egui::CollapsingHeader::new(format!("Other damage rows of this move ({others})")).id_salt("otherrows").show(ui, |ui| {
                     ui.label(egui::RichText::new("rows no hitbox here points at: other steps, or ones the Lua applies by name").small().weak());
                     changed |= damage_rows(ui, &mut self.project, &self.terms, &f, a, &rows);
+                });
+            }
+            if !a.projectiles.is_empty() {
+                ui.separator();
+                egui::CollapsingHeader::new(format!("Projectiles ({})", a.projectiles.len())).id_salt("f_prj").show(ui, |ui| {
+                    changed |= projectile_rows(ui, &mut self.project, &self.terms, &f, a);
                 });
             }
             ui.separator();

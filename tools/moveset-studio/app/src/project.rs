@@ -452,14 +452,11 @@ pub fn export(p: &Project, fm: &crate::import::Fmcli, log: &dyn Fn(String)) -> R
         log("checking pak".into());
         report.push_str(&run(Command::new(python()).arg(tools.join("pakbuild/pakbuild.py")).arg("list").arg(&pak))?);
     }
-    let utoc = outd.join(format!("zzz_{name}_P.utoc"));
-    if p.timing.is_empty() {
-        for ext in ["utoc", "ucas", "pak"] {
-            let _ = std::fs::remove_file(utoc.with_extension(ext));
-        }
-    } else {
+    crate::modpaks::remove_own_containers(&outd, &p.name);
+    if !p.timing.is_empty() {
         let z = crate::zen::ZenTools::find(&fm.exe, tools.as_deref())?;
-        let (_, r) = crate::zen::export(p, &z, &fm.cache, &name, log)?;
+        let cs = if p.vanilla { Vec::new() } else { crate::modpaks::containers(fm, Some(&p.name), log) };
+        let (_, r) = crate::zen::export(p, &z, &fm.cache, &cs, &name, log)?;
         report.push_str(&r);
     }
     report.push_str("\nInstall: copy everything in out/ named zzz_* into the game's Paks/~mods folder.\n");

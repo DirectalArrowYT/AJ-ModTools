@@ -30,7 +30,10 @@ When an entry is done, move it to **Done** with the commit hash.
   `パラメータ.寿命`. They're referenced from Attack/ExtremeAction/ActionAttackParam.json `地上[0].弾`.
   Missing: the files aren't in vanilla and `--set` only edits vanilla paths. Wanted: clone a new Prj*.json from a
   vanilla one (e.g. PrjMeleeFinish), edit it, add it to a `弾` list, and emit the dblist lines a new file needs.
-  Reading a mod's files now works for Attack/ (see the Done "mod base" entry); Projectile/ isn't read yet. Overlaps "Add and remove hitboxes and DB rows"; one feature may cover all three.
+  Partly done (2026-12-06): existing Prj files, vanilla or a mod's, are read and editable (**Projectiles this move
+  fires**; `--show` prints them, `--set` edits them, export packs them above the mod). Still missing: cloning a new
+  Prj file, adding it to a `弾` list, and its dblist lines. Overlaps "Add and remove hitboxes and DB rows"; one
+  feature may cover all three.
   Stopgap: ToyaGamma/tools/build_data.py (branch toya-gamma, a2e3a8dc). Full note on AllMight:
   ~/.config/Claude/side-session-notes/local_7f2c32da-e47d-4b69-be99-8834fb7f659f/toya-r2/moveset-studio-gap.txt
 

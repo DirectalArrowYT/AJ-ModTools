@@ -43,10 +43,14 @@ environment. Re-run it after pulling to update.
 - **with mods** (top bar, on by default, saved in the project): you edit what the game runs. Every legacy pak in the
   game's `Paks` folders (`~mods`, `~deluxe_mods`, ...) that carries the fighter's attack DB or Lua is laid over the
   vanilla files, in the game's pak priority (`_P`, then `_N_P` by N, then by name), so rows and values that only
-  exist in a mod can be edited too. The top bar names the mods in use. Untick it to edit the vanilla game.
-  Your own exported pak (`zzz_<Name>loose*`) is never read as a mod.
+  exist in a mod can be edited too. Mod IoStore containers (`.utoc`/`.ucas`) are read the same way for the anim
+  table and montages: a mod that remaps an anim id to a montage of its own, or replaces one, shows its montage,
+  timing and notifies (each container is indexed once with fmcli and cached under `<cache>/_iostore/`). The top bar
+  names the mods in use. Untick it to edit the vanilla game. Your own exports (`zzz_<Name>loose*`, `zzz_<Name>[_N]_P`)
+  are never read as mods.
 - Left: the moves under their in-game names (Jab combo, Quirk 1 · *move name*, Counter attack, Plus Ultra…), hover
-  for the input. Each move's anims are grouped into steps (Jab 1/2/3, Ground/Air, Hit N); the small buttons pick a
+  for the input. Anims come from the move's Lua, including ids built in local helpers (`ANIM .. "name"`, ids in
+  constants, `EBattleAnimId::`), as mods often write them. Each move's anims are grouped into steps (Jab 1/2/3, Ground/Air, Hit N); the small buttons pick a
   part of a step. The blue `→ Dash, Quirk 2` after a step is what it can cancel into (from `ANS_AttackCancelFlag`).
 - Bottom: the timeline. By default it shows named lanes (Hit window, Cancel window, Combo link, Speed change,
   Effects, Sounds, Face) and hides engine bookkeeping; tick **Advanced** for one row per raw notify, with the clips'
@@ -65,6 +69,9 @@ environment. Re-run it after pulling to update.
   (with what the cancel leads to), each hitbox's size, bone and offset, and the damage row's main values. **Full**
   shows every DB value, the raw notify JSON and the Lua plan, plus the move's other damage rows (ones the Lua applies
   by name, with no hitbox pointing at them).
+- **Projectiles this move fires** (Quick, collapsed; also in Full): every `Projectile/Prj*.json` the move's
+  ActionAttackParam names under `弾`, with all values editable (size `スケール`, hitbox `コリジョン` radius, lifetime
+  `寿命`, speed...), including projectile files only a mod has.
 - A move whose Lua the app can't read (no animations found) is listed with a **Values (no animation)** entry: all its
   damage rows, editable, without timeline or preview. A fighter with no model of its own (some mods borrow another
   fighter's) still opens, without the 3D view.
@@ -99,7 +106,9 @@ environment. Re-run it after pulling to update.
 - Export turns them into a small IoStore container, `<project>/out/zzz_<Name>_P.utoc/.ucas/.pak`, holding only the
   changed montages and clip copies: your game's montage is converted to a legacy asset (`retoc to-legacy`, cached), edited as
   UAssetAPI JSON (`uatool`), and packed with `retoc to-zen`. Export converts the container back and checks every
-  value. Copy the three files into `~mods` with the loose pak.
+  value. Copy the three files into `~mods` with the loose pak. A montage or clip a mod carries is edited from the
+  mod's copy (converted on the game's containers plus that mod's, so its imports keep their names, and checked
+  against the mod's container alone), and the container is named `zzz_<Name>_<N>_P` to load after that mod.
 - Needs two helpers, built once into `AJ-ModTools/tools/bin`:
   - `uatool`: `../uatool/build.sh` (needs git and the .NET 10 SDK; clones [UAssetAPI](https://github.com/atenfyr/UAssetAPI), MIT).
   - `retoc`: `cargo install --git https://github.com/trumank/retoc retoc_cli --root <AJ-ModTools>/tools`,

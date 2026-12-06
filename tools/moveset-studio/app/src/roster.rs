@@ -282,9 +282,16 @@ pub fn paks_dir(fmcli: &Path) -> Option<PathBuf> {
     if let Some(p) = std::env::var_os("MS_PAKS") {
         return Some(p.into());
     }
-    let exe = std::fs::canonicalize(fmcli).ok()?;
-    let v: Value = serde_json::from_str(&std::fs::read_to_string(exe.with_file_name("games.json")).ok()?).ok()?;
-    v["aj"]["dir"].as_str().map(PathBuf::from)
+    aj_config(fmcli)?["dir"].as_str().map(PathBuf::from)
+}
+
+/// fmcli's games.json entry for AJ (next to the fmcli binary, or found on PATH)
+pub fn aj_config(fmcli: &Path) -> Option<Value> {
+    let exe = std::fs::canonicalize(fmcli).ok().or_else(|| {
+        std::env::split_paths(&std::env::var_os("PATH")?).map(|d| d.join(fmcli)).find(|p| p.is_file())
+    })?;
+    let mut v: Value = serde_json::from_str(&std::fs::read_to_string(exe.with_file_name("games.json")).ok()?).ok()?;
+    Some(v["aj"].take())
 }
 
 /// one row of the move list: a hit of a move (Jab 2, Air hit 1...) and the anims that make it up

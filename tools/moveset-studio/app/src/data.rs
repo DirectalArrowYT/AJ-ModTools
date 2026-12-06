@@ -50,9 +50,63 @@ pub enum Ev {
     Call(String),
 }
 
-/// per Lua function, in order: InitializeActionAttack(n), anim ids, cancel/projectile calls
+/// per Lua function, in order: InitializeActionAttack(n), anim ids, cancel/projectile calls.
+/// Mod Lua often builds ids as `ANIM .. "name"` (with `local ANIM = "E...AnimationId::"`) inside local helpers that
+/// take the anim name and step as arguments; calls to such helpers are expanded with their literal arguments.
 pub fn lua_plan(text: &str) -> Vec<(String, Vec<Ev>)> {
-    let mut funcs: Vec<(String, Vec<Ev>)> = Vec::new();
+    let ident = |c: char| c.is_alphanumeric() || c == '_';
+    // the id part after `E...AnimationId::` (fighter anims) or `EBattleAnimId::` (shared names)
+    fn id_at(code: &str, from: usize) -> Vec<(usize, usize)> {
+        let mut out = Vec::new();
+        for pat in ["AnimationId::", "AnimId::"] {
+            let mut i = from;
+            while let Some(p) = code[i..].find(pat) {
+                out.push((i + p, i + p + pat.len()));
+                i += p + pat.len();
+            }
+        }
+        out.sort();
+        out
+    }
+    // pass 1: anim-id prefix variables (`ANIM = "E..AnimationId::"`), constants holding a whole id
+    // (`START = "EBattleAnimId::sp110_..."`), and every function's parameters
+    let mut prefixes: Vec<String> = Vec::new();
+    let mut consts: Vec<(String, String)> = Vec::new();
+    let mut params: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    for line in text.lines() {
+        let code = line.split("--").next().unwrap_or("");
+        let t = code.trim_start();
+        let t = t.strip_prefix("local ").unwrap_or(t);
+        if let Some((var, val)) = t.split_once('=') {
+            let var = var.trim();
+            let val = val.trim();
+            if !var.is_empty() && var.chars().all(ident) && val.starts_with('"') {
+                if let Some(&(_, e)) = id_at(val, 0).first() {
+                    let k: String = val[e..].chars().take_while(|c| ident(*c)).collect();
+                    if k.is_empty() && val[e..].starts_with('"') {
+                        prefixes.push(var.to_string());
+                    } else if !k.is_empty() {
+                        consts.push((var.to_string(), k));
+                    }
+                }
+            }
+        }
+        if let Some(rest) = t.strip_prefix("function ") {
+            if let Some((name, args)) = rest.split_once('(') {
+                let args = args.split(')').next().unwrap_or("");
+                let ps = args.split(',').map(|a| a.trim().to_string()).filter(|a| !a.is_empty()).collect();
+                params.insert(name.trim().to_string(), ps);
+            }
+        }
+    }
+    // pass 2: events; `$name` anims and StepVar are a function's own parameters, CallFn a call to a function above
+    #[derive(Clone)]
+    enum Raw {
+        Ev(Ev),
+        StepVar(String),
+        CallFn(String, Vec<String>),
+    }
+    let mut funcs: Vec<(String, Vec<Raw>)> = Vec::new();
     for line in text.lines() {
         let code = line.split("--").next().unwrap_or("");
         let t = code.trim_start();
@@ -64,40 +118,153 @@ pub fn lua_plan(text: &str) -> Vec<(String, Vec<Ev>)> {
             }
         }
         let Some(cur) = funcs.last_mut() else { continue };
+        let my_params = params.get(&cur.0).cloned().unwrap_or_default();
+        // (position in line, event), sorted at the end so events keep their order on the line
+        let mut evs: Vec<(usize, Raw)> = Vec::new();
         let mut i = 0;
         while let Some(p) = code[i..].find("InitializeActionAttack(") {
             let s = i + p + "InitializeActionAttack(".len();
-            let n: String = code[s..].trim_start().chars().take_while(|c| c.is_ascii_digit()).collect();
-            if let Ok(n) = n.parse() {
-                cur.1.push(Ev::Step(n));
+            let arg: String = code[s..].trim_start().chars().take_while(|c| ident(*c)).collect();
+            if let Ok(n) = arg.parse() {
+                evs.push((s, Raw::Ev(Ev::Step(n))));
+            } else if my_params.contains(&arg) {
+                evs.push((s, Raw::StepVar(arg)));
             }
             i = s;
         }
-        let mut i = 0;
-        while let Some(p) = code[i..].find("AnimationId::") {
-            let s = i + p + "AnimationId::".len();
-            let k: String = code[s..].chars().take_while(|c| c.is_alphanumeric() || *c == '_').collect();
-            if !k.is_empty() && code[..i + p].rfind('"').is_some() {
-                cur.1.push(Ev::Anim(k));
+        let defines = |v: &str| t.split('=').next().is_some_and(|l| l.trim() == v) && !t.contains("==");
+        for (p, s) in id_at(code, 0) {
+            let k: String = code[s..].chars().take_while(|c| ident(*c)).collect();
+            if !k.is_empty() && code[..p].rfind('"').is_some() && !consts.iter().any(|(v, _)| defines(v)) {
+                evs.push((s, Raw::Ev(Ev::Anim(k))));
             }
-            i = s;
+        }
+        for (v, k) in &consts {
+            if defines(v) {
+                continue;
+            }
+            let mut i = 0;
+            while let Some(p) = code[i..].find(v.as_str()) {
+                let s = i + p;
+                i = s + v.len();
+                if !code[..s].chars().next_back().is_some_and(|c| ident(c) || c == '"') && !code[i..].chars().next().is_some_and(ident) {
+                    evs.push((s, Raw::Ev(Ev::Anim(k.clone()))));
+                }
+            }
+        }
+        for v in &prefixes {
+            let mut i = 0;
+            while let Some(p) = code[i..].find(v.as_str()) {
+                let s = i + p;
+                i = s + v.len();
+                if code[..s].chars().next_back().is_some_and(ident) || code[i..].chars().next().is_some_and(ident) {
+                    continue;
+                }
+                let Some(rest) = code[i..].trim_start().strip_prefix("..") else { continue };
+                let rest = rest.trim_start();
+                if let Some(lit) = rest.strip_prefix('"') {
+                    let k: String = lit.chars().take_while(|c| ident(*c)).collect();
+                    if !k.is_empty() {
+                        evs.push((s, Raw::Ev(Ev::Anim(k))));
+                    }
+                } else {
+                    let a: String = rest.chars().take_while(|c| ident(*c)).collect();
+                    if my_params.contains(&a) {
+                        evs.push((s, Raw::Ev(Ev::Anim(format!("${a}")))));
+                    }
+                }
+            }
+        }
+        for (f, _) in &params {
+            if *f == cur.0 {
+                continue;
+            }
+            let mut i = 0;
+            while let Some(p) = code[i..].find(f.as_str()) {
+                let s = i + p;
+                i = s + f.len();
+                if code[..s].chars().next_back().is_some_and(|c| ident(c) || c == '.' || c == ':') {
+                    continue;
+                }
+                let Some(args) = code[i..].strip_prefix('(') else { continue };
+                let args = args.split(')').next().unwrap_or("");
+                let args = args.split(',').map(|a| a.trim().to_string()).collect();
+                evs.push((s, Raw::CallFn(f.clone(), args)));
+            }
         }
         for pat in ["Attack.", "Projectile."] {
             let mut i = 0;
             while let Some(p) = code[i..].find(pat) {
                 let s = i + p;
-                let name: String = code[s..].chars().take_while(|c| c.is_alphanumeric() || *c == '_' || *c == '.').collect();
+                let name: String = code[s..].chars().take_while(|c| ident(*c) || *c == '.').collect();
                 let after = &code[s + name.len()..];
                 if (pat == "Projectile." || name.contains("Cancel")) && after.starts_with('(') {
                     let args = after[1..].split(')').next().unwrap_or("").trim();
-                    cur.1.push(Ev::Call(format!("{name}({args})")));
+                    evs.push((s, Raw::Ev(Ev::Call(format!("{name}({args})")))));
                 }
                 i = s + name.len().max(1);
             }
         }
+        evs.sort_by_key(|e| e.0);
+        cur.1.extend(evs.into_iter().map(|e| e.1));
     }
-    funcs.retain(|f| !f.1.is_empty());
-    funcs
+    // expand calls to helpers that take an anim or step as a parameter
+    fn takes_args(f: &str, all: &BTreeMap<String, Vec<Raw>>, params: &BTreeMap<String, Vec<String>>, depth: u32) -> bool {
+        let (Some(evs), Some(ps)) = (all.get(f), params.get(f)) else { return false };
+        depth < 8
+            && evs.iter().any(|e| match e {
+                Raw::StepVar(_) => true,
+                Raw::Ev(Ev::Anim(k)) => k.starts_with('$'),
+                Raw::CallFn(c, args) => args.iter().any(|a| ps.contains(a)) && takes_args(c, all, params, depth + 1),
+                _ => false,
+            })
+    }
+    fn expand(
+        evs: &[Raw],
+        bind: &BTreeMap<String, String>,
+        all: &BTreeMap<String, Vec<Raw>>,
+        params: &BTreeMap<String, Vec<String>>,
+        depth: u32,
+        out: &mut Vec<Ev>,
+    ) {
+        let val = |a: &str| bind.get(a).cloned().unwrap_or_else(|| a.to_string());
+        for e in evs {
+            match e {
+                Raw::Ev(Ev::Anim(k)) if k.starts_with('$') => {
+                    let v = val(&k[1..]);
+                    if let Some(lit) = v.strip_prefix('"') {
+                        out.push(Ev::Anim(lit.trim_end_matches('"').to_string()));
+                    }
+                }
+                Raw::Ev(e) => out.push(e.clone()),
+                Raw::StepVar(a) => {
+                    if let Ok(n) = val(a).parse() {
+                        out.push(Ev::Step(n));
+                    }
+                }
+                Raw::CallFn(f, args) => {
+                    let Some(body) = all.get(f) else { continue };
+                    if depth >= 8 || !takes_args(f, all, params, 0) {
+                        continue;
+                    }
+                    let ps = params.get(f).cloned().unwrap_or_default();
+                    let b = ps.iter().cloned().zip(args.iter().map(|a| val(a))).collect();
+                    expand(body, &b, all, params, depth + 1, out);
+                }
+            }
+        }
+    }
+    let all: BTreeMap<String, Vec<Raw>> = funcs.iter().cloned().collect();
+    let mut plan: Vec<(String, Vec<Ev>)> = funcs
+        .iter()
+        .map(|(name, evs)| {
+            let mut out = Vec::new();
+            expand(evs, &BTreeMap::new(), &all, &params, 0, &mut out);
+            (name.clone(), out)
+        })
+        .collect();
+    plan.retain(|f| !f.1.is_empty());
+    plan
 }
 
 #[derive(Clone, Debug)]
@@ -360,6 +527,24 @@ pub struct Attack {
     pub anims: Vec<MoveAnim>,
     pub attack_param: Value,
     pub damage_param: Value,
+    /// projectile files the move fires (`弾名` in its ActionAttackParam): (name, DB file relative to DB/, contents)
+    pub projectiles: Vec<(String, String, Value)>,
+}
+
+/// every `弾名` in an ActionAttackParam, in order, once each
+pub fn projectile_names(v: &Value, out: &mut Vec<String>) {
+    match v {
+        Value::Object(o) => {
+            for (k, x) in o {
+                match (k.as_str(), x.as_str()) {
+                    ("弾名", Some(n)) if !n.is_empty() && !out.iter().any(|o| o == n) => out.push(n.to_string()),
+                    _ => projectile_names(x, out),
+                }
+            }
+        }
+        Value::Array(a) => a.iter().for_each(|x| projectile_names(x, out)),
+        _ => {}
+    }
 }
 
 impl Attack {
@@ -408,7 +593,7 @@ pub fn build_attack(name: &str, db_rel: &str, lua: &str, attack_param: Value, da
             }
         }
     }
-    Attack { name: name.into(), db_rel: db_rel.into(), plan, anims, attack_param, damage_param }
+    Attack { name: name.into(), db_rel: db_rel.into(), plan, anims, attack_param, damage_param, projectiles: Vec::new() }
 }
 
 /// DA_AnimTable_PlNN json -> anim id -> /Game/... montage package path

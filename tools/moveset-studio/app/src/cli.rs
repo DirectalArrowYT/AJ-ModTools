@@ -258,8 +258,15 @@ fn show(pl: &str, attack: &str, anim: &str, proj: Option<&str>) -> Result<()> {
         Some(s) => a.hitboxes(s, ma.key.to_lowercase().contains("air")),
         None => Default::default(),
     };
+    let print_prj = || {
+        for (name, file, v) in &a.projectiles {
+            println!("projectile {name} (fired by this move):");
+            print_values(file, v, Vec::new(), p.as_ref());
+        }
+    };
     if key.is_empty() {
         println!("no AttackParam step for this anim");
+        print_prj();
         return Ok(());
     }
     println!("hitboxes: AttackParam {key}");
@@ -276,6 +283,7 @@ fn show(pl: &str, attack: &str, anim: &str, proj: Option<&str>) -> Result<()> {
         println!("damage row {row}:");
         print_values(&dp_file, &a.damage_param, vec![Seg::Key(row)], p.as_ref());
     }
+    print_prj();
     Ok(())
 }
 
