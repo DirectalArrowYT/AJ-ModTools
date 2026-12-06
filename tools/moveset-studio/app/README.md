@@ -36,9 +36,12 @@ environment. Re-run it after pulling to update.
 
 ## Using it
 
-- Top left: the fighter list. Click it, type part of a name or Pl number, pick one (or press Enter on a single
-  match, or on an unlisted `Pl123`). Names come from `locale/fighters.tsv`; fighters already in the cache are listed too.
-- Left: attacks (DB `Attack/<Name>`), each with the anim ids its Lua plays and the `InitializeActionAttack` step.
+- Top left: the fighter list: the game's selectable roster (fighters with a command list, plus the Deluxe Edition
+  clones from `DeluxeEdition/clones.txt`), named from the game's own text. Click it, type part of a name or Pl number,
+  pick one (or press Enter on a single match, or on an unlisted `Pl123`).
+- Left: the moves under their in-game names (Jab combo, Quirk 1 · *move name*, Counter attack, Plus Ultra…), hover
+  for the input. Each move's anims are grouped into steps (Jab 1/2/3, Ground/Air, Hit N); the small buttons pick a
+  part of a step. The blue `→ Dash, Quirk 2` after a step is what it can cancel into (from `ANS_AttackCancelFlag`).
 - Bottom: the timeline. By default it shows named lanes (Hit window, Cancel window, Combo link, Speed change,
   Effects, Sounds, Face) and hides engine bookkeeping; tick **Advanced** for one row per raw notify, with the clips'
   own notifies in green. Frame numbers are game frames at 60 fps after `ANS_AnimSpeed`. Click to scrub, click a
@@ -47,8 +50,14 @@ environment. Re-run it after pulling to update.
 - Centre: the fighter in its default costume, textured (diffuse textures from your game, plain two-tone light; the
   costume's colour slots come from its first colour variant, e.g. `Pl02_101`, and damage-only pieces are hidden).
   Drag to orbit, right/middle drag to raise the camera, scroll to zoom. Hitboxes are solid red while
-  `ANS_AttackMelee` is open, faint otherwise.
-- Right: the selected notify's properties, the step's AttackParam hitboxes and their DamageParam rows, the Lua plan.
+  `ANS_AttackMelee` is open, faint otherwise. With **effects** ticked, each effect shows as a cyan marker with its
+  name at its socket and offset while it plays (the particles themselves aren't simulated).
+- Posing follows the game: `_EX` helper bones (elbow, knee, wrist, shoulder, hip) are driven from their joint the
+  way the game does at runtime (same rules as the PSK/PSA Blender addon's rig builder), and bones a clip only keys
+  once (face, helpers) keep this mesh's own bind length, so faces don't distort on clips made for another skeleton.
+- Right: **Quick** (default) shows what you usually change, in plain words: the hit and cancel windows in frames
+  (with what the cancel leads to), each hitbox's size, bone and offset, and the damage row's main values. **Full**
+  shows every DB value, the raw notify JSON and the Lua plan.
 
 ## Editing and export
 
@@ -83,7 +92,7 @@ environment. Re-run it after pulling to update.
   - `retoc`: `cargo install --git https://github.com/trumank/retoc retoc_cli --root <AJ-ModTools>/tools`,
     or any retoc on `PATH`.
 
-Everything also works without a window (`moveset-studio --help`): `--list`, `--show`, `--set`, `--time`, `--revert`,
+Everything also works without a window (`moveset-studio --help`): `--roster`, `--list`, `--show`, `--set`, `--time`, `--revert`,
 `--changes`, `--export`, and `--check Pl02 Melee` (smoke test). See [../AGENTS.md](../AGENTS.md).
 
 ## Layout

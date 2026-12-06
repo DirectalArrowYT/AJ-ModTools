@@ -7,13 +7,14 @@ mod png;
 mod project;
 mod import;
 mod render;
+mod roster;
 mod skel;
 mod zen;
 mod ueformat;
 
 use data::{Attack, Montage, Notify, Segment};
 use egui::{Color32, Sense, Stroke};
-use glam::Vec4;
+use glam::{Vec3, Vec4};
 use import::Fmcli;
 use project::{Project, Seg, Terms};
 use std::collections::BTreeMap;
@@ -33,6 +34,10 @@ struct Fighter {
     skel: skel::Skeleton,
     /// DB key -> the Japanese string values the fighter's DB uses for it (dropdown choices)
     choices: Choices,
+    /// command-list rows (TargetCombo, Unique1..) -> in-game move name + input
+    moves: BTreeMap<String, roster::CmdMove>,
+    /// montage name -> what its cancel windows go into
+    cancels: BTreeMap<String, Vec<roster::CancelTo>>,
 }
 
 fn collect_choices(v: &serde_json::Value, key: &str, out: &mut BTreeMap<String, std::collections::BTreeSet<String>>) {
@@ -46,9 +51,9 @@ fn collect_choices(v: &serde_json::Value, key: &str, out: &mut BTreeMap<String, 
     }
 }
 
-struct Clip {
-    seg: Segment,
-    anim: Option<(ueformat::Anim, Vec<Option<usize>>)>,
+pub struct Clip {
+    pub seg: Segment,
+    pub anim: Option<(ueformat::Anim, Vec<Option<usize>>)>,
 }
 
 struct Move {
@@ -72,6 +77,7 @@ enum Msg {
     Fighter(anyhow::Result<Fighter>),
     Move(anyhow::Result<Move>),
     Export(anyhow::Result<(PathBuf, String)>),
+    Roster(Vec<(String, String)>),
 }
 
 struct App {
@@ -95,6 +101,7 @@ struct App {
     skinned: Vec<[f32; 6]>,
     mesh_for: String,
     show_hitboxes: bool,
+    show_effects: bool,
     project: Project,
     project_dir: String,
     dirty: bool,
@@ -104,6 +111,8 @@ struct App {
     drag: Option<(usize, Grab, f32)>,
     /// timeline shows every raw notify row instead of the simple lanes
     tl_advanced: bool,
+    /// Full: raw anim ids, every DB value, engine notifies. Off: the plain-language view
+    full: bool,
     /// MS_AUTOSHOT="Attack:anim index:seconds:out.png": open, pick, screenshot, quit (for tests)
     autoshot: Option<(String, usize, f32, String, u32)>,
 }
@@ -142,6 +151,22 @@ fn field_label(ui: &mut egui::Ui, terms: &Terms, key: &str, edited: bool, van: &
 }
 
 fn edit_field(ui: &mut egui::Ui, proj: &mut Project, terms: &Terms, ch: &Choices, file: &str, vanilla: &serde_json::Value, path: Vec<Seg>, speed: f64) -> bool {
+    edit_field_l(ui, None, proj, terms, ch, file, vanilla, path, speed)
+}
+
+/// `label`: a plain name and what it does, shown instead of the DB key (Quick view)
+#[allow(clippy::too_many_arguments)]
+fn edit_field_l(
+    ui: &mut egui::Ui,
+    label: Option<(&str, &str)>,
+    proj: &mut Project,
+    terms: &Terms,
+    ch: &Choices,
+    file: &str,
+    vanilla: &serde_json::Value,
+    path: Vec<Seg>,
+    speed: f64,
+) -> bool {
     let key = match path.last() {
         Some(Seg::Key(k)) => k.clone(),
         Some(Seg::Idx(i)) => format!("[{i}]"),
@@ -150,13 +175,23 @@ fn edit_field(ui: &mut egui::Ui, proj: &mut Project, terms: &Terms, ch: &Choices
     let Some(van) = project::get(vanilla, &path).and_then(project::scalar_text) else { return false };
     let edited = proj.edit_for(file, &path).map(|e| e.new.clone());
     let cur = edited.clone().unwrap_or_else(|| van.clone());
-    field_label(ui, terms, &key, edited.is_some(), &van);
+    match label {
+        Some((l, tip)) => {
+            let r = if edited.is_some() { ui.colored_label(Color32::from_rgb(255, 200, 60), l) } else { ui.label(l) };
+            let mut t = format!("{tip}\n\n{}", project::path_text(&path));
+            if edited.is_some() {
+                t.push_str(&format!("\nvanilla: {}", terms.label(&van)));
+            }
+            r.on_hover_text(t);
+        }
+        None => field_label(ui, terms, &key, edited.is_some(), &van),
+    }
     let mut new = None;
     let opts = ch.get(&key).filter(|o| o.len() > 1 || project::has_jp(&van));
     match (cur.parse::<f64>(), van.parse::<f64>()) {
         _ if opts.is_some() => {
             // Japanese values the game matches on: pick from the ones it uses, shown in English
-            let r = egui::ComboBox::from_id_salt(("ch", file, project::path_text(&path))).selected_text(terms.label(&cur)).height(400.0).show_ui(ui, |ui| {
+            let r = egui::ComboBox::from_id_salt(("ch", file, project::path_text(&path))).width(170.0).selected_text(terms.label(&cur)).height(400.0).show_ui(ui, |ui| {
                 for o in opts.unwrap() {
                     let r = ui.selectable_label(*o == cur, terms.label(o));
                     if r.clicked() {
@@ -197,6 +232,134 @@ fn edit_field(ui: &mut egui::Ui, proj: &mut Project, terms: &Terms, ch: &Choices
         proj.set(file, &path, &van, &n);
         changed = true;
     }
+    changed
+}
+
+/// damage-row values most edits need: (path under the row, plain name, what it does)
+const QUICK_DAMAGE: &[(&[&str], &str, &str)] = &[
+    (&["Group_Basic", "DamageValue"], "Damage", "health taken per hit"),
+    (&["Group_Basic", "DamageType"], "Reaction", "how the target reacts: flinch, knockdown, launch..."),
+    (&["Group_Basic", "KnockBackDistance"], "Knockback distance", "how far the target is pushed (cm)"),
+    (&["Group_Basic", "KnockBackTime"], "Knockback time", "how long the push lasts (s)"),
+    (&["Group_Direction", "DamageDirectionAdjustPitch"], "Launch angle", "pitch added to the hit direction (degrees)"),
+    (&["Group_Basic", "StunValue"], "Stun build-up", "fills the target's stun gauge"),
+    (&["Group_Basic", "GuardBreakValue"], "Guard damage", "how much it wears down a guard"),
+    (&["Group_Basic", "GuardMitigationRate"], "Chip on block", "share of the damage that still goes through a guard"),
+    (&["Group_Basic", "PlusUltraValue"], "Plus Ultra gain", "Plus Ultra gauge the attacker gains"),
+    (&["Group_HitSlow", "HitSlowSecAttack"], "Hitstop (attacker)", "freeze on hit, attacker side (s)"),
+    (&["Group_HitSlow", "HitSlowSecDamage"], "Hitstop (target)", "freeze on hit, target side (s)"),
+    (&["連続ヒット", "ヒット回数"], "Hits", "number of hits"),
+    (&["連続ヒット", "ヒット間隔時間"], "Time between hits", "seconds between multi-hits"),
+    (&["属性", "受け身不可能"], "Untechable", "the target can't tech the landing"),
+];
+
+/// the Quick view: hit/cancel windows in frames, hitbox size/bone/offset, the main damage values
+#[allow(clippy::too_many_arguments)]
+fn quick_values(
+    ui: &mut egui::Ui,
+    proj: &mut Project,
+    terms: &Terms,
+    f: &Fighter,
+    a: &Attack,
+    m: &Move,
+    key: &str,
+    hb: &[data::Hitbox],
+    timing_set: &mut Option<(usize, f32, f32)>,
+) -> bool {
+    let mut changed = false;
+    let mo = &m.montage;
+    let total = (mo.frame(mo.length) - 1.0).round();
+    ui.separator();
+    ui.strong("Timing");
+    egui::Grid::new("q_timing").num_columns(4).show(ui, |ui| {
+        for (i, n) in m.notifies.iter().enumerate() {
+            if !n.clip.is_empty() || n.idx.is_none() || n.v_dur <= 0.0 {
+                continue;
+            }
+            let (lane, tip) = match notify_lane(n) {
+                Some((0, _)) => ("Hit window", "frames the hitboxes are active"),
+                Some((1, _)) => ("Cancel window", "frames you can cancel into the moves below"),
+                _ => continue,
+            };
+            let edited = (n.t - n.v_t).abs() > 1e-6 || (n.dur - n.v_dur).abs() > 1e-6;
+            let r = if edited { ui.colored_label(Color32::from_rgb(255, 200, 60), lane) } else { ui.label(lane) };
+            r.on_hover_text(format!("{tip}\n{}", n.name));
+            if n.removed {
+                ui.label(egui::RichText::new("removed").weak());
+                ui.label("");
+                ui.label("");
+                ui.end_row();
+                continue;
+            }
+            let (mut f0, mut f1) = (mo.frame(n.t).round(), mo.frame(n.t + n.dur).round());
+            let c0 = ui.add(egui::DragValue::new(&mut f0).range(1.0..=total + 1.0).speed(0.2).max_decimals(0).prefix("f ")).changed();
+            let c1 = ui.add(egui::DragValue::new(&mut f1).range(1.0..=total + 1.0).speed(0.2).max_decimals(0).prefix("to f ")).changed();
+            if (c0 || c1) && f1 > f0 {
+                let snap = |t: f32| [n.v_t, n.v_t + n.v_dur].into_iter().find(|v| (t - v).abs() < 1e-5).unwrap_or(t);
+                let (t0, t1) = (snap(mo.time_of_frame(f0)), snap(mo.time_of_frame(f1)));
+                *timing_set = Some((i, t0, t1 - t0));
+            }
+            if edited && ui.small_button("↺").on_hover_text("back to vanilla").clicked() {
+                *timing_set = Some((i, n.v_t, n.v_dur));
+            } else if !edited {
+                ui.label("");
+            }
+            ui.end_row();
+            let into = roster::cancel_targets(&n.props);
+            if !into.is_empty() {
+                ui.label("");
+                let t: Vec<String> = into.iter().map(|c| format!("→ {} ({})", roster::into_label(&c.into, &f.moves), c.when)).collect();
+                ui.label(egui::RichText::new(t.join("\n")).color(Color32::from_rgb(110, 160, 230)));
+                ui.end_row();
+            }
+        }
+        ui.label("Length");
+        ui.label(format!("{total} frames"));
+        ui.end_row();
+    });
+    let ap_file = format!("{}/AttackParam.json", a.db_rel);
+    let dp_file = format!("{}/DamageParam.json", a.db_rel);
+    let mut ch_ap = f.choices.clone();
+    ch_ap.insert("ダメージ設定".into(), a.damage_param.as_object().map(|o| o.keys().cloned().collect()).unwrap_or_default());
+    let mut rows: Vec<String> = Vec::new();
+    ui.separator();
+    if hb.is_empty() {
+        ui.label(egui::RichText::new("No hitboxes on this part of the move.").weak());
+    }
+    for (i, h) in hb.iter().enumerate() {
+        let base = vec![Seg::Key(key.to_string()), Seg::Key("コリジョン".into()), Seg::Idx(i)];
+        let at = |k: &[&str]| [base.clone(), k.iter().map(|s| Seg::Key(s.to_string())).collect()].concat();
+        ui.strong(if hb.len() > 1 { format!("Hitbox {}", i + 1) } else { "Hitbox".into() });
+        egui::Grid::new(("q_hb", i)).num_columns(3).show(ui, |ui| {
+            changed |= edit_field_l(ui, Some(("Size", "radius (cm)")), proj, terms, &ch_ap, &ap_file, &a.attack_param, at(&["半径"]), 0.5);
+            changed |= socket_field(ui, proj, terms, &f.skel, &ap_file, &a.attack_param, at(&["ソケット"]));
+            for (ax, tip) in [("X", "offset from the bone (cm)"), ("Y", "offset from the bone (cm)"), ("Z", "offset from the bone (cm)")] {
+                let l = format!("Offset {ax}");
+                changed |= edit_field_l(ui, Some((&l, tip)), proj, terms, &ch_ap, &ap_file, &a.attack_param, at(&["相対座標", ax]), 0.5);
+            }
+            changed |= edit_field_l(ui, Some(("Damage row", "which damage settings this hitbox uses")), proj, terms, &ch_ap, &ap_file, &a.attack_param, at(&["ダメージ設定"]), 0.0);
+        });
+        let row = proj.edit_for(&ap_file, &at(&["ダメージ設定"])).map(|e| e.new.clone()).unwrap_or_else(|| h.damage_row.clone());
+        if !rows.contains(&row) {
+            rows.push(row);
+        }
+    }
+    for row in rows {
+        ui.separator();
+        if a.damage_param.get(&row).is_none() {
+            ui.colored_label(Color32::YELLOW, format!("damage row {row} not found"));
+            continue;
+        }
+        ui.strong(format!("Damage ({})", terms.label(&row))).on_hover_text(&row);
+        egui::Grid::new(("q_dmg", &row)).num_columns(3).show(ui, |ui| {
+            for (p, l, tip) in QUICK_DAMAGE {
+                let path: Vec<Seg> = std::iter::once(Seg::Key(row.clone())).chain(p.iter().map(|s| Seg::Key(s.to_string()))).collect();
+                changed |= edit_field_l(ui, Some((l, tip)), proj, terms, &f.choices, &dp_file, &a.damage_param, path, 0.0);
+            }
+        });
+    }
+    ui.add_space(4.0);
+    ui.label(egui::RichText::new("Everything else (every DB value, raw notifies): Full, at the top.").weak().size(11.0));
     changed
 }
 
@@ -278,7 +441,17 @@ fn load_fighter(fm: &Fmcli, pl: &str, force: bool, log: &dyn Fn(String)) -> anyh
         let db_rel = format!("Character/Player/{pl}/Attack/{name}");
         attacks.push(data::build_attack(&name, &db_rel, &lua, data::read_db(&ap), data::read_db(&adir.join("DamageParam.json"))));
     }
-    attacks.sort_by(|a, b| a.name.cmp(&b.name));
+    attacks.sort_by_key(|a| (roster::folder_label(&a.name).2, a.name.clone()));
+    log(format!("{pl}: move names"));
+    let moves = roster::move_names(fm, pl).unwrap_or_else(|e| {
+        log(format!("move names: {e:#}"));
+        BTreeMap::new()
+    });
+    log(format!("{pl}: cancels"));
+    let cancels = roster::montage_cancels(fm, pl, force).unwrap_or_else(|e| {
+        log(format!("cancels: {e:#}"));
+        BTreeMap::new()
+    });
     let mpath = import::find_files(&dir.join("mesh"), ".uemodel").next().ok_or_else(|| anyhow::anyhow!("no .uemodel"))?;
     let model = ueformat::read_model(&mpath)?;
     let st = import::section_textures(fm, pl, &mpath, &model.sections, log);
@@ -294,7 +467,7 @@ fn load_fighter(fm: &Fmcli, pl: &str, force: bool, log: &dyn Fn(String)) -> anyh
         collect_choices(&a.damage_param, "", &mut ch);
     }
     let choices = ch.into_iter().map(|(k, v)| (k, v.into_iter().collect())).collect();
-    Ok(Fighter { pl: pl.into(), attacks, table, model, textures, visible, skel, choices })
+    Ok(Fighter { pl: pl.into(), attacks, table, model, textures, visible, skel, choices, moves, cancels })
 }
 
 fn load_move(fm: &Fmcli, f: &Fighter, attack: usize, anim: usize, log: &dyn Fn(String)) -> anyhow::Result<Move> {
@@ -359,6 +532,7 @@ impl App {
             skinned: Vec::new(),
             mesh_for: String::new(),
             show_hitboxes: true,
+            show_effects: true,
             project_dir: default_project_dir().to_string_lossy().into_owned(),
             project: Project::open_or_new(&default_project_dir()).expect("project"),
             dirty: false,
@@ -366,6 +540,7 @@ impl App {
             export_status: String::new(),
             drag: None,
             tl_advanced: false,
+            full: false,
             autoshot: std::env::var("MS_AUTOSHOT").ok().and_then(|v| {
                 let p: Vec<&str> = v.splitn(4, ':').collect();
                 Some((p.first()?.to_string(), p.get(1)?.parse().ok()?, p.get(2)?.parse().ok()?, p.get(3)?.to_string(), 0))
@@ -373,7 +548,32 @@ impl App {
         }
     }
 
+    /// the selectable roster (game command lists + Deluxe clones), loaded in the background
+    fn load_roster(&mut self, ctx: &egui::Context, force: bool) {
+        self.fighters = project::fighters(&self.fm.cache);
+        if self.fighters.is_empty() {
+            self.fighters.push((self.pl.clone(), String::new()));
+        }
+        let (fm, tx, ctx) = (self.fm.clone(), self.tx.clone(), ctx.clone());
+        let fallback: BTreeMap<String, String> = self.fighters.iter().cloned().collect();
+        std::thread::spawn(move || {
+            let paks = roster::paks_dir(&fm.exe);
+            match roster::roster(&fm, paks.as_deref(), &fallback, force) {
+                Ok(v) => {
+                    let _ = tx.send(Msg::Roster(v));
+                }
+                Err(e) => {
+                    let _ = tx.send(Msg::Log(format!("roster: {e:#}")));
+                }
+            }
+            ctx.request_repaint();
+        });
+    }
+
     fn open(&mut self, ctx: &egui::Context, force: bool) {
+        if force {
+            self.load_roster(ctx, true);
+        }
         self.fm.exe = self.fmcli_path.clone().into();
         let (fm, pl, tx, ctx) = (self.fm.clone(), self.pl.trim().to_string(), self.tx.clone(), ctx.clone());
         self.busy = true;
@@ -451,6 +651,11 @@ impl App {
                         Err(e) => self.status = format!("error: {e:#}"),
                     }
                 }
+                Msg::Roster(v) => {
+                    if !v.is_empty() {
+                        self.fighters = v;
+                    }
+                }
                 Msg::Export(r) => {
                     self.busy = false;
                     match r {
@@ -524,7 +729,7 @@ impl App {
             ui.label("Fighter");
             let ctx = ui.ctx().clone();
             if self.fighters.is_empty() {
-                self.fighters = project::fighters(&self.fm.cache);
+                self.load_roster(&ctx, false);
             }
             let cur = self.fighters.iter().find(|(k, _)| *k == self.pl).map(|(_, n)| n.as_str()).unwrap_or("");
             let label = if cur.is_empty() { self.pl.clone() } else { format!("{cur}  ({})", self.pl) };
@@ -602,23 +807,69 @@ impl App {
         };
         let cur = self.mv.as_ref().map(|m| (m.attack, m.anim));
         let mut clicked = None;
+        let weak = ui.visuals().weak_text_color();
         egui::ScrollArea::vertical().show(ui, |ui| {
             for (ai, a) in f.attacks.iter().enumerate() {
                 if a.anims.is_empty() {
                     continue;
                 }
-                egui::CollapsingHeader::new(&a.name).default_open(cur.map(|c| c.0 == ai).unwrap_or(false)).show(ui, |ui| {
-                    for (ni, n) in a.anims.iter().enumerate() {
-                        let step = n.step.map(|s| format!("  step {s}")).unwrap_or_default();
-                        let missing = if f.table.contains_key(&n.key) { "" } else { "  (no montage)" };
-                        let r = ui
-                            .selectable_label(cur == Some((ai, ni)), format!("{}{step}{missing}", n.key))
-                            .on_hover_text(format!("Lua {}", n.func));
-                        if r.clicked() {
-                            clicked = Some((ai, ni));
+                let (title, input) = roster::attack_title(&a.name, &f.moves);
+                let mut hover = format!("DB Attack/{}", a.name);
+                if !input.is_empty() {
+                    hover = format!("input: {input}\n{hover}");
+                }
+                let open = cur.map(|c| c.0 == ai).unwrap_or(false);
+                let h = egui::CollapsingHeader::new(egui::RichText::new(&title).strong()).id_salt(("atk", &a.name)).default_open(open);
+                let r = h.show(ui, |ui| {
+                    for g in roster::groups(&a.name, &a.anims) {
+                        let sel = g.parts.iter().any(|(n, _)| cur == Some((ai, *n)));
+                        ui.horizontal(|ui| {
+                            let missing = g.parts.iter().all(|(n, _)| !f.table.contains_key(&a.anims[*n].key));
+                            let mut t = egui::RichText::new(&g.label);
+                            if missing {
+                                t = t.color(weak);
+                            }
+                            let r = ui.selectable_label(sel, t);
+                            let keys: Vec<&str> = g.parts.iter().map(|(n, _)| a.anims[*n].key.as_str()).collect();
+                            let r = r.on_hover_text(format!("{}\nLua {}", keys.join("\n"), a.anims[g.parts[0].0].func));
+                            if r.clicked() {
+                                clicked = Some((ai, g.parts[0].0));
+                            }
+                            let mut into: Vec<String> = Vec::new();
+                                for (n, _) in &g.parts {
+                                    let am = f.table.get(&a.anims[*n].key).map(|p| import::slug(p)).unwrap_or_default();
+                                    for c in f.cancels.get(&am).into_iter().flatten() {
+                                        let s = roster::into_short(&c.into);
+                                        if !into.contains(&s) {
+                                            into.push(s);
+                                        }
+                                    }
+                                }
+                            if g.parts.len() > 1 {
+                                for (n, p) in &g.parts {
+                                    let r = ui
+                                        .selectable_label(cur == Some((ai, *n)), egui::RichText::new(p).small())
+                                        .on_hover_text(&a.anims[*n].key);
+                                    if r.clicked() {
+                                        clicked = Some((ai, *n));
+                                    }
+                                }
+                            }
+                            if !into.is_empty() {
+                                ui.label(egui::RichText::new(format!("→ {}", into.join(", "))).small().color(Color32::from_rgb(110, 160, 230)))
+                                    .on_hover_text("cancels into (from this hit's cancel windows)");
+                            }
+                        });
+                        if self.full {
+                            for (n, _) in &g.parts {
+                                let m = &a.anims[*n];
+                                let step = m.step.map(|s| format!(" step {s}")).unwrap_or_default();
+                                ui.label(egui::RichText::new(format!("    {}{step}  {}", m.key, m.func)).small().color(weak));
+                            }
                         }
                     }
                 });
+                r.header_response.on_hover_text(hover);
             }
         });
         if let Some((a, n)) = clicked {
@@ -653,9 +904,20 @@ impl App {
         let mut remove_set: Option<(usize, bool)> = None;
         egui::ScrollArea::vertical().show(ui, |ui| {
             let m = self.mv.as_ref().unwrap();
-            ui.heading(&a.anims[anim].key);
-            ui.label(format!("montage {}", import::slug(&m.montage.path)));
-            ui.label(format!("t {:.3}s  frame {:.1}", t, m.montage.frame(t)));
+            ui.horizontal(|ui| {
+                ui.selectable_value(&mut self.full, false, "Quick").on_hover_text("the values most changes need, in plain words");
+                ui.selectable_value(&mut self.full, true, "Full").on_hover_text("every DB value, raw notifies and anim ids");
+            });
+            ui.heading(roster::anim_title(&a.name, &f.moves, &a.anims, anim));
+            let (_, input) = roster::attack_title(&a.name, &f.moves);
+            if !input.is_empty() {
+                ui.label(format!("Input: {input}"));
+            }
+            if self.full {
+                ui.label(egui::RichText::new(&a.anims[anim].key).small().weak());
+                ui.label(format!("montage {}", import::slug(&m.montage.path)));
+                ui.label(format!("t {:.3}s  frame {:.1}", t, m.montage.frame(t)));
+            }
             for w in &m.warnings {
                 ui.colored_label(Color32::YELLOW, w);
             }
@@ -714,7 +976,14 @@ impl App {
                             );
                         }
                     }
-                    if !n.props.is_null() {
+                    let into = roster::cancel_targets(&n.props);
+                    if !into.is_empty() {
+                        ui.label("Cancels into:");
+                        for c in &into {
+                            ui.label(format!("  {}  ({})", roster::into_label(&c.into, &f.moves), c.when));
+                        }
+                    }
+                    if self.full && !n.props.is_null() {
                         ui.add(egui::Label::new(
                             egui::RichText::new(serde_json::to_string_pretty(&n.props).unwrap_or_default()).monospace().size(11.0),
                         ));
@@ -730,6 +999,9 @@ impl App {
                 Some(s) => a.hitboxes(s, ma.key.to_lowercase().contains("air")),
                 None => Default::default(),
             };
+            if !self.full {
+                changed |= quick_values(ui, &mut self.project, &self.terms, &f, a, m, &key, &hb, &mut timing_set);
+            } else {
             if key.is_empty() {
                 ui.strong("No AttackParam step");
             } else {
@@ -796,6 +1068,7 @@ impl App {
                     ui.label(egui::RichText::new(format!("{func}: {evs:?}")).monospace().size(11.0));
                 }
             });
+            }
             ui.separator();
             self.changes_list(ui);
         });
@@ -884,6 +1157,10 @@ impl App {
             }
             ui.add(egui::Slider::new(&mut self.rate, 0.05..=2.0).text("rate"));
             ui.checkbox(&mut self.show_hitboxes, "hitboxes");
+            ui.checkbox(&mut self.show_effects, "effects").on_hover_text(
+                "Where and when each effect plays: a cyan marker at its socket + offset, with the effect's name. \
+                 The particles themselves aren't simulated.",
+            );
             ui.checkbox(&mut self.tl_advanced, "Advanced")
                 .on_hover_text("show every notify as its own row, including engine bookkeeping (sections, anim end, camera)");
             ui.label(format!(
@@ -901,7 +1178,7 @@ impl App {
             if adv {
                 return Some(format!("{}{}", if n.clip.is_empty() { "0" } else { "1" }, n.name));
             }
-            simple_lane(&n.name).map(|(o, l)| format!("{o}{l}"))
+            notify_lane(n).map(|(o, l)| format!("{o}{l}"))
         };
         let mut rows: Vec<String> = Vec::new();
         for n in &m.notifies {
@@ -1141,6 +1418,28 @@ impl App {
                 }
             }
         }
+        // effects: a marker + name at each playing effect's socket and offset
+        let mut fx: Vec<(Vec3, String, f32)> = Vec::new();
+        if let (true, Some(m)) = (self.show_effects, &self.mv) {
+            for n in m.notifies.iter().filter(|n| !n.removed && is_effect(n)) {
+                let life = if n.dur > 0.0 { n.dur } else { 0.5 };
+                let age = self.t - n.t;
+                if !(0.0..=life).contains(&age) {
+                    continue;
+                }
+                let sock = n.props.get("SocketName").and_then(|v| v.as_str()).unwrap_or("root");
+                let Some(x) = f.skel.locate(&pose, sock).or_else(|| f.skel.locate(&pose, "root")) else { continue };
+                let off = n.props.get("LocationOffset").map(|o| {
+                    let g = |k: &str| o.get(k).and_then(|v| v.as_f64()).unwrap_or(0.0) as f32;
+                    Vec3::new(g("X"), g("Y"), g("Z"))
+                }).unwrap_or(Vec3::ZERO);
+                let p = x.transform_point3(off);
+                let a = 1.0 - 0.7 * age / life;
+                spheres.push(render::sphere_instance(p, 6.0, Vec4::new(0.2, 0.9, 1.0, 0.9 * a)));
+                spheres.push(render::sphere_instance(p, 18.0, Vec4::new(0.2, 0.9, 1.0, 0.15 * a)));
+                fx.push((p, effect_name(n), a));
+            }
+        }
         skel::skin(&f.model, &f.skel, &pose, &mut self.skinned);
         vp.update_mesh(&rs.queue, &self.skinned);
         let size = ui.available_size();
@@ -1149,6 +1448,18 @@ impl App {
         let vpm = self.cam.view_proj(size.x / size.y.max(1.0));
         let id = vp.render(rs, px, vpm, &spheres);
         let resp = ui.add(egui::Image::new(egui::load::SizedTexture::new(id, size)).sense(Sense::click_and_drag()));
+        let r = resp.rect;
+        for (p, name, a) in &fx {
+            let c = vpm * p.extend(1.0);
+            if c.w <= 0.0 {
+                continue;
+            }
+            let pos = egui::pos2(r.left() + (c.x / c.w + 1.0) * 0.5 * r.width(), r.top() + (1.0 - c.y / c.w) * 0.5 * r.height());
+            if r.contains(pos) {
+                let col = egui::Color32::from_rgba_unmultiplied(120, 230, 255, (255.0 * a) as u8);
+                ui.painter().text(pos + egui::vec2(10.0, -10.0), egui::Align2::LEFT_BOTTOM, name, egui::FontId::proportional(12.0), col);
+            }
+        }
         if resp.dragged_by(egui::PointerButton::Primary) {
             let d = resp.drag_delta();
             self.cam.yaw -= d.x * 0.01;
@@ -1183,6 +1494,13 @@ impl App {
         }
         if self.fighter.is_none() {
             if n == 0 {
+                // MS_AUTOSHOT_CAM="yaw,pitch,dist,target z" for close-ups
+                if let Ok(c) = std::env::var("MS_AUTOSHOT_CAM") {
+                    let v: Vec<f32> = c.split(',').filter_map(|x| x.trim().parse().ok()).collect();
+                    if v.len() == 4 {
+                        self.cam = render::Camera { yaw: v[0], pitch: v[1], dist: v[2], target: glam::Vec3::new(0.0, 0.0, v[3]) };
+                    }
+                }
                 self.open(&ctx, false);
                 self.autoshot.as_mut().unwrap().4 = 1;
             }
@@ -1307,6 +1625,30 @@ fn main() -> eframe::Result {
         ..Default::default()
     };
     eframe::run_native("Moveset Studio", opts, Box::new(|cc| Ok(Box::new(App::new(cc)))))
+}
+
+/// the particle/Niagara system an effect notify plays (notify names are often custom, e.g. `P_ef_Pl13_kick_002`)
+fn effect_asset(props: &serde_json::Value) -> Option<String> {
+    props.as_object().into_iter().flat_map(|o| o.values()).find_map(|v| {
+        let s = v.get("ObjectName")?.as_str()?;
+        s.contains("System'").then(|| s.split('\'').nth(1).unwrap_or(s).to_string())
+    })
+}
+
+fn is_effect(n: &data::Notify) -> bool {
+    n.name.contains("PlayEffect") || n.name.contains("Niagara") || effect_asset(&n.props).is_some()
+}
+
+fn effect_name(n: &data::Notify) -> String {
+    effect_asset(&n.props).unwrap_or_else(|| n.name.trim_start_matches("AN_").trim_start_matches("ANS_").to_string())
+}
+
+/// simple_lane, plus effects recognised by the asset they play
+pub fn notify_lane(n: &data::Notify) -> Option<(u8, &'static str)> {
+    if is_effect(n) {
+        return Some((4, "Effects"));
+    }
+    simple_lane(&n.name)
 }
 
 /// Simple-timeline lane for a notify name: (sort order, English label), or None to hide it

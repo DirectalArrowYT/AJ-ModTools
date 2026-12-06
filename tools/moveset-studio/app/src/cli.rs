@@ -11,6 +11,7 @@ use std::path::{Path, PathBuf};
 
 pub const USAGE: &str = "\
 moveset-studio                                    open the app
+moveset-studio --roster [--force]                 the selectable fighters (game command lists, Deluxe clones)
 moveset-studio --list <PlNN>                      attacks and the anims each plays (index, anim key, DB step)
 moveset-studio --show <PlNN> <Attack> <anim> [<project>]
                                                   a move's notifies (with index) and its hitbox/damage values
@@ -28,6 +29,8 @@ moveset-studio --revert <project> all|<file> <path>|time <montage> <id>
 moveset-studio --changes <project>                list the project's edits
 moveset-studio --export <project>                 build out/zzz_<Name>loose_P.pak and/or out/zzz_<Name>_P.utoc
 moveset-studio --check <PlNN> [<Attack>]          smoke test
+moveset-studio --bones <PlNN> <Attack> <anim> [<filter>]
+                                                  debug: detected helper bones and how each bone is keyed
 ";
 
 /// Some(exit code) when args are a headless command
@@ -39,6 +42,8 @@ pub fn run(args: &[String]) -> Option<i32> {
             print!("{USAGE}");
             Ok(())
         }
+        "--roster" => roster(a.first() == Some(&"--force")),
+        "--bones" if a.len() >= 3 => bones(a[0], a[1], a[2], a.get(3).copied().unwrap_or("")),
         "--list" => list(a.first().copied().unwrap_or("Pl02")),
         "--show" if a.len() >= 3 => show(a[0], a[1], a[2], a.get(3).copied()),
         "--set" if a.len() == 4 => set(a[0], a[1], a[2], a[3]),
@@ -81,13 +86,70 @@ fn attack_index(f: &Fighter, name: &str) -> Result<usize> {
         .with_context(|| format!("no attack {name}; --list {} shows them", f.pl))
 }
 
+/// which skeleton bones a move's first clip keys, and how far each strays from the bind pose (debugging posing)
+fn bones(pl: &str, attack: &str, anim: &str, filter: &str) -> Result<()> {
+    let (fm, f) = fighter(pl)?;
+    let ai = attack_index(&f, attack)?;
+    let m = load_move(&fm, &f, ai, anim.parse()?, &log)?;
+    let c = m.clips.iter().find(|c| c.anim.is_some()).context("no clip with keys")?;
+    let (a, map) = c.anim.as_ref().unwrap();
+    println!("clip {}  {} frames @ {} fps, {} tracks", c.seg.clip_path, a.frames, a.fps, a.tracks.len());
+    for h in &f.skel.helpers {
+        println!("helper {} <- joint {} ({:?}, axis {:.2?})", f.skel.names[h.bone], f.skel.names[h.joint], h.rule, h.axis);
+    }
+    let fl = filter.to_lowercase();
+    for (i, n) in f.skel.names.iter().enumerate() {
+        if !fl.is_empty() && !n.to_lowercase().contains(&fl) {
+            continue;
+        }
+        let parent = f.skel.parents[i];
+        let pn = if parent >= 0 { f.skel.names[parent as usize].as_str() } else { "-" };
+        let (bs, br, bp) = f.skel.bind_local[i].to_scale_rotation_translation();
+        let s = match map[i].map(|k| &a.tracks[k]) {
+            None => "not keyed".to_string(),
+            Some(t) => {
+                let mut rmax = 0f32;
+                let mut pmax = 0f32;
+                for fr in 0..a.frames.max(1) {
+                    if let Some(r) = t.sample_rot(fr as f32) {
+                        rmax = rmax.max(r.angle_between(br).to_degrees());
+                    }
+                    if let Some(p) = t.sample_pos(fr as f32) {
+                        pmax = pmax.max(p.distance(bp));
+                    }
+                }
+                format!("keyed rot {}  pos {}  scl {}  max {rmax:.1} deg / {pmax:.2} cm from bind", t.rot.len(), t.pos.len(), t.scl.len())
+            }
+        };
+        let _ = bs;
+        println!("{i:4} {n:28} <- {pn:24} {s}");
+    }
+    Ok(())
+}
+
+fn roster(force: bool) -> Result<()> {
+    let fm = Fmcli::from_env();
+    let fallback = project::fighters(&fm.cache).into_iter().collect();
+    for (pl, n) in crate::roster::roster(&fm, crate::roster::paks_dir(&fm.exe).as_deref(), &fallback, force)? {
+        println!("{pl}\t{n}");
+    }
+    Ok(())
+}
+
 fn list(pl: &str) -> Result<()> {
     let (_, f) = fighter(pl)?;
     for a in &f.attacks {
-        println!("{}  (DB {})", a.name, a.db_rel);
-        for (i, m) in a.anims.iter().enumerate() {
-            let montage = f.table.get(&m.key).map(|p| import::slug(p)).unwrap_or_else(|| "(not in anim table)".into());
-            println!("  {i}  {}  step {}  {}  [{}]", m.key, m.step.map(|s| s.to_string()).unwrap_or("-".into()), montage, m.func);
+        let (title, input) = crate::roster::attack_title(&a.name, &f.moves);
+        let input = if input.is_empty() { String::new() } else { format!("  input {input}") };
+        println!("{}  [{title}]{input}  (DB {})", a.name, a.db_rel);
+        for g in crate::roster::groups(&a.name, &a.anims) {
+            println!("  {}", g.label);
+            for (i, p) in &g.parts {
+                let m = &a.anims[*i];
+                let montage = f.table.get(&m.key).map(|p| import::slug(p)).unwrap_or_else(|| "(not in anim table)".into());
+                let p = if g.parts.len() > 1 { format!("({p}) ") } else { String::new() };
+                println!("    {i}  {p}{}  step {}  {}  [{}]", m.key, m.step.map(|s| s.to_string()).unwrap_or("-".into()), montage, m.func);
+            }
         }
     }
     Ok(())
@@ -172,7 +234,7 @@ fn show(pl: &str, attack: &str, anim: &str, proj: Option<&str>) -> Result<()> {
         let fx: Vec<&str> = m
             .notifies
             .iter()
-            .filter(|n| n.seg == Some(si) && !n.removed && crate::simple_lane(&n.name).is_some_and(|l| l.0 >= 4))
+            .filter(|n| n.seg == Some(si) && !n.removed && crate::notify_lane(n).is_some_and(|l| l.0 >= 4))
             .map(|n| n.name.as_str())
             .collect();
         if !fx.is_empty() {
