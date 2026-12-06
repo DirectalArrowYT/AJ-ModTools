@@ -31,6 +31,25 @@ When an entry is done, move it to **Done** with the commit hash.
   e.g. `--base <zzz_*loose_P.pak | dir>`, so `--show`/`--set` see modded rows and export diffs against that base.
   Stopgap: edited build.py by hand (AJ-DeluxeEdition 1ac73fdd, branch afochaos-phase2).
 
+- [ ] Clone a damage row under a new name (Aizawa rework, 2026-12-05)
+  Wanted: Aizawa (Pl13) Q2 "Slam": rows `地上個性2(叩きつけ)` / `空中個性2(叩きつけ)` in Unique2/DamageParam.json,
+  copies of `地上個性2(投げ)` with DamageType StrongBound, pitch -60, 30 damage. Lua applies them with
+  `state.AddDamageToGrabTarget`, so no hitbox points at them.
+  Missing: no way to add a row (see "Add and remove hitboxes and DB rows"). Proposed: `--clone <project> <file> <row> <new row>`,
+  after which `--set` works on the new row's values.
+  Stopgap: AJ-DeluxeEdition Aizawa/tools/add_rows.py on the export's build tree (branch aizawa-rework).
+- [ ] Add a key that an existing row lacks (Aizawa rework, 2026-12-05)
+  Wanted: `属性.スーパーアーマー無効 = True` on Pl13 `地上個性2` (Unique2) and the ExUnique2 grab rows, so the grabs beat
+  super armor. The Unique2 rows have no `属性` block at all; the ExUnique2 rows have `属性` without that key.
+  Missing: `--set $P Character/Player/Pl13/Attack/Unique2/DamageParam.json '地上個性2.属性.スーパーアーマー無効' True`
+  -> `Error: ... not found ... (dbedit only changes existing values)`. Proposed: `--set --add` (or a list of known
+  optional keys per row type, taken from all vanilla rows) that creates the key/block.
+  Stopgap: same add_rows.py.
+- [ ] Ship Lua with the DB export (Aizawa rework, 2026-12-05)
+  Wanted: one `zzz_<Name>loose_P.pak` holding the DB edits plus the fighter's edited `ActionAttack*.lua`.
+  Missing: export only packs DB JSON. Proposed: a project `lua/` folder (paths under Script/) packed into the same pak.
+  Stopgap: Aizawa/tools/build.sh copies the export's build tree, adds the Lua, and packs with pakv11.py.
+
 ## Done
 
 - [x] Retime clip notifies (effects, sounds, face changes) (maintainer, 2026-12-05)
