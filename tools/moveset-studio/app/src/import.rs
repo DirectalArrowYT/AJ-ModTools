@@ -147,3 +147,122 @@ pub fn clip_files(fm: &Fmcli, pl: &str, game_path: &str) -> Result<(PathBuf, Pat
         find_files(&a, ".ueanim").next().context("clip .ueanim missing")?,
     ))
 }
+
+/// RGBA8 image
+pub struct Image {
+    pub w: u32,
+    pub h: u32,
+    pub rgba: Vec<u8>,
+}
+
+pub fn read_png(p: &Path) -> Result<Image> {
+    let mut d = ::png::Decoder::new(std::io::BufReader::new(std::fs::File::open(p)?));
+    d.set_transformations(::png::Transformations::EXPAND | ::png::Transformations::STRIP_16);
+    let mut r = d.read_info()?;
+    let mut buf = vec![0; r.output_buffer_size()];
+    let info = r.next_frame(&mut buf)?;
+    buf.truncate(info.buffer_size());
+    let n = (info.width * info.height) as usize;
+    let rgba = match info.color_type {
+        ::png::ColorType::Rgba => buf,
+        ::png::ColorType::Rgb => buf.chunks(3).flat_map(|c| [c[0], c[1], c[2], 255]).collect(),
+        ::png::ColorType::GrayscaleAlpha => buf.chunks(2).flat_map(|c| [c[0], c[0], c[0], c[1]]).collect(),
+        ::png::ColorType::Grayscale => buf.iter().flat_map(|&g| [g, g, g, 255]).collect(),
+        t => bail!("{}: png {t:?}", p.display()),
+    };
+    if rgba.len() != n * 4 {
+        bail!("{}: png size mismatch", p.display());
+    }
+    Ok(Image { w: info.width, h: info.height, rgba })
+}
+
+/// Diffuse texture (cached PNG) per mesh section, None where there is none, and whether the section shows by default
+/// (`*_Shide*` slots are damage-costume pieces that DA_CostumeArrange only shows when the costume breaks).
+/// A base costume mesh (Pl02_100) leaves its `*_CV` slots empty; the game fills them from a colour variant, so those
+/// come from the first variant's materials (Pl02_101: `MII_Pl02100_body_CV` -> `MII_Pl02101_body`).
+pub fn section_textures(fm: &Fmcli, pl: &str, mesh: &Path, sections: &[crate::ueformat::Section], log: &dyn Fn(String)) -> Vec<(Option<PathBuf>, bool)> {
+    let mesh_dir = fm.dir(pl).join("mesh");
+    let cv_dir = fm.dir(pl).join("mesh_cv");
+    let mut names: Vec<String> = sections.iter().map(|s| s.material.clone()).collect();
+    if sections.iter().any(|s| s.path.is_empty() || s.material == "None") {
+        if let Err(e) = (|| -> Result<()> {
+            let rel = mesh.strip_prefix(&mesh_dir)?.with_extension("uasset");
+            let rel = rel.to_string_lossy().replace('\\', "/");
+            // slot names: the uemodel only has "None" for empty slots
+            let d = fm.export(pl, "json", &rel, "meshjson", false)?;
+            let j: serde_json::Value = serde_json::from_slice(&std::fs::read(find_files(&d, ".json").next().context("mesh json")?)?)?;
+            let slots: Vec<String> = j.as_array().into_iter().flatten()
+                .filter_map(|o| o.get("SkeletalMaterials")?.as_array())
+                .flatten()
+                .map(|m| m.get("MaterialSlotName").and_then(|v| v.as_str()).unwrap_or("").to_string())
+                .collect();
+            // .../Model/<pl>_<n>/Mesh/SK_*.uasset
+            let model = Path::new(&rel).parent().and_then(|p| p.parent()).context("mesh path")?;
+            let costume = model.file_name().context("costume")?.to_string_lossy().into_owned();
+            let n: u32 = costume.rsplit('_').next().unwrap_or("").parse()?;
+            let variant = format!("{pl}_{}", n + 1);
+            let (from, to) = (format!("{pl}{n}").to_lowercase(), format!("{pl}{}", n + 1).to_lowercase());
+            let mut want = false;
+            for (i, s) in sections.iter().enumerate() {
+                if s.material == "None" {
+                    if let Some(slot) = slots.get(i).and_then(|x| x.strip_suffix("_CV")) {
+                        names[i] = slot.to_lowercase().replace(&from, &to);
+                        want = true;
+                    }
+                }
+            }
+            if want {
+                log(format!("{pl}: costume colours ({variant})"));
+                let glob = format!("{}/{variant}/Mat/**", model.parent().context("model")?.to_string_lossy());
+                fm.export(pl, "export", &glob, "mesh_cv", false)?;
+            }
+            Ok(())
+        })() {
+            log(format!("{pl}: costume colours: {e:#}"));
+        }
+    }
+    let mut jsons = std::collections::HashMap::new();
+    for d in [&mesh_dir, &cv_dir] {
+        for p in find_files(d, ".json") {
+            if let Some(n) = p.file_stem() {
+                jsons.entry(n.to_string_lossy().to_lowercase()).or_insert(p);
+            }
+        }
+    }
+    names
+        .iter()
+        .map(|n| {
+            let Some((tex, blend)) = material_diffuse(&jsons, n) else { return (None, !n.to_lowercase().contains("_shide")) };
+            // translucent layers (eyeshadow) need masks the viewer doesn't do; damage-only pieces stay hidden
+            let show = !n.to_lowercase().contains("_shide") && blend != 2;
+            let Some(tex) = tex else { return (None, show) };
+            let rel = format!("{}.png", game_to_pak(&tex));
+            let tex_dir = fm.dir(pl).join("mesh_tex").join(slug(&tex));
+            let mut found = [&mesh_dir, &cv_dir, &tex_dir].iter().map(|d| d.join(&rel)).find(|p| p.is_file());
+            if found.is_none() && show {
+                // shared textures (Character/Common/...) aren't exported with the mesh
+                match fm.export(pl, "export", &format!("{}.uasset", game_to_pak(&tex)), &format!("mesh_tex/{}", slug(&tex)), false) {
+                    Ok(_) => found = Some(tex_dir.join(&rel)).filter(|p| p.is_file()),
+                    Err(e) => log(format!("texture {tex}: {e:#}")),
+                }
+            }
+            (found, show)
+        })
+        .collect()
+}
+
+/// a material's diffuse texture (game path, no ".0") and BlendMode (0 opaque, 1 masked, 2 translucent)
+fn material_diffuse(jsons: &std::collections::HashMap<String, PathBuf>, n: &str) -> Option<(Option<String>, i64)> {
+    let j: serde_json::Value = serde_json::from_slice(&std::fs::read(jsons.get(&n.to_lowercase())?).ok()?).ok()?;
+    let blend = j.get("BlendMode").and_then(|b| b.as_i64()).unwrap_or(0);
+    let tex = (|| {
+        let t = j.get("Textures")?.as_object()?;
+        let tex = ["ColorTexture", "PM_Diffuse"]
+            .iter()
+            .find_map(|k| t.get(*k))
+            .or_else(|| t.iter().find(|(k, _)| k.ends_with("_D")).map(|x| x.1))?;
+        let path = tex.get("ObjectPath")?.as_str()?;
+        Some(path.rsplit_once('.').map(|x| x.0).unwrap_or(path).to_string())
+    })();
+    Some((tex, blend))
+}

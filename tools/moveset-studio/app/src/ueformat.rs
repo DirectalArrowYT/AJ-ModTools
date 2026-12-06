@@ -89,6 +89,8 @@ pub struct Socket {
 #[derive(Clone, Debug)]
 pub struct Section {
     pub material: String,
+    /// material asset path ("" when the slot is empty)
+    pub path: String,
     pub first_index: u32,
     pub tris: u32,
 }
@@ -97,6 +99,8 @@ pub struct Section {
 pub struct Model {
     pub positions: Vec<Vec3>,
     pub normals: Vec<Vec3>,
+    /// UV channel 0 (UE convention: v down, same as wgpu)
+    pub uvs: Vec<[f32; 2]>,
     pub indices: Vec<u32>,
     pub sections: Vec<Section>,
     /// per vertex: up to 4 (bone, weight)
@@ -160,6 +164,13 @@ pub fn read_model(path: &Path) -> Result<Model> {
                                 m.normals.push(c.v3()?);
                             }
                         }
+                        "TEXCOORDS" if n > 0 => {
+                            // n channels, each: name ("UV0"), count, count vec2; keep the first
+                            let _channel = c.fs()?;
+                            for _ in 0..c.i()? {
+                                m.uvs.push([c.f()?, c.f()?]);
+                            }
+                        }
                         "INDICES" => {
                             for _ in 0..n {
                                 m.indices.push(c.i()? as u32);
@@ -168,8 +179,8 @@ pub fn read_model(path: &Path) -> Result<Model> {
                         "MATERIALS" => {
                             for _ in 0..n {
                                 let material = c.fs()?;
-                                let _path = c.fs()?;
-                                m.sections.push(Section { material, first_index: c.i()? as u32, tris: c.i()? as u32 });
+                                let path = c.fs()?;
+                                m.sections.push(Section { material, path, first_index: c.i()? as u32, tris: c.i()? as u32 });
                             }
                         }
                         "WEIGHTS" => {
@@ -204,6 +215,9 @@ pub fn read_model(path: &Path) -> Result<Model> {
         } else {
             s[0] = (0, 1.0);
         }
+    }
+    if m.uvs.len() != m.positions.len() {
+        m.uvs = vec![[0.0; 2]; m.positions.len()];
     }
     if m.normals.len() != m.positions.len() {
         m.normals = vec![Vec3::Z; m.positions.len()];

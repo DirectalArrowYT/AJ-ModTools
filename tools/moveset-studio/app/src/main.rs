@@ -26,6 +26,10 @@ struct Fighter {
     attacks: Vec<Attack>,
     table: BTreeMap<String, String>,
     model: ueformat::Model,
+    /// diffuse texture per model section (None: none found)
+    textures: Vec<Option<import::Image>>,
+    /// per model section: drawn by default (damage-costume pieces are not)
+    visible: Vec<bool>,
     skel: skel::Skeleton,
     /// DB key -> the Japanese string values the fighter's DB uses for it (dropdown choices)
     choices: Choices,
@@ -277,6 +281,12 @@ fn load_fighter(fm: &Fmcli, pl: &str, force: bool, log: &dyn Fn(String)) -> anyh
     attacks.sort_by(|a, b| a.name.cmp(&b.name));
     let mpath = import::find_files(&dir.join("mesh"), ".uemodel").next().ok_or_else(|| anyhow::anyhow!("no .uemodel"))?;
     let model = ueformat::read_model(&mpath)?;
+    let st = import::section_textures(fm, pl, &mpath, &model.sections, log);
+    let visible = st.iter().map(|x| x.1).collect();
+    let textures = st
+        .iter()
+        .map(|(p, _)| p.as_ref().and_then(|p| import::read_png(p).map_err(|e| log(format!("texture: {e:#}"))).ok()))
+        .collect();
     let skel = skel::Skeleton::new(&model);
     let mut ch = BTreeMap::new();
     for a in &attacks {
@@ -284,7 +294,7 @@ fn load_fighter(fm: &Fmcli, pl: &str, force: bool, log: &dyn Fn(String)) -> anyh
         collect_choices(&a.damage_param, "", &mut ch);
     }
     let choices = ch.into_iter().map(|(k, v)| (k, v.into_iter().collect())).collect();
-    Ok(Fighter { pl: pl.into(), attacks, table, model, skel, choices })
+    Ok(Fighter { pl: pl.into(), attacks, table, model, textures, visible, skel, choices })
 }
 
 fn load_move(fm: &Fmcli, f: &Fighter, attack: usize, anim: usize, log: &dyn Fn(String)) -> anyhow::Result<Move> {
@@ -1099,6 +1109,13 @@ impl App {
         if self.mesh_for != f.pl {
             skel::skin(&f.model, &f.skel, &f.skel.bind_global, &mut self.skinned);
             vp.set_mesh(&rs.device, &self.skinned, &f.model.indices);
+            let parts: Vec<_> = f.model.sections.iter().enumerate()
+                .filter(|(i, _)| f.visible.get(*i).copied().unwrap_or(true))
+                .map(|(i, s)| (s.first_index, s.tris * 3, f.textures.get(i).and_then(|t| t.as_ref())))
+                .collect();
+            if parts.iter().any(|p| p.2.is_some()) {
+                vp.set_textures(&rs.device, &rs.queue, &f.model.uvs, &parts);
+            }
             self.mesh_for = f.pl.clone();
         }
         // pose

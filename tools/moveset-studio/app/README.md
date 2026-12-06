@@ -44,7 +44,9 @@ environment. Re-run it after pulling to update.
   own notifies in green. Frame numbers are game frames at 60 fps after `ANS_AnimSpeed`. Click to scrub, click a
   notify to inspect it.
 - Names and values show in English (from `locale/`); hover one for the Japanese the game uses.
-- Centre: drag to orbit, right/middle drag to raise the camera, scroll to zoom. Hitboxes are solid red while
+- Centre: the fighter in its default costume, textured (diffuse textures from your game, plain two-tone light; the
+  costume's colour slots come from its first colour variant, e.g. `Pl02_101`, and damage-only pieces are hidden).
+  Drag to orbit, right/middle drag to raise the camera, scroll to zoom. Hitboxes are solid red while
   `ANS_AttackMelee` is open, faint otherwise.
 - Right: the selected notify's properties, the step's AttackParam hitboxes and their DamageParam rows, the Lua plan.
 

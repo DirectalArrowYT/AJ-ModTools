@@ -49,6 +49,29 @@ struct VO { @builtin(position) clip: vec4<f32>, @location(0) world: vec3<f32>, @
     }
     return vec4<f32>(i.color.rgb * (0.25 + 0.75 * d) + vec3<f32>(0.04) * rim, 1.0);
 }
+
+// textured character: diffuse texture with a soft two-tone (toon-ish) light
+@group(1) @binding(0) var t_diffuse: texture_2d<f32>;
+@group(1) @binding(1) var s_diffuse: sampler;
+
+struct TO { @builtin(position) clip: vec4<f32>, @location(0) n: vec3<f32>, @location(1) uv: vec2<f32> };
+
+@vertex fn vs_tex(@location(0) p: vec3<f32>, @location(1) n: vec3<f32>, @location(2) uv: vec2<f32>) -> TO {
+    var o: TO;
+    o.clip = u.view_proj * vec4<f32>(p, 1.0);
+    o.n = n; o.uv = uv;
+    return o;
+}
+
+@fragment fn fs_tex(i: TO, @builtin(front_facing) ff: bool) -> @location(0) vec4<f32> {
+    var n = normalize(i.n);
+    if (!ff) { n = -n; }
+    let c = textureSample(t_diffuse, s_diffuse, i.uv);
+    let l = normalize(vec3<f32>(0.4, -0.5, 0.75));
+    let d = dot(n, l);
+    let shade = mix(0.62, 1.0, smoothstep(0.0, 0.12, d));
+    return vec4<f32>(c.rgb * shade, 1.0);
+}
 "#;
 
 #[repr(C)]
@@ -71,8 +94,20 @@ struct Uni {
     bind: wgpu::BindGroup,
 }
 
+/// one draw of the character mesh: index range and its texture
+struct Part {
+    first: u32,
+    count: u32,
+    bind: wgpu::BindGroup,
+}
+
 pub struct Viewport {
     solid: wgpu::RenderPipeline,
+    tex: wgpu::RenderPipeline,
+    tbgl: wgpu::BindGroupLayout,
+    sampler: wgpu::Sampler,
+    uv: Option<wgpu::Buffer>,
+    parts: Vec<Part>,
     inst: wgpu::RenderPipeline,
     bgl: wgpu::BindGroupLayout,
     u_mesh: Uni,
@@ -128,6 +163,11 @@ const VERT: wgpu::VertexBufferLayout<'static> = wgpu::VertexBufferLayout {
     step_mode: wgpu::VertexStepMode::Vertex,
     attributes: &wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3],
 };
+const UV: wgpu::VertexBufferLayout<'static> = wgpu::VertexBufferLayout {
+    array_stride: 8,
+    step_mode: wgpu::VertexStepMode::Vertex,
+    attributes: &wgpu::vertex_attr_array![2 => Float32x2],
+};
 const INST: wgpu::VertexBufferLayout<'static> = wgpu::VertexBufferLayout {
     array_stride: 80,
     step_mode: wgpu::VertexStepMode::Instance,
@@ -153,15 +193,41 @@ impl Viewport {
                 count: None,
             }],
         });
+        let tbgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("diffuse"),
+            entries: &[
+                wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 1,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                    count: None,
+                },
+            ],
+        });
         let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: None,
             bind_group_layouts: &[Some(&bgl)],
             immediate_size: 0,
         });
-        let pipe = |vs: &str, buffers: &[wgpu::VertexBufferLayout], blend: bool| {
+        let tlayout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: None,
+            bind_group_layouts: &[Some(&bgl), Some(&tbgl)],
+            immediate_size: 0,
+        });
+        let pipe = |vs: &str, fs: &str, layout: &wgpu::PipelineLayout, buffers: &[wgpu::VertexBufferLayout], blend: bool| {
             device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                 label: Some(vs),
-                layout: Some(&layout),
+                layout: Some(layout),
                 vertex: wgpu::VertexState {
                     module: &module,
                     entry_point: Some(vs),
@@ -179,7 +245,7 @@ impl Viewport {
                 multisample: Default::default(),
                 fragment: Some(wgpu::FragmentState {
                     module: &module,
-                    entry_point: Some("fs_main"),
+                    entry_point: Some(fs),
                     compilation_options: Default::default(),
                     targets: &[Some(wgpu::ColorTargetState {
                         format: COLOR,
@@ -191,8 +257,17 @@ impl Viewport {
                 cache: None,
             })
         };
-        let solid = pipe("vs_solid", &[VERT], false);
-        let inst = pipe("vs_inst", &[VERT, INST], true);
+        let solid = pipe("vs_solid", "fs_main", &layout, &[VERT], false);
+        let inst = pipe("vs_inst", "fs_main", &layout, &[VERT, INST], true);
+        let tex = pipe("vs_tex", "fs_tex", &tlayout, &[VERT, UV], false);
+        let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("diffuse"),
+            address_mode_u: wgpu::AddressMode::Repeat,
+            address_mode_v: wgpu::AddressMode::Repeat,
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            ..Default::default()
+        });
         let s = 800.0f32;
         let floor: Vec<[f32; 6]> = [[-s, -s], [s, -s], [s, s], [-s, -s], [s, s], [-s, s]]
             .iter()
@@ -222,6 +297,11 @@ impl Viewport {
             u_floor: uni(device, &bgl),
             u_inst: uni(device, &bgl),
             solid,
+            tex,
+            tbgl,
+            sampler,
+            uv: None,
+            parts: Vec::new(),
             inst,
             bgl,
             floor,
@@ -245,6 +325,58 @@ impl Viewport {
             usage: wgpu::BufferUsages::INDEX,
         });
         self.mesh = Some((vb, ib, indices.len() as u32, verts.len()));
+        self.uv = None;
+        self.parts.clear();
+    }
+
+    /// Textures for the mesh set by `set_mesh`: per section (first index, index count, RGBA image or None for plain
+    /// grey). Without this the mesh draws untextured.
+    pub fn set_textures(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        uvs: &[[f32; 2]],
+        parts: &[(u32, u32, Option<&crate::import::Image>)],
+    ) {
+        self.uv = Some(device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("mesh uv"),
+            contents: bytemuck::cast_slice(uvs),
+            usage: wgpu::BufferUsages::VERTEX,
+        }));
+        let grey = crate::import::Image { w: 1, h: 1, rgba: vec![184, 179, 173, 255] };
+        self.parts = parts
+            .iter()
+            .map(|&(first, count, img)| {
+                let img = img.unwrap_or(&grey);
+                let size = wgpu::Extent3d { width: img.w, height: img.h, depth_or_array_layers: 1 };
+                let t = device.create_texture(&wgpu::TextureDescriptor {
+                    label: Some("diffuse"),
+                    size,
+                    mip_level_count: 1,
+                    sample_count: 1,
+                    dimension: wgpu::TextureDimension::D2,
+                    format: wgpu::TextureFormat::Rgba8Unorm,
+                    usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+                    view_formats: &[],
+                });
+                queue.write_texture(
+                    t.as_image_copy(),
+                    &img.rgba,
+                    wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(img.w * 4), rows_per_image: None },
+                    size,
+                );
+                let view = t.create_view(&Default::default());
+                let bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: None,
+                    layout: &self.tbgl,
+                    entries: &[
+                        wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&view) },
+                        wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Sampler(&self.sampler) },
+                    ],
+                });
+                Part { first, count, bind }
+            })
+            .collect();
     }
 
     pub fn update_mesh(&self, queue: &wgpu::Queue, verts: &[[f32; 6]]) {
@@ -337,7 +469,17 @@ impl Viewport {
             pass.set_bind_group(0, &self.u_floor.bind, &[]);
             pass.set_vertex_buffer(0, self.floor.slice(..));
             pass.draw(0..6, 0..1);
-            if let Some((vb, ib, n, _)) = &self.mesh {
+            if let (Some((vb, ib, _, _)), Some(uv), false) = (&self.mesh, &self.uv, self.parts.is_empty()) {
+                pass.set_pipeline(&self.tex);
+                pass.set_bind_group(0, &self.u_mesh.bind, &[]);
+                pass.set_vertex_buffer(0, vb.slice(..));
+                pass.set_vertex_buffer(1, uv.slice(..));
+                pass.set_index_buffer(ib.slice(..), wgpu::IndexFormat::Uint32);
+                for p in &self.parts {
+                    pass.set_bind_group(1, &p.bind, &[]);
+                    pass.draw_indexed(p.first..p.first + p.count, 0, 0..1);
+                }
+            } else if let Some((vb, ib, n, _)) = &self.mesh {
                 pass.set_bind_group(0, &self.u_mesh.bind, &[]);
                 pass.set_vertex_buffer(0, vb.slice(..));
                 pass.set_index_buffer(ib.slice(..), wgpu::IndexFormat::Uint32);
