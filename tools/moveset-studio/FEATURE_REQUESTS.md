@@ -26,5 +26,15 @@ When an entry is done, move it to **Done** with the commit hash.
 - [ ] Export without Python (port dbedit and pakbuild into the app) (maintainer, 2026-12-05)
 - [ ] Neither export has been loaded in the game yet (maintainer, 2026-12-05)
   Wanted: the first in-game test of a DB pak plus a timing container.
+- [ ] Remove clip notifies, or give a montage its own stripped clip copy (Alt AFO session, 2026-12-05)
+  Wanted: Pl170's Q2 swing montage AM_AFO_sp121_AttackExtreme3_1 reuses AFO Rewind's clip
+  Pl216/Animation/sa/sa041_AttackUnique3_1. That clip's own notifies (AN_PlayEffect_Niagara Beam on R_hand, swing02
+  arcs x6 at jointroot, AN_PlayMojiEffect_Niagara SLAAAASH) fired in their montage, and several test launches went
+  into stripping montage notifies before they found that out.
+  Missing: a way to drop or disable a clip notify for one fighter. Since the clip is shared, that means writing a
+  copy of the clip under the fighter's path and repointing the montage's AnimReference to it. A warning in --show
+  when a montage's clip carries effect notifies would also have saved the hunt.
+  Stopgap: AltAFO/tools/kit.py swing_seq() loads the clip with uatool, filters its Notifies by export, renames the
+  package path to Pl170/Animation/sa/, and renames the montage's import to match (not yet tested in game).
 
 ## Done
