@@ -27,6 +27,7 @@ moveset-studio --restore <project> <PlNN> <Attack> <anim> <id>
                                                   drop a notify from this move, or bring it back
 moveset-studio --revert <project> all|<file> <path>|time <montage> <id>
 moveset-studio --changes <project>                list the project's edits
+moveset-studio --base <project> mods|vanilla      edit on top of the installed mods (default) or the vanilla game
 moveset-studio --export <project>                 build out/zzz_<Name>loose_P.pak and/or out/zzz_<Name>_P.utoc
 moveset-studio --check <PlNN> [<Attack>]          smoke test
 moveset-studio --bones <PlNN> <Attack> <anim> [<filter>]
@@ -52,6 +53,7 @@ pub fn run(args: &[String]) -> Option<i32> {
         "--restore" if a.len() == 5 => remove(a[0], a[1], a[2], a[3], a[4], false),
         "--revert" if a.len() >= 2 => revert(a[0], &a[1..]),
         "--changes" if a.len() == 1 => changes(a[0]),
+        "--base" if a.len() == 2 && (a[1] == "mods" || a[1] == "vanilla") => base(a[0], a[1]),
         "--export" => export(a.first().copied().unwrap_or(".")),
         "--check" => crate::check(a.first().copied().unwrap_or("Pl02"), a.get(1).copied()),
         c if c.starts_with("--") => {
@@ -73,9 +75,13 @@ fn log(s: String) {
     eprintln!("{s}");
 }
 
-fn fighter(pl: &str) -> Result<(Fmcli, Fighter)> {
+/// `base`: the project whose base setting (installed mods or vanilla) applies; without one, mods are laid over
+fn fighter(pl: &str, base: Option<&Project>) -> Result<(Fmcli, Fighter)> {
     let fm = Fmcli::from_env();
-    let f = load_fighter(&fm, pl, false, &log)?;
+    let f = load_fighter(&fm, pl, false, base, &log)?;
+    if !f.mods.is_empty() {
+        eprintln!("{pl}: modded by {} (values include them)", f.mods.join(", "));
+    }
     Ok((fm, f))
 }
 
@@ -88,7 +94,7 @@ fn attack_index(f: &Fighter, name: &str) -> Result<usize> {
 
 /// which skeleton bones a move's first clip keys, and how far each strays from the bind pose (debugging posing)
 fn bones(pl: &str, attack: &str, anim: &str, filter: &str) -> Result<()> {
-    let (fm, f) = fighter(pl)?;
+    let (fm, f) = fighter(pl, None)?;
     let ai = attack_index(&f, attack)?;
     let m = load_move(&fm, &f, ai, anim.parse()?, &log)?;
     let c = m.clips.iter().find(|c| c.anim.is_some()).context("no clip with keys")?;
@@ -137,7 +143,7 @@ fn roster(force: bool) -> Result<()> {
 }
 
 fn list(pl: &str) -> Result<()> {
-    let (_, f) = fighter(pl)?;
+    let (_, f) = fighter(pl, None)?;
     for a in &f.attacks {
         let (title, input) = crate::roster::attack_title(&a.name, &f.moves);
         let input = if input.is_empty() { String::new() } else { format!("  input {input}") };
@@ -191,7 +197,7 @@ fn print_values(file: &str, vanilla: &Value, root: Vec<Seg>, p: Option<&Project>
 
 fn show(pl: &str, attack: &str, anim: &str, proj: Option<&str>) -> Result<()> {
     let p = proj.map(|d| Project::open_or_new(Path::new(d))).transpose()?;
-    let (fm, f) = fighter(pl)?;
+    let (fm, f) = fighter(pl, p.as_ref())?;
     let ai = attack_index(&f, attack)?;
     let a = &f.attacks[ai];
     let ni: usize = anim.parse().context("<anim> is the index --list prints")?;
@@ -290,7 +296,7 @@ fn find_notify(m: &Move, id: &str) -> Result<usize> {
 
 fn open_move(proj: &str, pl: &str, attack: &str, anim: &str) -> Result<(Project, Move)> {
     let p = Project::open_or_new(Path::new(proj))?;
-    let (fm, f) = fighter(pl)?;
+    let (fm, f) = fighter(pl, Some(&p))?;
     let ai = attack_index(&f, attack)?;
     let ni: usize = anim.parse().context("<anim> is the index --list prints")?;
     let mut m = load_move(&fm, &f, ai, ni, &log)?;
@@ -310,10 +316,12 @@ fn remove(proj: &str, pl: &str, attack: &str, anim: &str, id: &str, removed: boo
     Ok(())
 }
 
-/// vanilla DB json for `file` (relative to DB/, as --show prints it) from the fmcli cache
-fn vanilla_db(fm: &Fmcli, file: &str) -> Result<Value> {
+/// the DB json `file` (relative to DB/, as --show prints it) that edits are made against: vanilla from the fmcli
+/// cache, or with the installed mods laid over it unless the project's base is vanilla
+fn vanilla_db(fm: &Fmcli, file: &str, p: &Project) -> Result<Value> {
     let pl = project::fighter_of(file).context("only fighter DB files (Character/Player/PlNN/...) for now")?;
-    let db = fm.dir(pl).join("db");
+    let (root, _) = crate::modpaks::fighter_root(fm, pl, !p.vanilla, &crate::modpaks::export_prefix(&p.name), &log);
+    let db = root.join("db");
     let name = Path::new(file).file_name().and_then(|f| f.to_str()).unwrap_or(file);
     let hit: Option<PathBuf> = import::find_files(&db, name).find(|p| p.to_string_lossy().replace('\\', "/").ends_with(&format!("DB/{file}")));
     let hit = hit.with_context(|| format!("{file} not in the cache; run --list {pl} first"))?;
@@ -327,7 +335,7 @@ fn vanilla_db(fm: &Fmcli, file: &str) -> Result<Value> {
 fn set(proj: &str, file: &str, path: &str, value: &str) -> Result<()> {
     let mut p = Project::open_or_new(Path::new(proj))?;
     let fm = Fmcli::from_env();
-    let v = vanilla_db(&fm, file)?;
+    let v = vanilla_db(&fm, file, &p)?;
     let segs = project::parse_path(path);
     let cur = project::get(&v, &segs).with_context(|| format!("{path} not found in {file} (dbedit only changes existing values)"))?;
     let old = project::scalar_text(cur).with_context(|| format!("{path} is not a single value"))?;
@@ -432,5 +440,16 @@ fn export(proj: &str) -> Result<()> {
     let p = Project::open_or_new(Path::new(proj))?;
     let (out, report) = project::export(&p, &Fmcli::from_env(), &log)?;
     println!("{report}\nwrote {}", out.display());
+    Ok(())
+}
+
+fn base(proj: &str, which: &str) -> Result<()> {
+    let mut p = Project::open_or_new(Path::new(proj))?;
+    p.vanilla = which == "vanilla";
+    p.save()?;
+    println!("{}: base {which}", p.name);
+    if !p.edits.is_empty() {
+        println!("note: the project's {} edits keep the old values they were made against; export stops on any that no longer match", p.edits.len());
+    }
     Ok(())
 }

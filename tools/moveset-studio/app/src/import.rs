@@ -113,7 +113,20 @@ pub fn import_fighter(fm: &Fmcli, pl: &str, force: bool, log: &dyn Fn(String)) -
     fm.export(pl, "json", &format!("{C}/Character/Common/AnimTable/DA_AnimTable_{pl}.uasset"), "table", force)?;
     log(format!("{pl}: model"));
     let mesh_dir = fm.dir(pl).join("mesh");
-    if force || find_files(&mesh_dir, ".uemodel").next().is_none() {
+    // some modded fighters have no mesh of their own (they borrow another's); moves and values still work
+    let none = mesh_dir.join("none.txt");
+    if force || (find_files(&mesh_dir, ".uemodel").next().is_none() && !none.exists()) {
+        if let Err(e) = import_mesh(fm, pl) {
+            log(format!("{pl}: no model ({e:#})"));
+            std::fs::create_dir_all(&mesh_dir)?;
+            std::fs::write(&none, format!("{e:#}\n"))?;
+        }
+    }
+    Ok(())
+}
+
+fn import_mesh(fm: &Fmcli, pl: &str) -> Result<()> {
+    {
         let low = pl.to_lowercase();
         let main = format!("{C}/Character/Player/{pl}/Model/{pl}_100/Mesh/SK_{low}_100.uasset");
         let path = if fm.ls(&main).map(|v| !v.is_empty()).unwrap_or(false) {
@@ -122,7 +135,7 @@ pub fn import_fighter(fm: &Fmcli, pl: &str, force: bool, log: &dyn Fn(String)) -
             // _000/_001 are skeleton carriers (a 24-vertex cube): take another costume
             fm.ls(&format!("{C}/Character/Player/{pl}/Model/**/Mesh/SK_*.uasset"))?
                 .into_iter()
-                .find(|p| !p.ends_with("_000.uasset") && !p.ends_with("_001.uasset"))
+                .find(|p| !p.ends_with("_000.uasset") && !p.ends_with("_001.uasset") && !p.contains("PhysicsAsset"))
                 .context("no skeletal mesh found")?
         };
         fm.export(pl, "export", &path, "mesh", true)?;

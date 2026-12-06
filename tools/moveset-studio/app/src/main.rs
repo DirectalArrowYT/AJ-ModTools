@@ -7,6 +7,7 @@ mod png;
 mod project;
 mod import;
 mod render;
+mod modpaks;
 mod roster;
 mod skel;
 mod zen;
@@ -38,6 +39,8 @@ struct Fighter {
     moves: BTreeMap<String, roster::CmdMove>,
     /// montage name -> what its cancel windows go into
     cancels: BTreeMap<String, Vec<roster::CancelTo>>,
+    /// mod paks whose DB/Lua for this fighter are shown (lowest priority first); empty: vanilla
+    mods: Vec<String>,
 }
 
 fn collect_choices(v: &serde_json::Value, key: &str, out: &mut BTreeMap<String, std::collections::BTreeSet<String>>) {
@@ -78,6 +81,8 @@ enum Msg {
     Move(anyhow::Result<Move>),
     Export(anyhow::Result<(PathBuf, String)>),
     Roster(Vec<(String, String)>),
+    /// fighters some installed mod changes
+    Modded(std::collections::BTreeSet<String>),
 }
 
 struct App {
@@ -85,6 +90,9 @@ struct App {
     fmcli_path: String,
     pl: String,
     fighters: Vec<(String, String)>,
+    modded: std::collections::BTreeSet<String>,
+    /// a move with no readable anims, shown as its DB rows only
+    db_view: Option<usize>,
     fighter_q: String,
     tx: Sender<Msg>,
     rx: Receiver<Msg>,
@@ -255,6 +263,32 @@ const QUICK_DAMAGE: &[(&[&str], &str, &str)] = &[
 
 /// the Quick view: hit/cancel windows in frames, hitbox size/bone/offset, the main damage values
 #[allow(clippy::too_many_arguments)]
+/// every DamageParam row of an attack except `skip`, collapsed, editable (rows Lua applies by name have no hitbox)
+fn damage_rows(ui: &mut egui::Ui, proj: &mut Project, terms: &Terms, f: &Fighter, a: &Attack, skip: &[String]) -> bool {
+    let mut changed = false;
+    let dp_file = format!("{}/DamageParam.json", a.db_rel);
+    for (row, rv) in a.damage_param.as_object().into_iter().flatten() {
+        if skip.contains(row) {
+            continue;
+        }
+        egui::CollapsingHeader::new(terms.label(row)).id_salt(("dr", &a.name, row)).show(ui, |ui| {
+            for (g, gv) in rv.as_object().into_iter().flatten() {
+                let Some(obj) = gv.as_object() else { continue };
+                ui.label(egui::RichText::new(terms.label(g.strip_prefix("Group_").unwrap_or(g))).strong());
+                egui::Grid::new(("drg", &a.name, row, g)).num_columns(3).show(ui, |ui| {
+                    for (k, v) in obj {
+                        if project::scalar_text(v).is_some() {
+                            let path = vec![Seg::Key(row.clone()), Seg::Key(g.clone()), Seg::Key(k.clone())];
+                            changed |= edit_field(ui, proj, terms, &f.choices, &dp_file, &a.damage_param, path, 0.0);
+                        }
+                    }
+                });
+            }
+        });
+    }
+    changed
+}
+
 fn quick_values(
     ui: &mut egui::Ui,
     proj: &mut Project,
@@ -414,17 +448,24 @@ fn add_cjk_font(ctx: &egui::Context) {
     ctx.set_fonts(fonts);
 }
 
-fn load_fighter(fm: &Fmcli, pl: &str, force: bool, log: &dyn Fn(String)) -> anyhow::Result<Fighter> {
+/// `base`: the project, whose `vanilla` setting decides whether installed mods are laid over the game's files
+fn load_fighter(fm: &Fmcli, pl: &str, force: bool, base: Option<&Project>, log: &dyn Fn(String)) -> anyhow::Result<Fighter> {
     import::import_fighter(fm, pl, force, log)?;
     let dir = fm.dir(pl);
+    log(format!("{pl}: mods"));
+    let (root, mods) = match base {
+        Some(p) => modpaks::fighter_root(fm, pl, !p.vanilla, &modpaks::export_prefix(&p.name), log),
+        None => modpaks::fighter_root(fm, pl, true, "", log),
+    };
+    let mods = mods.into_iter().map(|m| m.name).collect();
     log(format!("{pl}: reading"));
     let table = match import::find_files(&dir.join("table"), ".json").next() {
         Some(p) => data::read_anim_table(&p)?,
         None => BTreeMap::new(),
     };
-    let luas: Vec<PathBuf> = import::find_files(&dir.join("lua"), ".lua").collect();
+    let luas: Vec<PathBuf> = import::find_files(&root.join("lua"), ".lua").collect();
     let mut attacks = Vec::new();
-    for ap in import::find_files(&dir.join("db"), "AttackParam.json") {
+    for ap in import::find_files(&root.join("db"), "AttackParam.json") {
         let fname = ap.file_name().and_then(|f| f.to_str()).unwrap_or("");
         if fname != "AttackParam.json" {
             continue;
@@ -452,9 +493,14 @@ fn load_fighter(fm: &Fmcli, pl: &str, force: bool, log: &dyn Fn(String)) -> anyh
         log(format!("cancels: {e:#}"));
         BTreeMap::new()
     });
-    let mpath = import::find_files(&dir.join("mesh"), ".uemodel").next().ok_or_else(|| anyhow::anyhow!("no .uemodel"))?;
-    let model = ueformat::read_model(&mpath)?;
-    let st = import::section_textures(fm, pl, &mpath, &model.sections, log);
+    let (model, st) = match import::find_files(&dir.join("mesh"), ".uemodel").next() {
+        Some(mpath) => {
+            let model = ueformat::read_model(&mpath)?;
+            let st = import::section_textures(fm, pl, &mpath, &model.sections, log);
+            (model, st)
+        }
+        None => (ueformat::Model::default(), Vec::new()),
+    };
     let visible = st.iter().map(|x| x.1).collect();
     let textures = st
         .iter()
@@ -467,7 +513,7 @@ fn load_fighter(fm: &Fmcli, pl: &str, force: bool, log: &dyn Fn(String)) -> anyh
         collect_choices(&a.damage_param, "", &mut ch);
     }
     let choices = ch.into_iter().map(|(k, v)| (k, v.into_iter().collect())).collect();
-    Ok(Fighter { pl: pl.into(), attacks, table, model, textures, visible, skel, choices, moves, cancels })
+    Ok(Fighter { pl: pl.into(), attacks, table, model, textures, visible, skel, choices, moves, cancels, mods })
 }
 
 fn load_move(fm: &Fmcli, f: &Fighter, attack: usize, anim: usize, log: &dyn Fn(String)) -> anyhow::Result<Move> {
@@ -516,6 +562,8 @@ impl App {
             fm,
             pl: std::env::args().nth(1).unwrap_or_else(|| "Pl02".into()),
             fighters: Vec::new(),
+            modded: Default::default(),
+            db_view: None,
             fighter_q: String::new(),
             tx,
             rx,
@@ -543,7 +591,9 @@ impl App {
             full: false,
             autoshot: std::env::var("MS_AUTOSHOT").ok().and_then(|v| {
                 let p: Vec<&str> = v.splitn(4, ':').collect();
-                Some((p.first()?.to_string(), p.get(1)?.parse().ok()?, p.get(2)?.parse().ok()?, p.get(3)?.to_string(), 0))
+                // anim "db": the move's values-only view
+                let ni = if p.get(1) == Some(&"db") { usize::MAX } else { p.get(1)?.parse().ok()? };
+                Some((p.first()?.to_string(), ni, p.get(2)?.parse().ok()?, p.get(3)?.to_string(), 0))
             }),
         }
     }
@@ -556,8 +606,12 @@ impl App {
         }
         let (fm, tx, ctx) = (self.fm.clone(), self.tx.clone(), ctx.clone());
         let fallback: BTreeMap<String, String> = self.fighters.iter().cloned().collect();
+        let skip = modpaks::export_prefix(&self.project.name);
         std::thread::spawn(move || {
             let paks = roster::paks_dir(&fm.exe);
+            if let Some(p) = &paks {
+                let _ = tx.send(Msg::Modded(modpaks::modded_fighters(&modpaks::scan(p, &skip))));
+            }
             match roster::roster(&fm, paks.as_deref(), &fallback, force) {
                 Ok(v) => {
                     let _ = tx.send(Msg::Roster(v));
@@ -576,14 +630,16 @@ impl App {
         }
         self.fm.exe = self.fmcli_path.clone().into();
         let (fm, pl, tx, ctx) = (self.fm.clone(), self.pl.trim().to_string(), self.tx.clone(), ctx.clone());
+        let base = Project { edits: Vec::new(), timing: Vec::new(), ..self.project.clone() };
         self.busy = true;
         self.mv = None;
+        self.db_view = None;
         std::thread::spawn(move || {
             let log = |s: String| {
                 let _ = tx.send(Msg::Log(s));
                 ctx.request_repaint();
             };
-            let r = load_fighter(&fm, &pl, force, &log);
+            let r = load_fighter(&fm, &pl, force, Some(&base), &log);
             let _ = tx.send(Msg::Fighter(r));
             ctx.request_repaint();
         });
@@ -591,6 +647,7 @@ impl App {
 
     fn pick(&mut self, ctx: &egui::Context, attack: usize, anim: usize) {
         let Some(f) = self.fighter.clone() else { return };
+        self.db_view = None;
         let (fm, tx, ctx) = (self.fm.clone(), self.tx.clone(), ctx.clone());
         self.busy = true;
         std::thread::spawn(move || {
@@ -651,6 +708,7 @@ impl App {
                         Err(e) => self.status = format!("error: {e:#}"),
                     }
                 }
+                Msg::Modded(m) => self.modded = m,
                 Msg::Roster(v) => {
                     if !v.is_empty() {
                         self.fighters = v;
@@ -755,7 +813,10 @@ impl App {
                     }
                     egui::ScrollArea::vertical().max_height(420.0).show(ui, |ui| {
                         for (k, n) in hits {
-                            let t = if n.is_empty() { k.clone() } else { format!("{n}  ({k})") };
+                            let mut t = if n.is_empty() { k.clone() } else { format!("{n}  ({k})") };
+                            if self.modded.contains(k) {
+                                t.push_str("  · modded");
+                            }
                             if ui.selectable_label(*k == self.pl, t).clicked() {
                                 pick = Some(k.clone());
                             }
@@ -770,6 +831,24 @@ impl App {
             }
             if ui.add_enabled(!self.busy, egui::Button::new("Re-import")).on_hover_text("export again from the game").clicked() {
                 self.open(&ctx, true);
+            }
+            let mut mods = !self.project.vanilla;
+            let r = ui.add_enabled(!self.busy, egui::Checkbox::new(&mut mods, "with mods")).on_hover_text(
+                "On: edit what the game runs, with your installed mods (~mods, ~deluxe_mods) laid over the game's files; \
+                 export then loads after those mods. Off: edit the vanilla game. Saved in the project.",
+            );
+            if r.changed() {
+                self.project.vanilla = !mods;
+                self.dirty = true;
+                self.save_project();
+                if self.fighter.is_some() {
+                    self.open(&ctx, false);
+                }
+            }
+            if let Some(f) = self.fighter.as_ref().filter(|f| !f.mods.is_empty()) {
+                let short: Vec<String> = f.mods.iter().map(|m| m.trim_start_matches("zzz_").trim_end_matches(".pak").trim_end_matches("_P").to_string()).collect();
+                ui.label(egui::RichText::new(format!("modded: {}", short.join(", "))).color(Color32::from_rgb(230, 190, 90)))
+                    .on_hover_text(format!("This fighter's moves come from these mods (lowest priority first):\n{}", f.mods.join("\n")));
             }
             ui.separator();
             ui.label("fmcli");
@@ -811,6 +890,16 @@ impl App {
         egui::ScrollArea::vertical().show(ui, |ui| {
             for (ai, a) in f.attacks.iter().enumerate() {
                 if a.anims.is_empty() {
+                    if a.damage_param.as_object().is_some_and(|o| !o.is_empty()) {
+                        let (title, _) = roster::attack_title(&a.name, &f.moves);
+                        egui::CollapsingHeader::new(egui::RichText::new(&title).strong()).id_salt(("atk", &a.name)).show(ui, |ui| {
+                            if ui.selectable_label(self.mv.is_none() && self.db_view == Some(ai), egui::RichText::new("Values (no animation)").italics())
+                                .on_hover_text("this move's Lua isn't one the app can read; its damage rows can still be edited").clicked() {
+                                self.mv = None;
+                                self.db_view = Some(ai);
+                            }
+                        });
+                    }
                     continue;
                 }
                 let (title, input) = roster::attack_title(&a.name, &f.moves);
@@ -892,6 +981,23 @@ impl App {
     }
 
     fn properties(&mut self, ui: &mut egui::Ui) {
+        if let (Some(f), None, Some(ai)) = (self.fighter.clone(), self.mv.as_ref(), self.db_view) {
+            if let Some(a) = f.attacks.get(ai) {
+                let mut changed = false;
+                egui::ScrollArea::vertical().show(ui, |ui| {
+                    ui.heading(roster::attack_title(&a.name, &f.moves).0);
+                    ui.label(egui::RichText::new("No animation found for this move (its Lua isn't one the app can read), so there's no timeline or hitbox preview. Its damage rows are all editable here.").weak());
+                    ui.separator();
+                    changed = damage_rows(ui, &mut self.project, &self.terms, &f, a, &[]);
+                    ui.separator();
+                    self.changes_list(ui);
+                });
+                if changed {
+                    self.dirty = true;
+                }
+                return;
+            }
+        }
         let (Some(f), Some(m)) = (self.fighter.clone(), self.mv.as_ref()) else {
             ui.label("Pick a move.");
             self.changes_list(ui);
@@ -1037,7 +1143,7 @@ impl App {
                     rows.push(row);
                 }
             }
-            for row in rows {
+            for row in rows.clone() {
                 ui.separator();
                 let Some(rv) = a.damage_param.get(&row) else {
                     ui.colored_label(Color32::YELLOW, format!("DamageParam row {row} not found"));
@@ -1061,6 +1167,14 @@ impl App {
                         });
                     });
                 }
+            }
+            let others = a.damage_param.as_object().map(|o| o.len()).unwrap_or(0).saturating_sub(rows.len());
+            if others > 0 {
+                ui.separator();
+                egui::CollapsingHeader::new(format!("Other damage rows of this move ({others})")).id_salt("otherrows").show(ui, |ui| {
+                    ui.label(egui::RichText::new("rows no hitbox here points at: other steps, or ones the Lua applies by name").small().weak());
+                    changed |= damage_rows(ui, &mut self.project, &self.terms, &f, a, &rows);
+                });
             }
             ui.separator();
             ui.collapsing("Lua plan", |ui| {
@@ -1383,6 +1497,12 @@ impl App {
             ui.centered_and_justified(|ui| ui.label("Open a fighter"));
             return;
         };
+        if f.model.positions.is_empty() {
+            ui.centered_and_justified(|ui| {
+                ui.label(format!("{} has no model of its own in the game files (a mod may borrow another fighter's).\nMoves, values and timing still work.", f.pl))
+            });
+            return;
+        }
         if self.mesh_for != f.pl {
             skel::skin(&f.model, &f.skel, &f.skel.bind_global, &mut self.skinned);
             vp.set_mesh(&rs.device, &self.skinned, &f.model.indices);
@@ -1506,7 +1626,11 @@ impl App {
             }
             return;
         }
-        if self.mv.is_none() {
+        if ni == usize::MAX && self.db_view.is_none() {
+            let f = self.fighter.clone().unwrap();
+            self.db_view = f.attacks.iter().position(|a| a.name == atk);
+        }
+        if self.mv.is_none() && ni != usize::MAX {
             if n == 1 {
                 let f = self.fighter.clone().unwrap();
                 if let Some(ai) = f.attacks.iter().position(|a| a.name == atk) {
@@ -1565,7 +1689,7 @@ impl eframe::App for App {
 fn check(pl: &str, attack: Option<&str>) -> anyhow::Result<()> {
     let fm = Fmcli::from_env();
     let log = |s: String| eprintln!("{s}");
-    let f = load_fighter(&fm, pl, false, &log)?;
+    let f = load_fighter(&fm, pl, false, None, &log)?;
     println!("{}: {} attacks, {} verts, {} tris, {} bones", f.pl, f.attacks.len(), f.model.positions.len(), f.model.indices.len() / 3, f.model.bones.len());
     // bind convention: a bone's global position should sit among the vertices weighted to it
     for b in ["R_hand", "L_ankle", "head"] {

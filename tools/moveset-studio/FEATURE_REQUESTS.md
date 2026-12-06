@@ -24,19 +24,13 @@ When an entry is done, move it to **Done** with the commit hash.
 - [ ] Export without Python (port dbedit and pakbuild into the app) (maintainer, 2026-12-05)
 - [ ] Neither export has been loaded in the game yet (maintainer, 2026-12-05)
   Wanted: the first in-game test of a DB pak plus a timing container.
-- [ ] Edit DB rows that only exist in a mod (base a project on a mod's pak or tree) (AFO Chaos via Aj Deluxe, 2026-12-05)
-  Wanted: AFO Chaos's Q3 finisher row `個性2追撃フィニッシュ` in Pl249/Attack/ExUnique1/DamageParam.json. That row is
-  ported from Pl244 by AFOChaos/tools/build.py, and vanilla Pl249 doesn't have it.
-  Missing: `--set` only knows vanilla rows. Proposed: a project base layered on a mod's loose pak or folder,
-  e.g. `--base <zzz_*loose_P.pak | dir>`, so `--show`/`--set` see modded rows and export diffs against that base.
-  Stopgap: edited build.py by hand (AJ-DeluxeEdition 1ac73fdd, branch afochaos-phase2).
 - [ ] Create and edit projectile files a mod adds (Toya Pl247 session via Aj Deluxe, 2026-12-05)
   Wanted: resize Toya's custom fist projectiles, DB/Character/Player/Pl247/Projectile/PrjToyaJetburn{,AJ}_L1..L3GB.json:
   `パラメータ.スケール` (開始性能 / 最終性能 / 開始～最終への到達時間 / 開始～最終への推移タイプ), `コリジョン[0].半径`,
   `パラメータ.寿命`. They're referenced from Attack/ExtremeAction/ActionAttackParam.json `地上[0].弾`.
   Missing: the files aren't in vanilla and `--set` only edits vanilla paths. Wanted: clone a new Prj*.json from a
   vanilla one (e.g. PrjMeleeFinish), edit it, add it to a `弾` list, and emit the dblist lines a new file needs.
-  Overlaps the mod-base (`--base`) entry above and "Add and remove hitboxes and DB rows"; one feature may cover all three.
+  Reading a mod's files now works for Attack/ (see the Done "mod base" entry); Projectile/ isn't read yet. Overlaps "Add and remove hitboxes and DB rows"; one feature may cover all three.
   Stopgap: ToyaGamma/tools/build_data.py (branch toya-gamma, a2e3a8dc). Full note on AllMight:
   ~/.config/Claude/side-session-notes/local_7f2c32da-e47d-4b69-be99-8834fb7f659f/toya-r2/moveset-studio-gap.txt
 
@@ -61,6 +55,15 @@ When an entry is done, move it to **Done** with the commit hash.
 
 ## Done
 
+- [x] Edit DB rows that only exist in a mod (base a project on a mod's pak or tree) (AFO Chaos via Aj Deluxe, 2026-12-05)
+  Wanted: AFO Chaos's Q3 finisher row `個性2追撃フィニッシュ` in Pl249/Attack/ExUnique1/DamageParam.json. That row is
+  ported from Pl244 by AFOChaos/tools/build.py, and vanilla Pl249 doesn't have it.
+  Missing: `--set` only knows vanilla rows. Proposed: a project base layered on a mod's loose pak or folder,
+  e.g. `--base <zzz_*loose_P.pak | dir>`, so `--show`/`--set` see modded rows and export diffs against that base.
+  Stopgap: edited build.py by hand (AJ-DeluxeEdition 1ac73fdd, branch afochaos-phase2).
+  Done (2026-12-06): mods are the base by default. The app lays every installed loose pak that touches the fighter's
+  attack DB/Lua over vanilla (game pak priority); `--show`/`--set` and the UI see modded rows; export names the pak
+  `_N_P` to load after them. `--base <project> vanilla` (or untick **with mods**) goes back to vanilla.
 - [x] Retime clip notifies (effects, sounds, face changes) (maintainer, 2026-12-05)
   Missing: they live in the AnimSequence. It needs the same retoc/uatool round trip as montages.
 - [x] Remove clip notifies, or give a montage its own stripped clip copy (Alt AFO session, 2026-12-05)

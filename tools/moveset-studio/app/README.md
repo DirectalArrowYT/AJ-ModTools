@@ -38,7 +38,13 @@ environment. Re-run it after pulling to update.
 
 - Top left: the fighter list: the game's selectable roster (fighters with a command list, plus the Deluxe Edition
   clones from `DeluxeEdition/clones.txt`), named from the game's own text. Click it, type part of a name or Pl number,
-  pick one (or press Enter on a single match, or on an unlisted `Pl123`).
+  pick one (or press Enter on a single match, or on an unlisted `Pl123`). Fighters a mod changes are marked
+  `· modded`.
+- **with mods** (top bar, on by default, saved in the project): you edit what the game runs. Every legacy pak in the
+  game's `Paks` folders (`~mods`, `~deluxe_mods`, ...) that carries the fighter's attack DB or Lua is laid over the
+  vanilla files, in the game's pak priority (`_P`, then `_N_P` by N, then by name), so rows and values that only
+  exist in a mod can be edited too. The top bar names the mods in use. Untick it to edit the vanilla game.
+  Your own exported pak (`zzz_<Name>loose*`) is never read as a mod.
 - Left: the moves under their in-game names (Jab combo, Quirk 1 · *move name*, Counter attack, Plus Ultra…), hover
   for the input. Each move's anims are grouped into steps (Jab 1/2/3, Ground/Air, Hit N); the small buttons pick a
   part of a step. The blue `→ Dash, Quirk 2` after a step is what it can cancel into (from `ANS_AttackCancelFlag`).
@@ -57,7 +63,11 @@ environment. Re-run it after pulling to update.
   once (face, helpers) keep this mesh's own bind length, so faces don't distort on clips made for another skeleton.
 - Right: **Quick** (default) shows what you usually change, in plain words: the hit and cancel windows in frames
   (with what the cancel leads to), each hitbox's size, bone and offset, and the damage row's main values. **Full**
-  shows every DB value, the raw notify JSON and the Lua plan.
+  shows every DB value, the raw notify JSON and the Lua plan, plus the move's other damage rows (ones the Lua applies
+  by name, with no hitbox pointing at them).
+- A move whose Lua the app can't read (no animations found) is listed with a **Values (no animation)** entry: all its
+  damage rows, editable, without timeline or preview. A fighter with no model of its own (some mods borrow another
+  fighter's) still opens, without the 3D view.
 
 ## Editing and export
 
@@ -68,6 +78,9 @@ environment. Re-run it after pulling to update.
 - **Export pak** runs dbedit (which checks each change against your vanilla export and stops on any mismatch) and
   then [pakbuild](../../pakbuild/), and reads the pak back. Output: `<project>/out/zzz_<Name>loose_P.pak` + `.sig`,
   with the dbedit change list next to it. Copy both into `~mods` yourself; the app never writes to the game.
+  When the edited fighters are modded (and **with mods** is on), the pak holds the modded files with your edits and
+  is named `zzz_<Name>loose_<N>_P.pak`, with N picked to load after those mods; the mods themselves stay as they are.
+  If a mod changes later, export stops on any edit whose old value no longer matches.
 - Needs Python 3 for now (dbedit and pakbuild are Python). `moveset-studio --export <project>` does the same without a window.
 
 ### Timing (hit windows, cancel windows, effects, sounds, any notify)
@@ -92,7 +105,7 @@ environment. Re-run it after pulling to update.
   - `retoc`: `cargo install --git https://github.com/trumank/retoc retoc_cli --root <AJ-ModTools>/tools`,
     or any retoc on `PATH`.
 
-Everything also works without a window (`moveset-studio --help`): `--roster`, `--list`, `--show`, `--set`, `--time`, `--revert`,
+Everything also works without a window (`moveset-studio --help`): `--roster`, `--list`, `--show`, `--base`, `--set`, `--time`, `--revert`,
 `--changes`, `--export`, and `--check Pl02 Melee` (smoke test). See [../AGENTS.md](../AGENTS.md).
 
 ## Layout
@@ -104,6 +117,8 @@ Everything also works without a window (`moveset-studio --help`): `--roster`, `-
 | `src/data.rs` | Lua plan, anim table, montage + clip notifies, frame mapping, AttackParam/DamageParam |
 | `src/skel.rs` | posing and CPU skinning |
 | `src/render.rs` | wgpu offscreen viewport shown as an egui image |
+| `src/modpaks.rs` | installed mods: pak index reader, modded cache per fighter |
+| `src/roster.rs` | roster, move names, cancels, move grouping |
 | `src/project.rs` | project edits (dbedit format), timing edits, live apply, export |
 | `src/zen.rs` | montage timing export: retoc + uatool, IoStore container, read-back check |
 | `src/cli.rs` | headless commands |

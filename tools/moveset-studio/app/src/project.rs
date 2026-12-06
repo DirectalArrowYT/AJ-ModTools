@@ -129,11 +129,14 @@ fn get_mut<'a>(v: &'a mut Value, path: &[Seg]) -> Option<&'a mut Value> {
     Some(v)
 }
 
+#[derive(Clone)]
 pub struct Project {
     pub dir: PathBuf,
     pub name: String,
     pub edits: Vec<Edit>,
     pub timing: Vec<Timing>,
+    /// edit the vanilla game rather than what the installed mods make of it (project.json `"base": "vanilla"`)
+    pub vanilla: bool,
 }
 
 /// a notify retimed or removed. Times are as the asset stores them: montage seconds for montage notifies,
@@ -208,12 +211,12 @@ pub fn parse_timing(s: &str) -> Vec<Timing> {
 
 impl Project {
     pub fn open_or_new(dir: &Path) -> Result<Project> {
-        let name = std::fs::read_to_string(dir.join("project.json"))
-            .ok()
-            .and_then(|s| serde_json::from_str::<Value>(&s).ok())
+        let pj = std::fs::read_to_string(dir.join("project.json")).ok().and_then(|s| serde_json::from_str::<Value>(&s).ok());
+        let vanilla = pj.as_ref().is_some_and(|v| v["base"] == "vanilla");
+        let name = pj
             .and_then(|v| v["name"].as_str().map(String::from))
             .unwrap_or_else(|| dir.file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_else(|| "MyMoveset".into()));
-        let mut p = Project { dir: dir.to_path_buf(), name, edits: Vec::new(), timing: Vec::new() };
+        let mut p = Project { dir: dir.to_path_buf(), name, edits: Vec::new(), timing: Vec::new(), vanilla };
         if let Ok(t) = std::fs::read_to_string(dir.join("edits.txt")) {
             p.edits = parse_edits(&t);
         }
@@ -225,7 +228,7 @@ impl Project {
 
     pub fn save(&self) -> Result<()> {
         std::fs::create_dir_all(&self.dir)?;
-        std::fs::write(self.dir.join("project.json"), serde_json::to_string_pretty(&serde_json::json!({ "name": self.name }))?)?;
+        std::fs::write(self.dir.join("project.json"), serde_json::to_string_pretty(&serde_json::json!({ "name": self.name, "base": if self.vanilla { "vanilla" } else { "mods" } }))?)?;
         std::fs::write(self.dir.join("edits.txt"), edits_text(&self.edits, None))?;
         std::fs::write(self.dir.join("timing.txt"), timing_text(&self.timing))?;
         Ok(())
@@ -389,10 +392,15 @@ pub fn export(p: &Project, fm: &crate::import::Fmcli, log: &dyn Fn(String)) -> R
     let name: String = p.name.chars().filter(|c| c.is_ascii_alphanumeric()).collect();
     let name = if name.is_empty() { "MyMoveset".into() } else { name };
     let mut report = String::new();
-    let pak = outd.join(format!("zzz_{name}loose_P.pak"));
-    if p.edits.is_empty() {
-        let _ = std::fs::remove_file(&pak);
-    } else {
+    // earlier exports (with or without a _N priority)
+    let prefix = crate::modpaks::export_prefix(&p.name);
+    for f in std::fs::read_dir(&outd)?.flatten() {
+        let n = f.file_name().to_string_lossy().into_owned();
+        if n.starts_with(&prefix) && (n.ends_with("_P.pak") || n.ends_with("_P.sig")) {
+            let _ = std::fs::remove_file(f.path());
+        }
+    }
+    if !p.edits.is_empty() {
         let tools = tools.as_deref().context("AJ-ModTools tools folder not found (set MS_TOOLS)")?;
         let build = p.dir.join("build");
         let _ = std::fs::remove_dir_all(&build);
@@ -403,7 +411,15 @@ pub fn export(p: &Project, fm: &crate::import::Fmcli, log: &dyn Fn(String)) -> R
         if p.edits.iter().any(|e| fighter_of(&e.file).is_none()) {
             bail!("only fighter DB files (Character/Player/PlNN/...) can be exported for now");
         }
-        for pl in fighters {
+        // with mods as the base, values come from the modded cache and the pak must load after those mods
+        let mut above = 0;
+        let mut mod_names = Vec::new();
+        for pl in &fighters {
+            let (root, mods) = crate::modpaks::fighter_root(fm, pl, !p.vanilla, &prefix, log);
+            for m in &mods {
+                above = above.max(m.order());
+                mod_names.push(m.name.clone());
+            }
             log(format!("dbedit {pl}"));
             let ef = outd.join(format!("edits_{pl}.txt"));
             std::fs::write(&ef, edits_text(&p.edits, Some(pl)))?;
@@ -412,7 +428,7 @@ pub fn export(p: &Project, fm: &crate::import::Fmcli, log: &dyn Fn(String)) -> R
                 .arg("apply")
                 .arg(&ef)
                 .arg("--db")
-                .arg(fm.cache.join(pl).join("db"))
+                .arg(root.join("db"))
                 .arg("--out")
                 .arg(&build)
                 .arg("--changes")
@@ -420,6 +436,17 @@ pub fn export(p: &Project, fm: &crate::import::Fmcli, log: &dyn Fn(String)) -> R
             .with_context(|| format!("dbedit {pl}"))?;
             report.push_str(&out);
         }
+        let pak = if mod_names.is_empty() {
+            outd.join(format!("{prefix}_P.pak"))
+        } else {
+            mod_names.sort();
+            mod_names.dedup();
+            report.push_str(&format!(
+                "\nBased on the installed mods: {}. The pak is numbered to load after them.\n",
+                mod_names.join(", ")
+            ));
+            outd.join(format!("{prefix}_{}_P.pak", crate::modpaks::patch_number_above(above)))
+        };
         log("pakbuild".into());
         report.push_str(&run(Command::new(python()).arg(tools.join("pakbuild/pakbuild.py")).arg("build").arg(&build).arg(&pak))?);
         log("checking pak".into());
