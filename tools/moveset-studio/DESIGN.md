@@ -46,8 +46,9 @@ One attack name (`Unique1`, `Melee`, ...) ties four layers together (see `resear
 | Movement, tracking, armor per step | `.../ActionAttackParam.json` | yes | no |
 | Projectiles, movement, gauges, CPU combos, command list | `Projectile/Prj*.json`, `ActionParam`, `GaugeParam`, `AIComboList`, `CommandList` | yes | no |
 | Move logic | `Script/.../ActionAttack<Name>.lua` | yes | no |
-| Timing: hit and cancel windows, projectile spawns, counter windows, effect notifies and their attach/offset, sections, play rate | `AM_*` montages | yes | **no**: round-tripped through UAssetAPI JSON and retoc. Our mods already ship montages retimed this way |
+| Timing: hit and cancel windows, projectile spawns, counter windows, speed windows (`ANS_AnimSpeed`), sections | `AM_*` montages | yes | **no**: round-tripped through UAssetAPI JSON and retoc. Our mods already ship montages retimed this way |
 | New montage for a new move | | yes (cloned from an existing montage, clip reference swapped) | no |
+| Effects, sounds, face changes (`AN_PlayEffect`, sound and `ANS_ChangeFace` notifies) | on the `AnimSequence` clips, not the montages | yes: moved or added as montage notifies (montage notifies fire too) | no |
 | Animation clips | `AnimSequence` (ACL-compressed) | imported, previewed at once | **yes**, in the background |
 | New effect systems | Niagara / Cascade | placing and retiming existing ones: yes. Authoring new ones: later | **yes** for new systems |
 | Meshes, materials | | no (out of scope) | yes |
@@ -84,8 +85,8 @@ Each move is a Lua file with fixed globals (`OnBeginFunction_ActionAttackX`, `Co
 
 ## 5. Effects, rendered in the app
 
-What AJ ships (checked on Bakugo's Rising missile effect): ~2,700 Niagara systems and ~330 Cascade systems.
-Niagara emitters run on the CPU or the GPU:
+What AJ ships (phase 0 census, all of `Content/Effect`): 8,221 systems, **5,498 Cascade** and 2,723 Niagara.
+Niagara emitters run on the CPU (79%) or the GPU:
 
 - **CPU Niagara emitters** carry their compiled spawn/update scripts as VectorVM **bytecode** in the cooked
   asset (`CachedScriptVM.ByteCode`), plus curve and colour-curve data interfaces. A Rust VectorVM interpreter
@@ -101,7 +102,7 @@ Niagara emitters run on the CPU or the GPU:
   shader templates (additive / translucent / masked, texture, particle colour, sub-UV, common panner and
   erosion parameters) reading the material instance's real parameters and textures. That is close, not
   exact; the gap is shown per material so we know which ones need a closer template.
-- Effects attach to sockets from the montage's `ANS_PlayEffect_Niagara` notifies, with their offsets, and
+- Effects attach to sockets from the clips' `AN_PlayEffect` notifies (template, socket, location/rotation offset), and
   play on the timeline, so scrubbing scrubs the effect (deterministic re-sim from the notify start).
 
 ## 6. MVP features
@@ -148,7 +149,48 @@ bake (background, only for new clips / effect systems)
 - **Hitbox details**: confirm shapes other than spheres and the space `相対座標` is in, once, against the game.
 - **Unversioned C++ data assets** (some gadget/data assets) need a usmap; montages, DB and effects do not.
 
-## 9. Phases
+## 9. Phase 0 results (2026-12-05)
+
+Scripts in `spike/`.
+
+**Move timeline** (`move_timeline.py`, Bakugo `Pl02 Melee` and `Unique1`): the four layers join with no guessing.
+- Lua: each `ActionAttackX_Ground_N()` calls `InitializeActionAttack(N)` and plays an `EPlNNAnimationId::<key>`;
+  `DA_AnimTable_PlNN` maps the key to its `AM_` montage.
+- DB step `N` is `AttackParam` `<X>_Ground_<N+1>`. Steps whose montage has no `ANS_AttackMelee` also have no
+  hitbox entry (Pl02 Melee step 3), which confirms the mapping.
+- Montage notifies carry their settings in sub-objects: cancel lists, camera presets, `AN_SetAttackMoveSpeedV`,
+  Bakugo's homing-shot counts, `ANS_AnimSpeed` speeds. Speed windows (0.3x to 2x) are common, so the timeline
+  must count frames through them: Bakugo's 1st jab hits on game frames 5-7, the last combo hit on 67-71.
+  Some `ANS_AnimSpeed` have no stored speed (class default, still unknown).
+- **Effects, sounds and face changes are notifies on the clips, not the montages**: `AN_PlayEffect` with
+  template, socket and location/rotation offsets, sound cues with their bone, `ANS_ChangeFace`. Bakugo's combo
+  trails are Cascade (`P_ef_Pl02_attack_trail`).
+- fmcli bug found: when an asset exists in several paks, `json` writes every copy to the same file without
+  truncating, leaving a tail of the longer copy. The spike reads the first object; fmcli should be fixed.
+
+**Effect census** (`fx_census.py`, 298 folders, ~10 min):
+
+| | Count |
+|---|---|
+| Systems | 5,498 Cascade, 2,723 Niagara |
+| Niagara emitters | 12,032 CPU (bytecode, 45.8 MB in all), 3,183 GPU |
+| Cascade emitters | 27,105; 3,094 use GPU type data (still module data, so no harder) |
+| Niagara renderers | mesh 7,839, sprite 6,309, ribbon 435, light 257, decal 141 |
+| VM external calls | curves ~93% (`SampleCurve` 43k, vector 9.3k, colour 4.6k, 2D 1k), `GetSubUVDetails` 3.9k, collision query 898, vector field 569, skeletal-mesh bone sampling ~750, particle read ~200 |
+| Cascade modules (top) | Spawn, Required, ColorOverLife, Lifetime, Size, SizeMultiplyLife, TypeDataMesh, Velocity, ColorScaleOverLife, MeshRotation, SubUV, Location, ParameterDynamic, AccelerationDrag, Rotation, primitive sphere/cylinder |
+| Materials referenced | 3,223 |
+
+What this means for the renderer:
+- **Cascade first.** Two thirds of the systems, and Bakugo's combo trails are Cascade. About 25 module types
+  cover nearly all of it; mesh particles are as common as sprites.
+- **Niagara CPU is reachable:** a VectorVM interpreter plus curve data interfaces covers ~93% of external calls.
+  Then sub-UV, skeletal-mesh bone sampling (needs the posed skeleton, which the viewport has), vector fields,
+  and collision against a floor plane.
+- **GPU Niagara** is ~21% of Niagara emitters, spread over all fighters: approximation is needed from the start.
+- **Materials are the biggest fidelity risk:** 3,223 of them. The next spike should group them by parent material;
+  if a few dozen parents cover most, per-parent shader templates are realistic.
+
+## 10. Phases
 
 | Phase | Scope |
 |---|---|
@@ -156,6 +198,6 @@ bake (background, only for new clips / effect systems)
 | 1. Viewer | App shell from Visionary; fighter import; move list; model + animation; hitboxes; timeline. Read-only |
 | 2. Editor + export | Edit DB values, hitboxes, notify timing; diff project; pak export |
 | 3. Lua | Lua editor + sandboxed preview VM driving the viewport and timeline |
-| 4. Effects | Cascade + CPU Niagara (VectorVM) + material templates; GPU emitter approximation |
+| 4. Effects | Cascade first, then CPU Niagara (VectorVM) + material templates per parent material; GPU emitter approximation |
 | 5. Animations | Blender import/export, background bake |
 | 6. Later | New-move wizard (clone a move, new DB rows, montage, Lua), effect authoring, CPU combo editor, cancel-route graph |
