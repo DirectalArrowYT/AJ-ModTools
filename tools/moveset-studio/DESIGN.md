@@ -5,7 +5,7 @@ opening Unreal Editor. Open a fighter, scrub a move, see the model, hitboxes and
 anything about the move, and export a mod pak. UE only runs in the background, headless, for the few
 assets that must be cooked.
 
-Status: design only. Nothing is built yet. The name is a placeholder.
+Status: phase 1 (read-only viewer) built, see `app/` and section 9b. The name is a placeholder.
 
 ## Goals (from the user)
 
@@ -18,6 +18,22 @@ Status: design only. Nothing is built yet. The name is a placeholder.
 - **Lua move scripts** are edited here too. This is the one place to do everything for a move.
 - Lives in AJ-ModTools so other modders can use it. No game files ship with it: like the other tools, it
   reads the user's own copy of the game.
+- **The app is the main dev tool of the repo.** The whole workflow is the app plus Blender. The other tools
+  keep their own source and still run on their own, but they take a backseat: the app wraps them, and their
+  features move into it (see "App-first" below).
+
+## App-first: where the other tools go
+
+| Tool | In the app |
+|---|---|
+| `locale/` | English names next to the Japanese DB keys and Lua comments in every panel |
+| `tools/dbedit/` | DB value editing in the properties panel (phase 2), with its vanilla-match check and change list |
+| `tools/pakbuild/` | Export: builds the Lua/DB pak and merges `dblist.txt` (phase 2) |
+| `tools/anim/` | Blender <-> app animation round trip, Ultra Rumble retarget (phase 5) |
+| `tools/ue-pipeline/` | The background headless bake for clips, effects and meshes (phase 5) |
+| `tools/itemrows/`, `tools/recolor/` | Later: new-fighter/costume wizard, texture recolor |
+| PSK/PSA Blender addon | Stays in Blender; the app hands clips to it and takes them back |
+| `tools/asi-kit/` | Stays separate (native game mods, not moveset work) |
 
 ## 1. Stack
 

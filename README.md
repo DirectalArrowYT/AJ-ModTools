@@ -5,7 +5,18 @@ Use them for any AJ mod, not only Deluxe.
 
 No game files are included. Export what you need from your own copy of the game.
 
-## Tools
+## Moveset Studio: the main tool
+
+[Moveset Studio](tools/moveset-studio/) is the dev tool this repo is built around: a standalone app for making
+and editing movesets without opening Unreal Editor. Open a fighter, scrub a move, see the model, hitboxes and
+effects, change the move, and export a mod pak. The intended workflow is **Moveset Studio + Blender**, nothing else.
+Status: phase 1, a read-only viewer (moves, frame timeline, animated model, hitboxes). Editing and export are next.
+See its [design](tools/moveset-studio/DESIGN.md).
+
+## Other tools
+
+These still work on their own, but they are moving into Moveset Studio, which wraps them
+(see "App-first" in the design). Reach for them directly only for what the app cannot do yet.
 
 | Tool | What it does | Status |
 |---|---|---|
