@@ -27,6 +27,19 @@ struct Fighter {
     table: BTreeMap<String, String>,
     model: ueformat::Model,
     skel: skel::Skeleton,
+    /// DB key -> the Japanese string values the fighter's DB uses for it (dropdown choices)
+    choices: Choices,
+}
+
+fn collect_choices(v: &serde_json::Value, key: &str, out: &mut BTreeMap<String, std::collections::BTreeSet<String>>) {
+    match v {
+        serde_json::Value::Object(o) => o.iter().for_each(|(k, x)| collect_choices(x, k, out)),
+        serde_json::Value::Array(a) => a.iter().for_each(|x| collect_choices(x, key, out)),
+        serde_json::Value::String(s) if project::has_jp(s) => {
+            out.entry(key.to_string()).or_default().insert(s.clone());
+        }
+        _ => {}
+    }
 }
 
 struct Clip {
@@ -83,6 +96,8 @@ struct App {
     export_status: String,
     /// timeline drag: (notify index in mv.notifies, what is dragged, grab offset in s)
     drag: Option<(usize, Grab, f32)>,
+    /// timeline shows every raw notify row instead of the simple lanes
+    tl_advanced: bool,
     /// MS_AUTOSHOT="Attack:anim index:seconds:out.png": open, pick, screenshot, quit (for tests)
     autoshot: Option<(String, usize, f32, String, u32)>,
 }
@@ -103,7 +118,24 @@ fn fmt_num(v: f64) -> String {
 }
 
 /// label + value widget for one DB scalar; records the change in the project. `speed` 0 = auto.
-fn edit_field(ui: &mut egui::Ui, proj: &mut Project, terms: &Terms, file: &str, vanilla: &serde_json::Value, path: Vec<Seg>, speed: f64) -> bool {
+type Choices = BTreeMap<String, Vec<String>>;
+
+/// the field's name in English, Japanese (and vanilla when edited) on hover
+fn field_label(ui: &mut egui::Ui, terms: &Terms, key: &str, edited: bool, van: &str) {
+    let lab = terms.label(key);
+    let tip = match (key != lab, edited) {
+        (true, true) => format!("{key}\nvanilla: {}", terms.label(van)),
+        (true, false) => key.to_string(),
+        (false, true) => format!("vanilla: {}", terms.label(van)),
+        (false, false) => String::new(),
+    };
+    let r = if edited { ui.colored_label(Color32::from_rgb(255, 200, 60), lab) } else { ui.label(lab) };
+    if !tip.is_empty() {
+        r.on_hover_text(tip);
+    }
+}
+
+fn edit_field(ui: &mut egui::Ui, proj: &mut Project, terms: &Terms, ch: &Choices, file: &str, vanilla: &serde_json::Value, path: Vec<Seg>, speed: f64) -> bool {
     let key = match path.last() {
         Some(Seg::Key(k)) => k.clone(),
         Some(Seg::Idx(i)) => format!("[{i}]"),
@@ -112,14 +144,27 @@ fn edit_field(ui: &mut egui::Ui, proj: &mut Project, terms: &Terms, file: &str, 
     let Some(van) = project::get(vanilla, &path).and_then(project::scalar_text) else { return false };
     let edited = proj.edit_for(file, &path).map(|e| e.new.clone());
     let cur = edited.clone().unwrap_or_else(|| van.clone());
-    let lab = terms.label(&key);
-    if edited.is_some() {
-        ui.colored_label(Color32::from_rgb(255, 200, 60), lab).on_hover_text(format!("vanilla: {van}"));
-    } else {
-        ui.label(lab);
-    }
+    field_label(ui, terms, &key, edited.is_some(), &van);
     let mut new = None;
+    let opts = ch.get(&key).filter(|o| o.len() > 1 || project::has_jp(&van));
     match (cur.parse::<f64>(), van.parse::<f64>()) {
+        _ if opts.is_some() => {
+            // Japanese values the game matches on: pick from the ones it uses, shown in English
+            let r = egui::ComboBox::from_id_salt(("ch", file, project::path_text(&path))).selected_text(terms.label(&cur)).height(400.0).show_ui(ui, |ui| {
+                for o in opts.unwrap() {
+                    let r = ui.selectable_label(*o == cur, terms.label(o));
+                    if r.clicked() {
+                        new = Some(o.clone());
+                    }
+                    if terms.en(o).is_some() {
+                        r.on_hover_text(o);
+                    }
+                }
+            });
+            if terms.en(&cur).is_some() {
+                r.response.on_hover_text(&cur);
+            }
+        }
         (Ok(mut x), Ok(_)) => {
             let sp = if speed > 0.0 { speed } else { (x.abs() * 0.01).max(0.01) };
             if ui.add(egui::DragValue::new(&mut x).speed(sp).min_decimals(0).max_decimals(4)).changed() {
@@ -154,12 +199,7 @@ fn socket_field(ui: &mut egui::Ui, proj: &mut Project, terms: &Terms, sk: &skel:
     let Some(van) = project::get(vanilla, &path).and_then(project::scalar_text) else { return false };
     let edited = proj.edit_for(file, &path).map(|e| e.new.clone());
     let cur = edited.clone().unwrap_or_else(|| van.clone());
-    let lab = terms.label("ソケット");
-    if edited.is_some() {
-        ui.colored_label(Color32::from_rgb(255, 200, 60), lab).on_hover_text(format!("vanilla: {van}"));
-    } else {
-        ui.label(lab);
-    }
+    field_label(ui, terms, "ソケット", edited.is_some(), &van);
     let mut new = None;
     egui::ComboBox::from_id_salt(("sock", project::path_text(&path))).selected_text(&cur).height(400.0).show_ui(ui, |ui| {
         let mut names: Vec<&String> = sk.names.iter().collect();
@@ -236,7 +276,13 @@ fn load_fighter(fm: &Fmcli, pl: &str, force: bool, log: &dyn Fn(String)) -> anyh
     let mpath = import::find_files(&dir.join("mesh"), ".uemodel").next().ok_or_else(|| anyhow::anyhow!("no .uemodel"))?;
     let model = ueformat::read_model(&mpath)?;
     let skel = skel::Skeleton::new(&model);
-    Ok(Fighter { pl: pl.into(), attacks, table, model, skel })
+    let mut ch = BTreeMap::new();
+    for a in &attacks {
+        collect_choices(&a.attack_param, "", &mut ch);
+        collect_choices(&a.damage_param, "", &mut ch);
+    }
+    let choices = ch.into_iter().map(|(k, v)| (k, v.into_iter().collect())).collect();
+    Ok(Fighter { pl: pl.into(), attacks, table, model, skel, choices })
 }
 
 fn load_move(fm: &Fmcli, f: &Fighter, attack: usize, anim: usize, log: &dyn Fn(String)) -> anyhow::Result<Move> {
@@ -305,6 +351,7 @@ impl App {
             terms: Terms::load(),
             export_status: String::new(),
             drag: None,
+            tl_advanced: false,
             autoshot: std::env::var("MS_AUTOSHOT").ok().and_then(|v| {
                 let p: Vec<&str> = v.splitn(4, ':').collect();
                 Some((p.first()?.to_string(), p.get(1)?.parse().ok()?, p.get(2)?.parse().ok()?, p.get(3)?.to_string(), 0))
@@ -626,6 +673,9 @@ impl App {
             } else {
                 ui.strong(format!("Hitboxes: AttackParam {key}"));
             }
+            // the damage row a hitbox uses: one of this attack's DamageParam rows
+            let mut ch_ap = f.choices.clone();
+            ch_ap.insert("ダメージ設定".into(), a.damage_param.as_object().map(|o| o.keys().cloned().collect()).unwrap_or_default());
             let mut rows: Vec<String> = Vec::new();
             for (i, h) in hb.iter().enumerate() {
                 let base = vec![Seg::Key(key.clone()), Seg::Key("コリジョン".into()), Seg::Idx(i)];
@@ -640,10 +690,10 @@ impl App {
                                 for kk in o.keys() {
                                     let mut p = at(k);
                                     p.push(Seg::Key(kk.clone()));
-                                    changed |= edit_field(ui, &mut self.project, &self.terms, &ap_file, &a.attack_param, p, 0.5);
+                                    changed |= edit_field(ui, &mut self.project, &self.terms, &ch_ap, &ap_file, &a.attack_param, p, 0.5);
                                 }
                             } else if project::scalar_text(v).is_some() {
-                                changed |= edit_field(ui, &mut self.project, &self.terms, &ap_file, &a.attack_param, at(k), 0.5);
+                                changed |= edit_field(ui, &mut self.project, &self.terms, &ch_ap, &ap_file, &a.attack_param, at(k), 0.5);
                             }
                         }
                     });
@@ -662,12 +712,12 @@ impl App {
                 ui.strong(format!("Damage: {}", self.terms.label(&row)));
                 for (g, gv) in rv.as_object().into_iter().flatten() {
                     let Some(obj) = gv.as_object() else { continue };
-                    egui::CollapsingHeader::new(g).id_salt(("dg", &row, g)).default_open(g == "Group_Basic").show(ui, |ui| {
+                    egui::CollapsingHeader::new(self.terms.label(g.strip_prefix("Group_").unwrap_or(g))).id_salt(("dg", &row, g)).default_open(g == "Group_Basic").show(ui, |ui| {
                         egui::Grid::new(("dgg", &row, g)).num_columns(3).show(ui, |ui| {
                             for (k, v) in obj {
                                 let path = vec![Seg::Key(row.clone()), Seg::Key(g.clone()), Seg::Key(k.clone())];
                                 if project::scalar_text(v).is_some() {
-                                    changed |= edit_field(ui, &mut self.project, &self.terms, &dp_file, &a.damage_param, path, 0.0);
+                                    changed |= edit_field(ui, &mut self.project, &self.terms, &f.choices, &dp_file, &a.damage_param, path, 0.0);
                                 } else {
                                     ui.label(self.terms.label(k));
                                     ui.label(egui::RichText::new(v.to_string()).weak());
@@ -705,7 +755,10 @@ impl App {
                         revert = Some(i);
                     }
                     let file = e.file.rsplit('/').take(2).collect::<Vec<_>>().into_iter().rev().collect::<Vec<_>>().join("/");
-                    ui.label(egui::RichText::new(format!("{file}  {}  {} -> {}", project::path_text(&e.path), e.old, e.new)).monospace().size(11.0));
+                    let path = project::path_text(&e.path);
+                    let t = &self.terms;
+                    ui.label(egui::RichText::new(format!("{file}  {}  {} -> {}", t.label(&path), t.label(&e.old), t.label(&e.new))).monospace().size(11.0))
+                        .on_hover_text(format!("{path}  {} -> {}", e.old, e.new));
                 });
             }
             if let Some(i) = revert {
@@ -764,6 +817,8 @@ impl App {
             }
             ui.add(egui::Slider::new(&mut self.rate, 0.05..=2.0).text("rate"));
             ui.checkbox(&mut self.show_hitboxes, "hitboxes");
+            ui.checkbox(&mut self.tl_advanced, "Advanced")
+                .on_hover_text("show every notify as its own row, including engine bookkeeping (sections, anim end, camera)");
             ui.label(format!(
                 "frame {:.1} / {:.0}   {:.3}s{}",
                 m.montage.frame(self.t),
@@ -772,15 +827,28 @@ impl App {
                 if m.montage.hit_open(self.t) { "   HIT WINDOW" } else { "" }
             ));
         });
-        // rows: one per notify name, montage first then clip notifies
-        let mut rows: Vec<(String, bool)> = Vec::new();
+        // rows: simple mode groups notifies into a few named lanes and hides engine
+        // bookkeeping; Advanced shows one row per raw notify name, montage first
+        let adv = self.tl_advanced;
+        let lane = |n: &data::Notify| -> Option<String> {
+            if adv {
+                return Some(format!("{}{}", if n.clip.is_empty() { "0" } else { "1" }, n.name));
+            }
+            simple_lane(&n.name).map(|(o, l)| format!("{o}{l}"))
+        };
+        let mut rows: Vec<String> = Vec::new();
         for n in &m.notifies {
-            let k = (n.name.clone(), !n.clip.is_empty());
-            if !rows.contains(&k) {
-                rows.push(k);
+            if let Some(k) = lane(n) {
+                if !rows.contains(&k) {
+                    rows.push(k);
+                }
             }
         }
-        rows.sort_by_key(|r| r.1);
+        if adv {
+            rows.sort_by_key(|r| r.starts_with('1'));
+        } else {
+            rows.sort();
+        }
         let row_h = 16.0;
         let label_w = 190.0;
         let h = (rows.len() as f32 + 1.5) * row_h;
@@ -816,19 +884,24 @@ impl App {
                 p.text(egui::pos2(x + 2.0, r.bottom() - 2.0), egui::Align2::LEFT_BOTTOM, name, egui::FontId::proportional(10.0), Color32::from_rgb(140, 140, 220));
             }
             let mut hover: Option<(usize, egui::Rect)> = None;
-            for (ri, (name, clip)) in rows.iter().enumerate() {
+            for (ri, key) in rows.iter().enumerate() {
                 let y = r.top() + (ri as f32 + 1.0) * row_h;
-                let col = if *clip { Color32::from_rgb(120, 200, 140) } else { Color32::from_gray(200) };
+                let (name, clip) = (&key[1..], adv && key.starts_with('1'));
+                let col = if clip { Color32::from_rgb(120, 200, 140) } else { Color32::from_gray(200) };
+                if ri % 2 == 1 {
+                    p.rect_filled(egui::Rect::from_min_size(egui::pos2(r.left(), y), egui::vec2(r.width(), row_h)), 0.0, Color32::from_gray(28));
+                }
                 p.text(egui::pos2(r.left() + 4.0, y + row_h / 2.0), egui::Align2::LEFT_CENTER, name, egui::FontId::proportional(11.0), col);
                 for (i, n) in m.notifies.iter().enumerate() {
-                    if &n.name != name || n.clip.is_empty() == *clip {
+                    if lane(n).as_ref() != Some(key) {
                         continue;
                     }
                     let c = match n.name.as_str() {
-                        "ANS_AttackMelee" => Color32::from_rgb(220, 70, 60),
+                        s if s.starts_with("ANS_AttackMelee") => Color32::from_rgb(220, 70, 60),
                         s if s.contains("Cancel") => Color32::from_rgb(70, 140, 220),
                         s if s.contains("Speed") => Color32::from_rgb(200, 170, 60),
-                        _ if *clip => Color32::from_rgb(90, 180, 110),
+                        s if s.contains("Combo") => Color32::from_rgb(170, 110, 220),
+                        _ if !n.clip.is_empty() => Color32::from_rgb(90, 180, 110),
                         _ => Color32::from_gray(150),
                     };
                     let c = if self.selected == Some(i) { Color32::WHITE } else { c };
@@ -1141,4 +1214,27 @@ fn main() -> eframe::Result {
         ..Default::default()
     };
     eframe::run_native("Moveset Studio", opts, Box::new(|cc| Ok(Box::new(App::new(cc)))))
+}
+
+/// Simple-timeline lane for a notify name: (sort order, English label), or None to hide it
+/// outside Advanced (sections, anim end, camera presets and other engine bookkeeping).
+fn simple_lane(name: &str) -> Option<(u8, &'static str)> {
+    let n = name;
+    Some(if n.starts_with("ANS_AttackMelee") || n.starts_with("ANS_Attack") && !n.contains("Cancel") {
+        (0, "Hit window")
+    } else if n.contains("Cancel") {
+        (1, "Cancel window")
+    } else if n.contains("NextEasyCombo") || n.contains("Combo") {
+        (2, "Combo link")
+    } else if n.contains("AnimSpeed") {
+        (3, "Speed change")
+    } else if n.contains("PlayEffect") || n.contains("Niagara") {
+        (4, "Effects")
+    } else if n.starts_with("Se") || n.starts_with("Vo") || n.contains("Sound") {
+        (5, "Sounds")
+    } else if n.contains("ChangeFace") {
+        (6, "Face")
+    } else {
+        return None;
+    })
 }

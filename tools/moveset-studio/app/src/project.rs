@@ -417,34 +417,102 @@ pub fn export(p: &Project, fm: &crate::import::Fmcli, log: &dyn Fn(String)) -> R
     Ok((outd, report))
 }
 
-/// English names for Japanese DB keys and values (AJ-ModTools locale/terms.tsv)
-pub struct Terms(pub BTreeMap<String, String>);
+/// English for the game's Japanese (AJ-ModTools locale/: terms.tsv glossary + lines.tsv by fingerprint),
+/// the same lookup as locale/ajlocale.py
+pub struct Terms {
+    terms: BTreeMap<String, String>,
+    lines: BTreeMap<String, String>,
+}
 
-impl Terms {
-    pub fn load() -> Terms {
-        let mut m = BTreeMap::new();
-        if let Some(t) = tools_dir().map(|t| t.join("../locale/terms.tsv")) {
-            if let Ok(s) = std::fs::read_to_string(t) {
-                for l in s.lines() {
-                    if l.starts_with('#') {
-                        continue;
-                    }
-                    if let Some((k, v)) = l.split_once('\t') {
-                        if !v.is_empty() {
-                            m.insert(k.trim().to_string(), v.to_string());
-                        }
-                    }
+fn norm(s: &str) -> String {
+    use unicode_normalization::UnicodeNormalization;
+    s.nfkc().collect::<String>().trim().to_string()
+}
+
+pub fn has_jp(s: &str) -> bool {
+    s.chars().any(|c| matches!(c, '\u{3040}'..='\u{30ff}' | '\u{3400}'..='\u{9fff}' | '\u{ff00}'..='\u{ffef}'))
+}
+
+fn load_tsv(p: &Path, key: impl Fn(&str) -> String) -> BTreeMap<String, String> {
+    let mut m = BTreeMap::new();
+    if let Ok(s) = std::fs::read_to_string(p) {
+        for l in s.lines().filter(|l| !l.starts_with('#')) {
+            if let Some((k, v)) = l.split_once('\t') {
+                if !v.is_empty() {
+                    m.insert(key(k), v.to_string());
                 }
             }
         }
-        Terms(m)
     }
-    /// "English (日本語)" for Japanese text with a known term, else the text
-    pub fn label(&self, s: &str) -> String {
-        match self.0.get(s) {
-            Some(e) => format!("{e} ({s})"),
-            None => s.to_string(),
+    m
+}
+
+impl Terms {
+    pub fn load() -> Terms {
+        let dir = std::env::var_os("MS_LOCALE").map(PathBuf::from).or_else(|| tools_dir().map(|t| t.join("../locale")));
+        let (terms, lines) = match dir {
+            Some(d) => (load_tsv(&d.join("terms.tsv"), norm), load_tsv(&d.join("lines.tsv"), |k| k.to_string())),
+            None => Default::default(),
+        };
+        Terms { terms, lines }
+    }
+
+    fn whole(&self, s: &str) -> Option<String> {
+        let n = norm(s);
+        if let Some(e) = self.terms.get(&n) {
+            return Some(e.clone());
         }
+        let h = sha1_smol::Sha1::from(n.as_bytes()).digest().to_string();
+        self.lines.get(&h[..16]).cloned()
+    }
+
+    /// English for a Japanese text or dotted key (each segment on its own); None when nothing is known
+    pub fn en(&self, s: &str) -> Option<String> {
+        if !has_jp(s) {
+            return None;
+        }
+        if let Some(e) = self.whole(s) {
+            return Some(e);
+        }
+        let mut out = String::new();
+        let mut any = false;
+        let mut seg = String::new();
+        let mut flush = |seg: &mut String, out: &mut String| {
+            if has_jp(seg) {
+                if let Some(e) = self.whole(seg) {
+                    out.push_str(&e);
+                    any = true;
+                    seg.clear();
+                    return;
+                }
+            }
+            out.push_str(seg);
+            seg.clear();
+        };
+        let mut chars = s.chars().peekable();
+        while let Some(c) = chars.next() {
+            if c == '.' || c == '[' {
+                flush(&mut seg, &mut out);
+                out.push(c);
+                if c == '[' {
+                    for d in chars.by_ref() {
+                        out.push(d);
+                        if d == ']' {
+                            break;
+                        }
+                    }
+                }
+            } else {
+                seg.push(c);
+            }
+        }
+        flush(&mut seg, &mut out);
+        any.then_some(out)
+    }
+
+    /// English if known, else the text as it is
+    pub fn label(&self, s: &str) -> String {
+        self.en(s).unwrap_or_else(|| s.to_string())
     }
 }
 
