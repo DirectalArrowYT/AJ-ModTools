@@ -40,5 +40,6 @@ When an entry is done, move it to **Done** with the commit hash.
   Done: `--remove`/`--restore`, the Remove button and Delete key; export writes a per-montage clip copy and
   repoints the montage; `--show` notes clips that carry their own effect/sound notifies.
   Stopgap: AltAFO/tools/kit.py swing_seq() loads the clip with uatool, filters its Notifies by export, renames the
-  package path to Pl170/Animation/sa/, and renames the montage's import to match (not yet tested in game).
+  package path to Pl170/Animation/sa/, and renames the montage's import to match (confirmed in game 2026-12-05: the clip
+  copy + import rename approach works, so the export's method should too; Alt AFO will compare it on an instance).
 
