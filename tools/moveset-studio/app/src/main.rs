@@ -1245,7 +1245,7 @@ fn main() -> eframe::Result {
         std::process::exit(code);
     }
     let opts = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default().with_inner_size([1500.0, 950.0]).with_title("Moveset Studio"),
+        viewport: egui::ViewportBuilder::default().with_inner_size([1500.0, 950.0]).with_title("Moveset Studio").with_app_id("moveset-studio"),
         renderer: eframe::Renderer::Wgpu,
         ..Default::default()
     };

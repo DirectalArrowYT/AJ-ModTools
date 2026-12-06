@@ -27,6 +27,13 @@ FMCLI=/path/to/fmcli ./target/release/moveset-studio Pl02
 On Linux fmcli runs under `systemd-run --user --scope -p MemoryMax=6G` when available.
 The first Open of a fighter takes a few fmcli runs; moves load lazily (montage, clip notifies, `.ueanim`).
 
+### App menu (Linux)
+
+`./install-desktop.sh` builds a release binary into `AJ-ModTools/tools/bin/` (with retoc and uatool copied next to
+it when they're on `PATH`) and adds **Moveset Studio** to the app menu. Machine paths (`FMCLI`, `MS_CACHE`,
+optional `MS_PROJECT`) go in `~/.config/moveset-studio/env`, written on the first install from your current
+environment. Re-run it after pulling to update.
+
 ## Using it
 
 - Left: attacks (DB `Attack/<Name>`), each with the anim ids its Lua plays and the `InitializeActionAttack` step.

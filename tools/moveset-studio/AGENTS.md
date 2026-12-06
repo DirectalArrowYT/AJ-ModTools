@@ -21,6 +21,24 @@ export MS_CACHE=/somewhere/with/space      # export cache (Linux desktop: under 
 On Linux, fmcli runs under a 6 GB memory cap by itself. The first `--list` of a fighter exports its DB, Lua, anim
 table and mesh into the cache, which takes a minute. After that, commands take about a second.
 
+### On AllMight (the box)
+
+Nothing is built there yet. Notes from 2026-12-05:
+
+```bash
+cd /mnt/ssd/Git/AJ-ModTools/tools/moveset-studio/app      # or your own clone
+CARGO_TARGET_DIR=/mnt/ssd/tmp/moveset-target cargo build --release -j4   # box memory limits: keep -j4
+export FMCLI=/mnt/ssd/tmp/fmcli-build/out/fmcli
+export MS_CACHE=/mnt/ssd/tmp/moveset-cache                # never /tmp
+```
+
+- That fmcli's `games.json` entry `aj` still points at the desktop's path
+  (`/mnt/AllForMe/Steam/...`), which doesn't exist on the box. Point its `dir` at a **vanilla** AJ Paks folder, e.g.
+  `/mnt/ssd/SteamLibrary/steamapps/common/MY HERO ACADEMIA All's Justice/HeroGame/Content/Paks`. Check first that
+  its `~mods` is empty or holds nothing you edit: the studio diffs against what fmcli reads, so a modded install
+  makes "vanilla" wrong. `MS_PAKS` overrides the Paks folder for timing exports only.
+- Timing and clip exports also need retoc and uatool (setup above), put in `AJ-ModTools/tools/bin`.
+
 ## The loop
 
 ```bash

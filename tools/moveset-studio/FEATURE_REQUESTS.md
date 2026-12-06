@@ -24,6 +24,12 @@ When an entry is done, move it to **Done** with the commit hash.
 - [ ] Export without Python (port dbedit and pakbuild into the app) (maintainer, 2026-12-05)
 - [ ] Neither export has been loaded in the game yet (maintainer, 2026-12-05)
   Wanted: the first in-game test of a DB pak plus a timing container.
+- [ ] Edit DB rows that only exist in a mod (base a project on a mod's pak or tree) (AFO Chaos via Aj Deluxe, 2026-12-05)
+  Wanted: AFO Chaos's Q3 finisher row `個性2追撃フィニッシュ` in Pl249/Attack/ExUnique1/DamageParam.json. That row is
+  ported from Pl244 by AFOChaos/tools/build.py, and vanilla Pl249 doesn't have it.
+  Missing: `--set` only knows vanilla rows. Proposed: a project base layered on a mod's loose pak or folder,
+  e.g. `--base <zzz_*loose_P.pak | dir>`, so `--show`/`--set` see modded rows and export diffs against that base.
+  Stopgap: edited build.py by hand (AJ-DeluxeEdition 1ac73fdd, branch afochaos-phase2).
 
 ## Done
 
