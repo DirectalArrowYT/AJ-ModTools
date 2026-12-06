@@ -558,3 +558,21 @@ mod tests {
         assert_eq!(e[0].path, vec![Seg::Key("Melee_Ground_1".into()), Seg::Key("コリジョン".into()), Seg::Idx(0), Seg::Key("半径".into())]);
     }
 }
+
+/// Fighter list for the picker: `locale/fighters.tsv` (Pl folder, name) plus any other `Pl*` folder already in the
+/// cache (mod fighters, unnamed ones), sorted by number.
+pub fn fighters(cache: &Path) -> Vec<(String, String)> {
+    let dir = std::env::var_os("MS_LOCALE").map(PathBuf::from).or_else(|| tools_dir().map(|t| t.join("../locale")));
+    let mut m = dir.map(|d| load_tsv(&d.join("fighters.tsv"), |k| k.to_string())).unwrap_or_default();
+    if let Ok(rd) = std::fs::read_dir(cache) {
+        for e in rd.flatten() {
+            let n = e.file_name().to_string_lossy().into_owned();
+            if n.starts_with("Pl") && n[2..].chars().all(|c| c.is_ascii_digit()) && n.len() > 2 {
+                m.entry(n).or_default();
+            }
+        }
+    }
+    let mut v: Vec<_> = m.into_iter().collect();
+    v.sort_by_key(|(k, _)| k[2..].parse::<u32>().unwrap_or(u32::MAX));
+    v
+}

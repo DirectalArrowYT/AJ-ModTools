@@ -74,6 +74,8 @@ struct App {
     fm: Fmcli,
     fmcli_path: String,
     pl: String,
+    fighters: Vec<(String, String)>,
+    fighter_q: String,
     tx: Sender<Msg>,
     rx: Receiver<Msg>,
     busy: bool,
@@ -330,10 +332,12 @@ impl App {
             fmcli_path: fm.exe.to_string_lossy().into_owned(),
             fm,
             pl: std::env::args().nth(1).unwrap_or_else(|| "Pl02".into()),
+            fighters: Vec::new(),
+            fighter_q: String::new(),
             tx,
             rx,
             busy: false,
-            status: "Pick a fighter (Pl00..) and press Open".into(),
+            status: "Pick a fighter".into(),
             fighter: None,
             mv: None,
             t: 0.0,
@@ -508,9 +512,45 @@ impl App {
     fn top_bar(&mut self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
             ui.label("Fighter");
-            ui.add(egui::TextEdit::singleline(&mut self.pl).desired_width(60.0));
             let ctx = ui.ctx().clone();
-            if ui.add_enabled(!self.busy, egui::Button::new("Open")).clicked() {
+            if self.fighters.is_empty() {
+                self.fighters = project::fighters(&self.fm.cache);
+            }
+            let cur = self.fighters.iter().find(|(k, _)| *k == self.pl).map(|(_, n)| n.as_str()).unwrap_or("");
+            let label = if cur.is_empty() { self.pl.clone() } else { format!("{cur}  ({})", self.pl) };
+            let mut pick = None;
+            let r = ui.add_enabled(!self.busy, egui::Button::new(format!("{label}  ⏷")));
+            egui::Popup::from_toggle_button_response(&r)
+                .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+                .show(|ui| {
+                    ui.set_min_width(260.0);
+                    let q = ui.add(egui::TextEdit::singleline(&mut self.fighter_q).hint_text("search name or Pl number"));
+                    q.request_focus();
+                    let ql = self.fighter_q.to_lowercase();
+                    let hits: Vec<_> = self.fighters.iter()
+                        .filter(|(k, n)| ql.is_empty() || k.to_lowercase().contains(&ql) || n.to_lowercase().contains(&ql))
+                        .collect();
+                    if q.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                        // Enter: the only match, or a typed Pl id that isn't listed
+                        if hits.len() == 1 {
+                            pick = Some(hits[0].0.clone());
+                        } else if ql.starts_with("pl") && ql.len() > 2 && ql[2..].chars().all(|c| c.is_ascii_digit()) {
+                            pick = Some(format!("Pl{}", &ql[2..]));
+                        }
+                    }
+                    egui::ScrollArea::vertical().max_height(420.0).show(ui, |ui| {
+                        for (k, n) in hits {
+                            let t = if n.is_empty() { k.clone() } else { format!("{n}  ({k})") };
+                            if ui.selectable_label(*k == self.pl, t).clicked() {
+                                pick = Some(k.clone());
+                            }
+                        }
+                    });
+                });
+            if let Some(k) = pick {
+                self.pl = k;
+                self.fighter_q.clear();
+                egui::Popup::close_all(&ctx);
                 self.open(&ctx, false);
             }
             if ui.add_enabled(!self.busy, egui::Button::new("Re-import")).on_hover_text("export again from the game").clicked() {

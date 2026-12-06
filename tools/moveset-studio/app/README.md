@@ -36,6 +36,8 @@ environment. Re-run it after pulling to update.
 
 ## Using it
 
+- Top left: the fighter list. Click it, type part of a name or Pl number, pick one (or press Enter on a single
+  match, or on an unlisted `Pl123`). Names come from `locale/fighters.tsv`; fighters already in the cache are listed too.
 - Left: attacks (DB `Attack/<Name>`), each with the anim ids its Lua plays and the `InitializeActionAttack` step.
 - Bottom: the timeline. By default it shows named lanes (Hit window, Cancel window, Combo link, Speed change,
   Effects, Sounds, Face) and hides engine bookkeeping; tick **Advanced** for one row per raw notify, with the clips'
