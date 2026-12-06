@@ -39,13 +39,14 @@ environment. Re-run it after pulling to update.
 - Top left: the fighter list: the game's selectable roster (fighters with a command list, plus the Deluxe Edition
   clones from `DeluxeEdition/clones.txt`), named from the game's own text. Click it, type part of a name or Pl number,
   pick one (or press Enter on a single match, or on an unlisted `Pl123`). Fighters a mod changes are marked
-  `· modded`.
+  `· modded`. A Deluxe clone uses its base fighter's model and every Lua script it doesn't ship itself, as the game
+  does (ajclone).
 - **with mods** (top bar, on by default, saved in the project): you edit what the game runs. Every legacy pak in the
   game's `Paks` folders (`~mods`, `~deluxe_mods`, ...) that carries the fighter's attack DB or Lua is laid over the
   vanilla files, in the game's pak priority (`_P`, then `_N_P` by N, then by name), so rows and values that only
   exist in a mod can be edited too. Mod IoStore containers (`.utoc`/`.ucas`) are read the same way for the anim
   table and montages: a mod that remaps an anim id to a montage of its own, or replaces one, shows its montage,
-  timing and notifies (each container is indexed once with fmcli and cached under `<cache>/_iostore/`). The top bar
+  timing, notifies and cancels (each container is indexed once with fmcli and cached under `<cache>/_iostore/`). The top bar
   names the mods in use. Untick it to edit the vanilla game. Your own exports (`zzz_<Name>loose*`, `zzz_<Name>[_N]_P`)
   are never read as mods.
 - Left: the moves under their in-game names (Jab combo, Quirk 1 · *move name*, Counter attack, Plus Ultra…), hover
@@ -72,9 +73,11 @@ environment. Re-run it after pulling to update.
 - **Projectiles this move fires** (Quick, collapsed; also in Full): every `Projectile/Prj*.json` the move's
   ActionAttackParam names under `弾`, with all values editable (size `スケール`, hitbox `コリジョン` radius, lifetime
   `寿命`, speed...), including projectile files only a mod has.
+- Anims a move's Lua names that the fighter's anim table lacks are greyed, with why on hover: `dm*` keys are the
+  grabbed opponent's reactions, others the game resolves natively (no preview).
 - A move whose Lua the app can't read (no animations found) is listed with a **Values (no animation)** entry: all its
-  damage rows, editable, without timeline or preview. A fighter with no model of its own (some mods borrow another
-  fighter's) still opens, without the 3D view.
+  damage rows, editable, without timeline or preview. A fighter with no model of its own and no clone base still opens,
+  without the 3D view.
 
 ## Editing and export
 
@@ -88,6 +91,14 @@ environment. Re-run it after pulling to update.
   When the edited fighters are modded (and **with mods** is on), the pak holds the modded files with your edits and
   is named `zzz_<Name>loose_<N>_P.pak`, with N picked to load after those mods; the mods themselves stay as they are.
   If a mod changes later, export stops on any edit whose old value no longer matches.
+- **New things**: **Clone** under a projectile (in **Projectiles this move fires**) makes a new `Prj*.json`, a copy,
+  and a copy of the move's `弾` entry that fires it, so the move fires both; edit the copy's values as usual. From
+  the command line, `--add-row` (a damage or attack row under a new name), `--add-item` (a copy of a list entry,
+  e.g. a hitbox `コリジョン[N]`), `--add-key` (a key a row lacks) and `--add-file` do the rest. They're saved in
+  `<project>/adds.txt` and applied in order to a copy of the fighter's DB (`<project>/stage/`) before the edits,
+  so the new values are edited and checked like any other. They're in the Changes list; reverting one drops the
+  edits on what it made. New files need a `DB/dblist.txt` line: export puts the dblist the game would load (the
+  highest-priority mod's, else the game's) in the pak with the new lines merged in.
 - Needs Python 3 for now (dbedit and pakbuild are Python). `moveset-studio --export <project>` does the same without a window.
 
 ### Timing (hit windows, cancel windows, effects, sounds, any notify)
@@ -114,7 +125,8 @@ environment. Re-run it after pulling to update.
   - `retoc`: `cargo install --git https://github.com/trumank/retoc retoc_cli --root <AJ-ModTools>/tools`,
     or any retoc on `PATH`.
 
-Everything also works without a window (`moveset-studio --help`): `--roster`, `--list`, `--show`, `--base`, `--set`, `--time`, `--revert`,
+Everything also works without a window (`moveset-studio --help`): `--roster`, `--list`, `--show`, `--base`, `--set`, `--time`,
+`--clone-prj`, `--add-row`, `--add-item`, `--add-key`, `--add-file`, `--revert`,
 `--changes`, `--export`, and `--check Pl02 Melee` (smoke test). See [../AGENTS.md](../AGENTS.md).
 
 ## Layout

@@ -120,6 +120,17 @@ fn clone_names(paks: Option<&Path>) -> BTreeMap<u32, String> {
     m
 }
 
+/// a Deluxe clone's base fighter from clones.txt (`166 24 TechMirio` -> Pl24)
+pub fn clone_base(paks: Option<&Path>, pl: &str) -> Option<String> {
+    let id: u32 = pl.strip_prefix("Pl")?.parse().ok()?;
+    let p = paks?.ancestors().find(|a| a.ends_with("HeroGame"))?;
+    let s = std::fs::read_to_string(p.join("DeluxeEdition/clones.txt")).ok()?;
+    s.lines().filter(|l| !l.trim_start().starts_with('#')).find_map(|l| {
+        let mut w = l.split('#').next()?.split_whitespace();
+        (w.next()?.parse::<u32>().ok()? == id).then(|| w.next()?.parse::<u32>().ok().map(pl_name))?
+    })
+}
+
 /// Selectable fighters, `(PlNN, name)`, cached in <cache>/_game/roster.tsv. `fallback` names fill the gaps.
 pub fn roster(fm: &Fmcli, paks: Option<&Path>, fallback: &BTreeMap<String, String>, force: bool) -> Result<Vec<(String, String)>> {
     let cache = fm.dir(GAME).join("roster.tsv");
@@ -465,17 +476,32 @@ pub fn montage_cancels(fm: &Fmcli, pl: &str, force: bool) -> Result<BTreeMap<Str
     for p in import::find_files(&d, ".json") {
         let Ok(v) = read_first_json(&p) else { continue };
         let name = p.file_stem().unwrap_or_default().to_string_lossy().into_owned();
-        let mut all: Vec<CancelTo> = Vec::new();
-        for o in v.as_array().into_iter().flatten() {
-            if o["Type"].as_str().map(|t| t.contains("Cancel")).unwrap_or(false) {
-                for c in cancel_targets(&o["Properties"]) {
-                    if !all.contains(&c) {
-                        all.push(c);
-                    }
+        m.insert(name, cancels_in(&v));
+    }
+    Ok(m)
+}
+
+/// one montage's fmcli JSON -> what its cancel notifies lead to
+pub fn cancels_in(v: &Value) -> Vec<CancelTo> {
+    let mut all: Vec<CancelTo> = Vec::new();
+    for o in v.as_array().into_iter().flatten() {
+        if o["Type"].as_str().map(|t| t.contains("Cancel")).unwrap_or(false) {
+            for c in cancel_targets(&o["Properties"]) {
+                if !all.contains(&c) {
+                    all.push(c);
                 }
             }
         }
-        m.insert(name, all);
     }
-    Ok(m)
+    all
+}
+
+/// why an anim the Lua names has no montage in the fighter's anim table
+pub fn missing_anim(key: &str) -> &'static str {
+    if key.starts_with("dm") {
+        // e.g. dm309_DmgPlusUltra2Confirm_Pl09, given to AppendGrabDataByCharacter: the grabbed fighter plays it
+        "the opponent's reaction (played by the fighter this move grabs)"
+    } else {
+        "not in this fighter's anim table (the game resolves it natively; no preview)"
+    }
 }

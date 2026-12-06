@@ -4,6 +4,8 @@
 //!
 //! <project>/project.json   {"name": ...}
 //! <project>/edits.txt      dbedit format
+//! <project>/adds.txt       new files, rows, list entries and keys (applied before edits.txt; see `Add`)
+//! <project>/stage/<pl>/    the fighter's DB with adds.txt applied, what edits are made against
 //! <project>/build/         files dbedit wrote (game layout), what goes in the pak
 //! <project>/out/           zzz_<Name>loose_P.pak + .sig, per-fighter edit files and dbedit change lists
 
@@ -135,6 +137,8 @@ pub struct Project {
     pub name: String,
     pub edits: Vec<Edit>,
     pub timing: Vec<Timing>,
+    /// new files, rows, list entries and keys (adds.txt), applied before `edits`
+    pub adds: Vec<Add>,
     /// edit the vanilla game rather than what the installed mods make of it (project.json `"base": "vanilla"`)
     pub vanilla: bool,
 }
@@ -216,12 +220,15 @@ impl Project {
         let name = pj
             .and_then(|v| v["name"].as_str().map(String::from))
             .unwrap_or_else(|| dir.file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_else(|| "MyMoveset".into()));
-        let mut p = Project { dir: dir.to_path_buf(), name, edits: Vec::new(), timing: Vec::new(), vanilla };
+        let mut p = Project { dir: dir.to_path_buf(), name, edits: Vec::new(), timing: Vec::new(), adds: Vec::new(), vanilla };
         if let Ok(t) = std::fs::read_to_string(dir.join("edits.txt")) {
             p.edits = parse_edits(&t);
         }
         if let Ok(t) = std::fs::read_to_string(dir.join("timing.txt")) {
             p.timing = parse_timing(&t);
+        }
+        if let Ok(t) = std::fs::read_to_string(dir.join("adds.txt")) {
+            p.adds = parse_adds(&t);
         }
         Ok(p)
     }
@@ -231,6 +238,9 @@ impl Project {
         std::fs::write(self.dir.join("project.json"), serde_json::to_string_pretty(&serde_json::json!({ "name": self.name, "base": if self.vanilla { "vanilla" } else { "mods" } }))?)?;
         std::fs::write(self.dir.join("edits.txt"), edits_text(&self.edits, None))?;
         std::fs::write(self.dir.join("timing.txt"), timing_text(&self.timing))?;
+        if !self.adds.is_empty() || self.dir.join("adds.txt").exists() {
+            std::fs::write(self.dir.join("adds.txt"), adds_text(&self.adds))?;
+        }
         Ok(())
     }
 
@@ -249,7 +259,65 @@ impl Project {
     }
 
     pub fn change_count(&self) -> usize {
-        self.edits.len() + self.timing.len()
+        self.edits.len() + self.timing.len() + self.adds.len()
+    }
+
+    /// record `a` and check it applies on the fighter's DB (`db`: the cached tree, before adds); undone on error
+    pub fn try_add(&mut self, a: Add, db: &Path) -> Result<()> {
+        let pl = fighter_of(a.target()).context("only fighter DB files (Character/Player/PlNN/...) for now")?.to_string();
+        if self.adds.contains(&a) {
+            bail!("already in adds.txt: {}", a.describe());
+        }
+        self.adds.push(a);
+        if let Err(e) = staged_db(Some(self), &pl, db) {
+            self.adds.pop();
+            let _ = staged_db(Some(self), &pl, db);
+            return Err(e);
+        }
+        Ok(())
+    }
+
+    /// A new projectile `new` for move `attack`: a copy of projectile file `src` (in the fighter's Projectile/),
+    /// plus a copy of the move's `弾` entry that fires `src`, pointed at `new`. Returns the new entry's path.
+    pub fn clone_projectile(&mut self, db: &Path, pl: &str, attack: &str, src: &str, new: &str) -> Result<String> {
+        if new.is_empty() || !new.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
+            bail!("projectile name: letters, digits and _ only");
+        }
+        let prj = |n: &str| format!("Character/Player/{pl}/Projectile/{n}.json");
+        let aap = format!("Character/Player/{pl}/Attack/{attack}/ActionAttackParam.json");
+        self.try_add(Add::File { src: prj(src), new: prj(new) }, db)?;
+        let st = staged_db(Some(self), pl, db)?;
+        let v = crate::data::read_db(&db_dir(&st).join(&aap));
+        let Some(entry) = find_shot(&v, src, &mut Vec::new()) else {
+            self.adds.pop();
+            let _ = staged_db(Some(self), pl, db);
+            bail!("{aap}: no 弾 entry fires {src}");
+        };
+        let list = &entry[..entry.len() - 1];
+        let n = get(&v, list).and_then(|l| l.as_array()).map(|l| l.len()).unwrap_or(0);
+        if let Err(e) = self.try_add(Add::Item { file: aap.clone(), path: entry.clone(), set: vec![("弾名".into(), new.into())] }, db) {
+            self.adds.pop();
+            let _ = staged_db(Some(self), pl, db);
+            return Err(e);
+        }
+        let mut np = list.to_vec();
+        np.push(Seg::Idx(n));
+        Ok(path_text(&np))
+    }
+
+    /// drop add `i` and the edits made on what only it created (a new file's edits, a new row's)
+    pub fn remove_add(&mut self, i: usize) -> Option<Add> {
+        if i >= self.adds.len() {
+            return None;
+        }
+        let a = self.adds.remove(i);
+        match &a {
+            Add::File { new, .. } => self.edits.retain(|e| &e.file != new),
+            Add::Row { file, new, .. } => self.edits.retain(|e| !(&e.file == file && e.path.first() == Some(&Seg::Key(new.clone())))),
+            Add::Key { file, path, .. } => self.edits.retain(|e| !(&e.file == file && e.path.starts_with(path))),
+            Add::Item { .. } => {}
+        }
+        Some(a)
     }
 
     /// record value `new` at file/path whose vanilla value is `vanilla`
@@ -282,6 +350,282 @@ impl Project {
         }
         v
     }
+}
+
+/// A structural change dbedit can't make (it only changes values that exist). Stored in adds.txt, one per line,
+/// tab-separated, and applied in order to a copy of the fighter's DB (`staged_db`) before edits.txt:
+///
+/// ```text
+/// file  <DB file>  <new DB file>      a new file, a copy of the first (export adds it to DB/dblist.txt)
+/// row   <DB file>  <row>  <new row>   a copy of a top-level row under a new name
+/// item  <DB file>  <path to a list entry, ending in [N]>  [<key>=<value>...]
+///                                     a copy of that entry at the end of its list, with those keys of it set
+/// key   <DB file>  <path>  <value>    a key the file lacks (objects on the way are created)
+/// ```
+/// Edits on what an add creates are normal edits: their old value is the copied one.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Add {
+    File { src: String, new: String },
+    Row { file: String, row: String, new: String },
+    Item { file: String, path: Vec<Seg>, set: Vec<(String, String)> },
+    Key { file: String, path: Vec<Seg>, value: String },
+}
+
+impl Add {
+    /// the DB file this add writes
+    pub fn target(&self) -> &str {
+        match self {
+            Add::File { new, .. } => new,
+            Add::Row { file, .. } | Add::Item { file, .. } | Add::Key { file, .. } => file,
+        }
+    }
+
+    pub fn text(&self) -> String {
+        match self {
+            Add::File { src, new } => format!("file\t{src}\t{new}"),
+            Add::Row { file, row, new } => format!("row\t{file}\t{row}\t{new}"),
+            Add::Item { file, path, set } => {
+                let mut t = format!("item\t{file}\t{}", path_text(path));
+                for (k, v) in set {
+                    t.push_str(&format!("\t{k}={v}"));
+                }
+                t
+            }
+            Add::Key { file, path, value } => format!("key\t{file}\t{}\t{value}", path_text(path)),
+        }
+    }
+
+    /// in plain words, for the Changes list
+    pub fn describe(&self) -> String {
+        let short = |f: &str| f.rsplit('/').next().unwrap_or(f).to_string();
+        match self {
+            Add::File { src, new } => format!("new file {} (copy of {})", short(new), short(src)),
+            Add::Row { file, row, new } => format!("{}: new row {new} (copy of {row})", short(file)),
+            Add::Item { file, path, set } => format!(
+                "{}: new entry at the end of {} (copy of [{}]){}",
+                short(file),
+                path_text(&path[..path.len().saturating_sub(1)]),
+                match path.last() { Some(Seg::Idx(n)) => *n, _ => 0 },
+                set.iter().map(|(k, v)| format!(", {k} = {v}")).collect::<String>()
+            ),
+            Add::Key { file, path, value } => format!("{}: new key {} = {value}", short(file), path_text(path)),
+        }
+    }
+}
+
+pub fn adds_text(adds: &[Add]) -> String {
+    let mut s = String::from("# Moveset Studio adds (tab-separated; see Add in src/project.rs): applied before edits.txt\n");
+    for a in adds {
+        s.push_str(&a.text());
+        s.push('\n');
+    }
+    s
+}
+
+pub fn parse_adds(t: &str) -> Vec<Add> {
+    let mut out = Vec::new();
+    for l in t.lines() {
+        if l.trim_start().starts_with('#') || l.trim().is_empty() {
+            continue;
+        }
+        let w: Vec<&str> = l.split('\t').collect();
+        let a = match (w[0].trim(), w.len()) {
+            ("file", 3) => Add::File { src: w[1].into(), new: w[2].into() },
+            ("row", 4) => Add::Row { file: w[1].into(), row: w[2].into(), new: w[3].into() },
+            ("item", n) if n >= 3 => Add::Item {
+                file: w[1].into(),
+                path: parse_path(w[2]),
+                set: w[3..].iter().filter_map(|kv| kv.split_once('=')).map(|(k, v)| (k.to_string(), v.to_string())).collect(),
+            },
+            ("key", 4) => Add::Key { file: w[1].into(), path: parse_path(w[2]), value: w[3].into() },
+            _ => continue,
+        };
+        out.push(a);
+    }
+    out
+}
+
+/// a DB json file's text layout (BOM, CRLF, indent, final newline), so a rewrite matches dbedit's
+struct Layout {
+    bom: bool,
+    crlf: bool,
+    indent: Vec<u8>,
+    final_nl: bool,
+}
+
+fn read_layout(path: &Path) -> Result<(Value, Layout)> {
+    let raw = std::fs::read(path).with_context(|| format!("read {}", path.display()))?;
+    let bom = raw.starts_with(b"\xef\xbb\xbf");
+    let text = String::from_utf8_lossy(if bom { &raw[3..] } else { &raw }).into_owned();
+    let indent = text
+        .split('\n')
+        .skip(1)
+        .find_map(|l| {
+            let ws: String = l.chars().take_while(|c| *c == ' ' || *c == '\t').collect();
+            (!ws.is_empty() && l.len() > ws.len()).then_some(ws)
+        })
+        .map(|ws| if ws.starts_with('\t') { b"\t".to_vec() } else { vec![b' '; ws.len()] })
+        .unwrap_or_else(|| b"  ".to_vec());
+    let v: Value = serde_json::from_str(&text).with_context(|| format!("parse {}", path.display()))?;
+    Ok((v, Layout { bom, crlf: text.contains("\r\n"), indent, final_nl: text.ends_with('\n') }))
+}
+
+fn write_layout(path: &Path, v: &Value, l: &Layout) -> Result<()> {
+    use serde::Serialize;
+    let mut buf = Vec::new();
+    let mut ser = serde_json::Serializer::with_formatter(&mut buf, serde_json::ser::PrettyFormatter::with_indent(&l.indent));
+    v.serialize(&mut ser)?;
+    let mut s = String::from_utf8(buf)?;
+    if l.final_nl {
+        s.push('\n');
+    }
+    if l.crlf {
+        s = s.replace('\n', "\r\n");
+    }
+    let mut out = if l.bom { b"\xef\xbb\xbf".to_vec() } else { Vec::new() };
+    out.extend(s.into_bytes());
+    if let Some(d) = path.parent() {
+        std::fs::create_dir_all(d)?;
+    }
+    std::fs::write(path, out)?;
+    Ok(())
+}
+
+/// apply one add inside `db` (the folder holding Character/...)
+pub fn apply_add(db: &Path, a: &Add) -> Result<()> {
+    match a {
+        Add::File { src, new } => {
+            let (s, d) = (db.join(src), db.join(new));
+            if !s.is_file() {
+                bail!("{src} not found");
+            }
+            if d.exists() {
+                bail!("{new} already exists");
+            }
+            if let Some(p) = d.parent() {
+                std::fs::create_dir_all(p)?;
+            }
+            std::fs::copy(&s, &d)?;
+        }
+        Add::Row { file, row, new } => {
+            let p = db.join(file);
+            let (mut v, l) = read_layout(&p)?;
+            let o = v.as_object_mut().with_context(|| format!("{file} is not an object"))?;
+            let r = o.get(row).cloned().with_context(|| format!("{file}: no row {row}"))?;
+            if o.contains_key(new) {
+                bail!("{file}: row {new} already exists");
+            }
+            o.insert(new.clone(), r);
+            write_layout(&p, &v, &l)?;
+        }
+        Add::Item { file, path, set } => {
+            let p = db.join(file);
+            let (mut v, l) = read_layout(&p)?;
+            let (Some(Seg::Idx(n)), parent) = (path.last(), &path[..path.len().saturating_sub(1)]) else {
+                bail!("{file}: {} is not a list entry (end it in [N])", path_text(path));
+            };
+            let list = get_mut(&mut v, parent).and_then(|x| x.as_array_mut()).with_context(|| format!("{file}: no list {}", path_text(parent)))?;
+            let mut e = list.get(*n).cloned().with_context(|| format!("{file}: {} not found", path_text(path)))?;
+            for (k, v) in set {
+                let slot = e.get_mut(k).with_context(|| format!("{file}: {} has no {k}", path_text(path)))?;
+                *slot = Value::String(v.clone());
+            }
+            list.push(e);
+            write_layout(&p, &v, &l)?;
+        }
+        Add::Key { file, path, value } => {
+            let p = db.join(file);
+            let (mut v, l) = read_layout(&p)?;
+            if get(&v, path).is_some() {
+                bail!("{file}: {} already exists (use --set)", path_text(path));
+            }
+            let mut cur = &mut v;
+            for (i, s) in path.iter().enumerate() {
+                let last = i + 1 == path.len();
+                cur = match s {
+                    Seg::Key(k) => {
+                        let o = cur.as_object_mut().with_context(|| format!("{file}: {} is not an object", path_text(&path[..i])))?;
+                        o.entry(k.clone()).or_insert_with(|| if last { Value::Null } else { Value::Object(Default::default()) })
+                    }
+                    Seg::Idx(n) => cur.get_mut(*n).with_context(|| format!("{file}: {} not found", path_text(&path[..=i])))?,
+                };
+            }
+            *cur = Value::String(value.clone());
+            write_layout(&p, &v, &l)?;
+        }
+    }
+    Ok(())
+}
+
+/// path of the first `弾` list entry whose `弾名` is `name`
+fn find_shot(v: &Value, name: &str, at: &mut Vec<Seg>) -> Option<Vec<Seg>> {
+    match v {
+        Value::Object(o) => {
+            for (k, x) in o {
+                at.push(Seg::Key(k.clone()));
+                if k == "弾" {
+                    for (i, e) in x.as_array().into_iter().flatten().enumerate() {
+                        if e["弾名"].as_str() == Some(name) {
+                            let mut p = at.clone();
+                            p.push(Seg::Idx(i));
+                            return Some(p);
+                        }
+                    }
+                } else if let Some(p) = find_shot(x, name, at) {
+                    return Some(p);
+                }
+                at.pop();
+            }
+            None
+        }
+        Value::Array(a) => {
+            for (i, x) in a.iter().enumerate() {
+                at.push(Seg::Idx(i));
+                if let Some(p) = find_shot(x, name, at) {
+                    return Some(p);
+                }
+                at.pop();
+            }
+            None
+        }
+        _ => None,
+    }
+}
+
+/// the `HeroGame/Content/DB` folder inside a fighter's cached `db` tree
+pub fn db_dir(db: &Path) -> PathBuf {
+    db.join(crate::import::C).join("DB")
+}
+
+/// The fighter's DB tree to read and edit against: `db` itself, or `<project>/stage/<pl>/` (a copy with the
+/// project's adds applied) when the project has adds for this fighter. Rebuilt on every call (a few hundred KB).
+pub fn staged_db(p: Option<&Project>, pl: &str, db: &Path) -> Result<PathBuf> {
+    let Some(p) = p else { return Ok(db.to_path_buf()) };
+    let adds: Vec<&Add> = p.adds.iter().filter(|a| fighter_of(a.target()) == Some(pl)).collect();
+    let st = p.dir.join("stage").join(pl);
+    let _ = std::fs::remove_dir_all(&st);
+    if adds.is_empty() {
+        return Ok(db.to_path_buf());
+    }
+    copy_tree(db, &st)?;
+    let d = db_dir(&st);
+    for a in adds {
+        apply_add(&d, a).with_context(|| format!("adds.txt: {}", a.text().replace('\t', " ")))?;
+    }
+    Ok(st)
+}
+
+fn copy_tree(from: &Path, to: &Path) -> Result<()> {
+    std::fs::create_dir_all(to)?;
+    for e in std::fs::read_dir(from)?.flatten() {
+        let (s, d) = (e.path(), to.join(e.file_name()));
+        if s.is_dir() {
+            copy_tree(&s, &d)?;
+        } else {
+            std::fs::copy(&s, &d)?;
+        }
+    }
+    Ok(())
 }
 
 /// edits grouped by fighter and file; `only` keeps one fighter's
@@ -400,15 +744,16 @@ pub fn export(p: &Project, fm: &crate::import::Fmcli, log: &dyn Fn(String)) -> R
             let _ = std::fs::remove_file(f.path());
         }
     }
-    if !p.edits.is_empty() {
+    if !p.edits.is_empty() || !p.adds.is_empty() {
         let tools = tools.as_deref().context("AJ-ModTools tools folder not found (set MS_TOOLS)")?;
         let build = p.dir.join("build");
         let _ = std::fs::remove_dir_all(&build);
         std::fs::create_dir_all(&build)?;
-        let mut fighters: Vec<&str> = p.edits.iter().filter_map(|e| fighter_of(&e.file)).collect();
+        let mut fighters: Vec<&str> =
+            p.edits.iter().filter_map(|e| fighter_of(&e.file)).chain(p.adds.iter().filter_map(|a| fighter_of(a.target()))).collect();
         fighters.sort();
         fighters.dedup();
-        if p.edits.iter().any(|e| fighter_of(&e.file).is_none()) {
+        if p.edits.iter().any(|e| fighter_of(&e.file).is_none()) || p.adds.iter().any(|a| fighter_of(a.target()).is_none()) {
             bail!("only fighter DB files (Character/Player/PlNN/...) can be exported for now");
         }
         // with mods as the base, values come from the modded cache and the pak must load after those mods
@@ -420,21 +765,33 @@ pub fn export(p: &Project, fm: &crate::import::Fmcli, log: &dyn Fn(String)) -> R
                 above = above.max(m.order());
                 mod_names.push(m.name.clone());
             }
-            log(format!("dbedit {pl}"));
-            let ef = outd.join(format!("edits_{pl}.txt"));
-            std::fs::write(&ef, edits_text(&p.edits, Some(pl)))?;
-            let out = run(Command::new(python())
-                .arg(tools.join("dbedit/dbedit.py"))
-                .arg("apply")
-                .arg(&ef)
-                .arg("--db")
-                .arg(root.join("db"))
-                .arg("--out")
-                .arg(&build)
-                .arg("--changes")
-                .arg(outd.join(format!("changes_{pl}.txt"))))
-            .with_context(|| format!("dbedit {pl}"))?;
-            report.push_str(&out);
+            let db = staged_db(Some(p), pl, &root.join("db"))?;
+            if p.edits.iter().any(|e| fighter_of(&e.file) == Some(*pl)) {
+                log(format!("dbedit {pl}"));
+                let ef = outd.join(format!("edits_{pl}.txt"));
+                std::fs::write(&ef, edits_text(&p.edits, Some(pl)))?;
+                let out = run(Command::new(python())
+                    .arg(tools.join("dbedit/dbedit.py"))
+                    .arg("apply")
+                    .arg(&ef)
+                    .arg("--db")
+                    .arg(&db)
+                    .arg("--out")
+                    .arg(&build)
+                    .arg("--changes")
+                    .arg(outd.join(format!("changes_{pl}.txt"))))
+                .with_context(|| format!("dbedit {pl}"))?;
+                report.push_str(&out);
+            }
+            // files an add wrote that no edit touched go in as the stage has them
+            for a in p.adds.iter().filter(|a| fighter_of(a.target()) == Some(*pl)) {
+                let to = db_dir(&build).join(a.target());
+                if !to.exists() {
+                    std::fs::create_dir_all(to.parent().unwrap())?;
+                    std::fs::copy(db_dir(&db).join(a.target()), &to)?;
+                }
+                report.push_str(&format!("+ {}\n", a.describe()));
+            }
         }
         let pak = if mod_names.is_empty() {
             outd.join(format!("{prefix}_P.pak"))
@@ -448,7 +805,19 @@ pub fn export(p: &Project, fm: &crate::import::Fmcli, log: &dyn Fn(String)) -> R
             outd.join(format!("{prefix}_{}_P.pak", crate::modpaks::patch_number_above(above)))
         };
         log("pakbuild".into());
-        report.push_str(&run(Command::new(python()).arg(tools.join("pakbuild/pakbuild.py")).arg("build").arg(&build).arg(&pak))?);
+        let mut cmd = Command::new(python());
+        cmd.arg(tools.join("pakbuild/pakbuild.py")).arg("build").arg(&build).arg(&pak);
+        // new DB files need a DB/dblist.txt line; the game reads one dblist.txt (the highest-priority pak's), so
+        // the pak carries that one with the new lines merged in
+        if p.adds.iter().any(|a| matches!(a, Add::File { .. })) {
+            let (dbl, from) = crate::modpaks::dblist(fm, &prefix)?;
+            cmd.arg("--dblist").arg(&dbl);
+            report.push_str(&match from {
+                Some(m) => format!("\nDB/dblist.txt: {m}'s, with the new files added. Re-export if that mod changes its dblist.\n"),
+                None => "\nDB/dblist.txt: the game's, with the new files added.\n".into(),
+            });
+        }
+        report.push_str(&run(&mut cmd)?);
         log("checking pak".into());
         report.push_str(&run(Command::new(python()).arg(tools.join("pakbuild/pakbuild.py")).arg("list").arg(&pak))?);
     }

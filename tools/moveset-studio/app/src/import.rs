@@ -142,36 +142,76 @@ pub fn import_fighter(fm: &Fmcli, pl: &str, force: bool, log: &dyn Fn(String)) -
     fm.export(pl, "raw", &format!("{C}/Script/Character/Player/{pl}/Battle/Action/Attack/**"), "lua", force)?;
     log(format!("{pl}: anim table"));
     fm.export(pl, "json", &format!("{C}/Character/Common/AnimTable/DA_AnimTable_{pl}.uasset"), "table", force)?;
+    ensure_mesh(fm, pl, force, log)
+}
+
+/// export the fighter's main costume mesh once (or note in mesh/none.txt that it has none)
+pub fn ensure_mesh(fm: &Fmcli, pl: &str, force: bool, log: &dyn Fn(String)) -> Result<()> {
     log(format!("{pl}: model"));
     let mesh_dir = fm.dir(pl).join("mesh");
-    // some modded fighters have no mesh of their own (they borrow another's); moves and values still work
+    // v2: none.txt from before the _001 / clone fallbacks is retried once
     let none = mesh_dir.join("none.txt");
+    if std::fs::read_to_string(&none).is_ok_and(|t| !t.starts_with("v2 ")) {
+        let _ = std::fs::remove_dir_all(&mesh_dir);
+    }
+    // some modded fighters have no mesh of their own (they borrow another's); moves and values still work
     if force || (find_files(&mesh_dir, ".uemodel").next().is_none() && !none.exists()) {
         if let Err(e) = import_mesh(fm, pl) {
             log(format!("{pl}: no model ({e:#})"));
             std::fs::create_dir_all(&mesh_dir)?;
-            std::fs::write(&none, format!("{e:#}\n"))?;
+            std::fs::write(&none, format!("v2 {e:#}\n"))?;
         }
     }
     Ok(())
 }
 
 fn import_mesh(fm: &Fmcli, pl: &str) -> Result<()> {
-    {
-        let low = pl.to_lowercase();
-        let main = format!("{C}/Character/Player/{pl}/Model/{pl}_100/Mesh/SK_{low}_100.uasset");
-        let path = if fm.ls(&main).map(|v| !v.is_empty()).unwrap_or(false) {
-            main
-        } else {
-            // _000/_001 are skeleton carriers (a 24-vertex cube): take another costume
-            fm.ls(&format!("{C}/Character/Player/{pl}/Model/**/Mesh/SK_*.uasset"))?
-                .into_iter()
-                .find(|p| !p.ends_with("_000.uasset") && !p.ends_with("_001.uasset") && !p.contains("PhysicsAsset"))
-                .context("no skeletal mesh found")?
-        };
+    let low = pl.to_lowercase();
+    let main = format!("{C}/Character/Player/{pl}/Model/{pl}_100/Mesh/SK_{low}_100.uasset");
+    let mut cands = if fm.ls(&main).map(|v| !v.is_empty()).unwrap_or(false) {
+        vec![main]
+    } else {
+        fm.ls(&format!("{C}/Character/Player/{pl}/Model/**/Mesh/SK_*.uasset"))?
+            .into_iter()
+            .filter(|p| !p.contains("PhysicsAsset") && !p.contains("_Ragdoll"))
+            .collect()
+    };
+    // _000/_001 are usually skeleton carriers (a 24-vertex cube), but some fighters' only real mesh is _001: try them last
+    let carrier = |p: &String| p.ends_with("_000.uasset") || p.ends_with("_001.uasset");
+    cands.sort_by_key(|p| (carrier(p), p.ends_with("_000.uasset")));
+    let mesh_dir = fm.dir(pl).join("mesh");
+    for path in cands {
+        let _ = std::fs::remove_dir_all(&mesh_dir);
         fm.export(pl, "export", &path, "mesh", true)?;
+        let ok = find_files(&mesh_dir, ".uemodel")
+            .next()
+            .and_then(|m| crate::ueformat::read_model(&m).ok())
+            .is_some_and(|m| m.positions.len() > 100);
+        if ok {
+            return Ok(());
+        }
     }
-    Ok(())
+    let _ = std::fs::remove_dir_all(&mesh_dir);
+    bail!("no skeletal mesh found")
+}
+
+/// the fighter whose model `pl` uses: its own, or for a Deluxe clone with none, the base fighter from clones.txt
+pub fn model_owner(fm: &Fmcli, pl: &str, force: bool, log: &dyn Fn(String)) -> String {
+    let own = fm.dir(pl).join("mesh");
+    if find_files(&own, ".uemodel").next().is_some() {
+        return pl.to_string();
+    }
+    let paks = crate::roster::paks_dir(&fm.exe);
+    match crate::roster::clone_base(paks.as_deref(), pl) {
+        Some(base) if base != pl => {
+            log(format!("{pl}: using {base}'s model (Deluxe clone)"));
+            if let Err(e) = ensure_mesh(fm, &base, force, log) {
+                log(format!("{base}: {e:#}"));
+            }
+            base
+        }
+        _ => pl.to_string(),
+    }
 }
 
 /// a montage's json (lazy, per montage)

@@ -115,6 +115,10 @@ struct App {
     project: Project,
     project_dir: String,
     dirty: bool,
+    /// a projectile clone asked for in the right panel: (attack, projectile, new name)
+    want_clone: Option<(String, String, String)>,
+    /// the project's adds changed: reload the fighter
+    reload: bool,
     terms: Terms,
     export_status: String,
     /// timeline drag: (notify index in mv.notifies, what is dragged, grab offset in s)
@@ -267,7 +271,7 @@ const QUICK_DAMAGE: &[(&[&str], &str, &str)] = &[
 #[allow(clippy::too_many_arguments)]
 /// every DamageParam row of an attack except `skip`, collapsed, editable (rows Lua applies by name have no hitbox)
 /// the move's projectile files (`弾名` in ActionAttackParam), every value editable
-fn projectile_rows(ui: &mut egui::Ui, proj: &mut Project, terms: &Terms, f: &Fighter, a: &Attack) -> bool {
+fn projectile_rows(ui: &mut egui::Ui, proj: &mut Project, terms: &Terms, f: &Fighter, a: &Attack, clone: &mut Option<(String, String, String)>) -> bool {
     fn walk(ui: &mut egui::Ui, proj: &mut Project, terms: &Terms, f: &Fighter, file: &str, root: &serde_json::Value, v: &serde_json::Value, path: Vec<Seg>) -> bool {
         let mut changed = false;
         let kids: Vec<(Seg, &serde_json::Value)> = match v {
@@ -300,6 +304,19 @@ fn projectile_rows(ui: &mut egui::Ui, proj: &mut Project, terms: &Terms, f: &Fig
     let mut changed = false;
     for (name, file, v) in &a.projectiles {
         egui::CollapsingHeader::new(format!("Projectile {name}")).id_salt(("prjh", &a.name, name)).show(ui, |ui| {
+            ui.horizontal(|ui| {
+                let id = egui::Id::new(("prjclone", &a.name, name));
+                let mut t: String = ui.data_mut(|d| d.get_temp::<String>(id)).unwrap_or_default();
+                ui.add(egui::TextEdit::singleline(&mut t).hint_text("new projectile name").desired_width(170.0));
+                let b = ui.button("Clone").on_hover_text(
+                    "A new projectile file, a copy of this one, that this move fires as well (a copy of its 弾 entry). \
+                     Export adds its DB/dblist.txt line.",
+                );
+                if b.clicked() && !t.trim().is_empty() {
+                    *clone = Some((a.name.clone(), name.clone(), t.trim().to_string()));
+                }
+                ui.data_mut(|d| d.insert_temp(id, t));
+            });
             changed |= walk(ui, proj, terms, f, file, v, v, Vec::new());
         });
     }
@@ -518,9 +535,27 @@ fn load_fighter(fm: &Fmcli, pl: &str, force: bool, base: Option<&Project>, log: 
             mods.push(c.name.clone());
         }
     }
-    let luas: Vec<PathBuf> = import::find_files(&root.join("lua"), ".lua").collect();
+    let mut luas: Vec<PathBuf> = import::find_files(&root.join("lua"), ".lua").collect();
+    // a Deluxe clone runs its base's Lua for every script it doesn't ship (ajclone falls back by file name)
+    if let Some(cb) = roster::clone_base(roster::paks_dir(&fm.exe).as_deref(), pl) {
+        log(format!("{pl}: {cb}'s Lua (Deluxe clone base)"));
+        match import::import_fighter(fm, &cb, force, log) {
+            Ok(()) => {
+                let skip = base.map(|p| modpaks::export_prefix(&p.name)).unwrap_or_default();
+                let (broot, _) = modpaks::fighter_root(fm, &cb, with_mods, &skip, log);
+                let own: Vec<std::ffi::OsString> = luas.iter().filter_map(|p| p.file_name().map(|f| f.to_owned())).collect();
+                luas.extend(import::find_files(&broot.join("lua"), ".lua").filter(|p| p.file_name().is_some_and(|f| !own.iter().any(|o| o == f))));
+            }
+            Err(e) => log(format!("{cb}: not read ({e:#})")),
+        }
+    }
     let mut attacks = Vec::new();
-    for ap in import::find_files(&root.join("db"), "AttackParam.json") {
+    // the project's adds (new files, rows, list entries) applied on a copy
+    let db = project::staged_db(base, pl, &root.join("db")).unwrap_or_else(|e| {
+        log(format!("{pl}: adds not applied ({e:#})"));
+        root.join("db")
+    });
+    for ap in import::find_files(&db, "AttackParam.json") {
         let fname = ap.file_name().and_then(|f| f.to_str()).unwrap_or("");
         if fname != "AttackParam.json" {
             continue;
@@ -557,14 +592,27 @@ fn load_fighter(fm: &Fmcli, pl: &str, force: bool, base: Option<&Project>, log: 
         BTreeMap::new()
     });
     log(format!("{pl}: cancels"));
-    let cancels = roster::montage_cancels(fm, pl, force).unwrap_or_else(|e| {
+    let mut cancels = roster::montage_cancels(fm, pl, force).unwrap_or_else(|e| {
         log(format!("cancels: {e:#}"));
         BTreeMap::new()
     });
-    let (model, st) = match import::find_files(&dir.join("mesh"), ".uemodel").next() {
+    // montages a mod adds or replaces: their own cancel windows
+    let paths: Vec<&String> = table.values().collect();
+    match modpaks::mod_montages(fm, &containers, &paths) {
+        Ok(v) => {
+            for (p, j) in v {
+                if let Ok(x) = roster::read_first_json(&j) {
+                    cancels.insert(import::slug(&p), roster::cancels_in(&x));
+                }
+            }
+        }
+        Err(e) => log(format!("{pl}: modded cancels not read ({e:#})")),
+    }
+    let mpl = import::model_owner(fm, pl, force, log);
+    let (model, st) = match import::find_files(&fm.dir(&mpl).join("mesh"), ".uemodel").next() {
         Some(mpath) => {
             let model = ueformat::read_model(&mpath)?;
-            let st = import::section_textures(fm, pl, &mpath, &model.sections, log);
+            let st = import::section_textures(fm, &mpl, &mpath, &model.sections, log);
             (model, st)
         }
         None => (ueformat::Model::default(), Vec::new()),
@@ -585,8 +633,8 @@ fn load_fighter(fm: &Fmcli, pl: &str, force: bool, base: Option<&Project>, log: 
 }
 
 fn load_move(fm: &Fmcli, f: &Fighter, attack: usize, anim: usize, log: &dyn Fn(String)) -> anyhow::Result<Move> {
-    let key = &f.attacks[attack].anims[anim].key;
-    let path = f.table.get(key).ok_or_else(|| anyhow::anyhow!("{key} is not in DA_AnimTable_{}", f.pl))?;
+    let key = &f.attacks.get(attack).and_then(|a| a.anims.get(anim)).ok_or_else(|| anyhow::anyhow!("no anim {anim} in that move"))?.key;
+    let path = f.table.get(key).ok_or_else(|| anyhow::anyhow!("{key}: {}", roster::missing_anim(key)))?;
     log(format!("montage {}", import::slug(path)));
     let mut montage = match modpaks::mod_json(fm, &f.containers, &f.pl, "am", path)? {
         Some(j) => {
@@ -668,6 +716,8 @@ impl App {
             project_dir: default_project_dir().to_string_lossy().into_owned(),
             project: Project::open_or_new(&default_project_dir()).expect("project"),
             dirty: false,
+            want_clone: None,
+            reload: false,
             terms: Terms::load(),
             export_status: String::new(),
             drag: None,
@@ -1004,7 +1054,8 @@ impl App {
                             }
                             let r = ui.selectable_label(sel, t);
                             let keys: Vec<&str> = g.parts.iter().map(|(n, _)| a.anims[*n].key.as_str()).collect();
-                            let r = r.on_hover_text(format!("{}\nLua {}", keys.join("\n"), a.anims[g.parts[0].0].func));
+                            let note = if missing { format!("\n({})", roster::missing_anim(keys[0])) } else { String::new() };
+                            let r = r.on_hover_text(format!("{}\nLua {}{note}", keys.join("\n"), a.anims[g.parts[0].0].func));
                             if r.clicked() {
                                 clicked = Some((ai, g.parts[0].0));
                             }
@@ -1076,7 +1127,7 @@ impl App {
                     if !a.projectiles.is_empty() {
                         ui.separator();
                         ui.strong("Projectiles");
-                        changed |= projectile_rows(ui, &mut self.project, &self.terms, &f, a);
+                        changed |= projectile_rows(ui, &mut self.project, &self.terms, &f, a, &mut self.want_clone);
                     }
                     ui.separator();
                     self.changes_list(ui);
@@ -1200,7 +1251,7 @@ impl App {
                     ui.separator();
                     egui::CollapsingHeader::new(format!("Projectiles this move fires ({})", a.projectiles.len())).id_salt("q_prj").show(ui, |ui| {
                         ui.label(egui::RichText::new("size (スケール), hitbox radius (コリジョン 半径), lifetime (寿命), speed...").small().weak());
-                        changed |= projectile_rows(ui, &mut self.project, &self.terms, &f, a);
+                        changed |= projectile_rows(ui, &mut self.project, &self.terms, &f, a, &mut self.want_clone);
                     });
                 }
             } else {
@@ -1275,7 +1326,7 @@ impl App {
             if !a.projectiles.is_empty() {
                 ui.separator();
                 egui::CollapsingHeader::new(format!("Projectiles ({})", a.projectiles.len())).id_salt("f_prj").show(ui, |ui| {
-                    changed |= projectile_rows(ui, &mut self.project, &self.terms, &f, a);
+                    changed |= projectile_rows(ui, &mut self.project, &self.terms, &f, a, &mut self.want_clone);
                 });
             }
             ui.separator();
@@ -1318,6 +1369,20 @@ impl App {
             if let Some(i) = revert {
                 self.project.edits.remove(i);
                 self.dirty = true;
+            }
+            let mut revert_a = None;
+            for (i, a) in self.project.adds.iter().enumerate() {
+                ui.horizontal_wrapped(|ui| {
+                    if ui.small_button("revert").on_hover_text("drop it, and the edits made on what it added").clicked() {
+                        revert_a = Some(i);
+                    }
+                    ui.label(egui::RichText::new(a.describe()).monospace().size(11.0)).on_hover_text(a.text().replace('\t', "  "));
+                });
+            }
+            if let Some(i) = revert_a {
+                self.project.remove_add(i);
+                self.dirty = true;
+                self.reload = true;
             }
             let mut revert_t = None;
             for (i, e) in self.project.timing.iter().enumerate() {
@@ -1756,6 +1821,23 @@ impl eframe::App for App {
         self.poll();
         if self.dirty && !ui.input(|i| i.pointer.any_down()) {
             self.save_project();
+        }
+        if let (Some((attack, src, new)), Some(f)) = (self.want_clone.take(), self.fighter.clone()) {
+            let (root, _) = modpaks::fighter_root(&self.fm, &f.pl, !self.project.vanilla, &modpaks::export_prefix(&self.project.name), &|_| {});
+            match self.project.clone_projectile(&root.join("db"), &f.pl, &attack, &src, &new) {
+                Ok(_) => {
+                    self.status = format!("{new}: new projectile (copy of {src}), fired by {attack}");
+                    self.dirty = true;
+                    self.reload = true;
+                }
+                Err(e) => self.status = format!("clone: {e:#}"),
+            }
+        }
+        if self.reload && !self.busy {
+            self.reload = false;
+            self.save_project();
+            let ctx = ui.ctx().clone();
+            self.open(&ctx, false);
         }
         self.autoshot_step(ui);
         if self.playing {

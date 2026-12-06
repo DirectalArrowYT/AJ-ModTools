@@ -463,6 +463,65 @@ pub fn mod_json(fm: &crate::import::Fmcli, cs: &[Container], pl: &str, sub: &str
     Ok(crate::import::find_files(&d, ".json").next())
 }
 
+/// fmcli JSON of every montage (`AM_*`) in the mod containers that win for `paths`: one fmcli run per container,
+/// cached in `<cache>/_iostore/am/<container>/` and shared by all fighters. Returns (game path, JSON) for each path.
+pub fn mod_montages(fm: &crate::import::Fmcli, cs: &[Container], paths: &[&String]) -> Result<Vec<(String, PathBuf)>> {
+    let mut by: Vec<(&Container, Vec<&String>)> = Vec::new();
+    for p in paths {
+        let Some(c) = owner(cs, p) else { continue };
+        match by.iter_mut().find(|(x, _)| std::ptr::eq(*x, c)) {
+            Some((_, v)) => v.push(p),
+            None => by.push((c, vec![p])),
+        }
+    }
+    let mut out = Vec::new();
+    if by.is_empty() {
+        return Ok(out);
+    }
+    let paks = crate::roster::paks_dir(&fm.exe).context("game Paks folder not found")?;
+    for (c, ps) in by {
+        let d = fm.cache.join("_iostore/am").join(c.stem());
+        let stamp = d.join("container.txt");
+        if std::fs::read_to_string(&stamp).ok().as_deref() != Some(c.sig.as_str()) {
+            let _ = std::fs::remove_dir_all(&d);
+            let ds = d.to_string_lossy().into_owned();
+            let mount = mod_mount(&fm.cache, &paks, c)?;
+            fm.run_dir(&mount, &["json", &format!("{}/**/AM_*", crate::import::C), "-o", &ds])?;
+            std::fs::create_dir_all(&d)?;
+            std::fs::write(&stamp, &c.sig)?;
+        }
+        for p in ps {
+            let f = d.join(format!("{}.json", crate::import::game_to_pak(p)));
+            if f.is_file() {
+                out.push((p.clone(), f));
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// DB/dblist.txt as the game ends up with it: the highest-priority mod pak's (skipping the project's own exports,
+/// `skip`), else the game's. Copied to `<cache>/_dblist/`. Also returns the mod it came from.
+pub fn dblist(fm: &crate::import::Fmcli, skip: &str) -> Result<(PathBuf, Option<String>)> {
+    let d = fm.cache.join("_dblist");
+    std::fs::create_dir_all(&d)?;
+    if let Some(paks) = crate::roster::paks_dir(&fm.exe) {
+        let all = scan(&paks, skip);
+        let hit = all.iter().rev().find_map(|m| m.files.iter().find(|f| f.path.eq_ignore_ascii_case("HeroGame/Content/DB/dblist.txt")).map(|f| (m, f)));
+        if let Some((m, f)) = hit {
+            let out = d.join(format!("{}.txt", m.name.trim_end_matches(".pak")));
+            std::fs::write(&out, m.read(f)?)?;
+            return Ok((out, Some(m.name.clone())));
+        }
+    }
+    let v = d.join("game");
+    if !crate::import::has_files(&v) {
+        fm.run_pub(&["raw", &format!("{}/DB/dblist.txt", crate::import::C), "-o", &v.to_string_lossy()])?;
+    }
+    let f = crate::import::find_files(&v, "dblist.txt").next().context("DB/dblist.txt not found in the game")?;
+    Ok((f, None))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

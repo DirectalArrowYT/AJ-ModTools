@@ -25,7 +25,16 @@ moveset-studio --time <project> <PlNN> <Attack> <anim> <id> <start> <end>
 moveset-studio --remove <project> <PlNN> <Attack> <anim> <id>
 moveset-studio --restore <project> <PlNN> <Attack> <anim> <id>
                                                   drop a notify from this move, or bring it back
-moveset-studio --revert <project> all|<file> <path>|time <montage> <id>
+moveset-studio --add-file <project> <file> <new file>
+moveset-studio --add-row <project> <file> <row> <new row>
+moveset-studio --add-item <project> <file> <path to a list entry, ending in [N]> [<key>=<value>...]
+moveset-studio --add-key <project> <file> <path> <value>
+                                                  new DB file / row / list entry (copies) or a missing key;
+                                                  then --set their values like any other (adds.txt)
+moveset-studio --clone-prj <project> <PlNN> <Attack> <Prj name> <new name>
+                                                  a new projectile file copied from one the move fires, plus a
+                                                  copy of its 弾 entry firing the new one (dblist line on export)
+moveset-studio --revert <project> all|<file> <path>|time <montage> <id>|add <N>
 moveset-studio --changes <project>                list the project's edits
 moveset-studio --base <project> mods|vanilla      edit on top of the installed mods (default) or the vanilla game
 moveset-studio --export <project>                 build out/zzz_<Name>loose_P.pak and/or out/zzz_<Name>_P.utoc
@@ -53,6 +62,18 @@ pub fn run(args: &[String]) -> Option<i32> {
         "--restore" if a.len() == 5 => remove(a[0], a[1], a[2], a[3], a[4], false),
         "--revert" if a.len() >= 2 => revert(a[0], &a[1..]),
         "--changes" if a.len() == 1 => changes(a[0]),
+        "--add-file" if a.len() == 3 => add(a[0], project::Add::File { src: db_rel(a[1]), new: db_rel(a[2]) }),
+        "--add-row" if a.len() == 4 => add(a[0], project::Add::Row { file: db_rel(a[1]), row: a[2].into(), new: a[3].into() }),
+        "--add-item" if a.len() >= 3 => add(
+            a[0],
+            project::Add::Item {
+                file: db_rel(a[1]),
+                path: project::parse_path(a[2]),
+                set: a[3..].iter().filter_map(|kv| kv.split_once('=')).map(|(k, v)| (k.to_string(), v.to_string())).collect(),
+            },
+        ),
+        "--add-key" if a.len() == 4 => add(a[0], project::Add::Key { file: db_rel(a[1]), path: project::parse_path(a[2]), value: a[3].into() }),
+        "--clone-prj" if a.len() == 5 => clone_prj(a[0], a[1], a[2], a[3], a[4]),
         "--base" if a.len() == 2 && (a[1] == "mods" || a[1] == "vanilla") => base(a[0], a[1]),
         "--export" => export(a.first().copied().unwrap_or(".")),
         "--check" => crate::check(a.first().copied().unwrap_or("Pl02"), a.get(1).copied()),
@@ -152,7 +173,7 @@ fn list(pl: &str) -> Result<()> {
             println!("  {}", g.label);
             for (i, p) in &g.parts {
                 let m = &a.anims[*i];
-                let montage = f.table.get(&m.key).map(|p| import::slug(p)).unwrap_or_else(|| "(not in anim table)".into());
+                let montage = f.table.get(&m.key).map(|p| import::slug(p)).unwrap_or_else(|| format!("({})", crate::roster::missing_anim(&m.key)));
                 let p = if g.parts.len() > 1 { format!("({p}) ") } else { String::new() };
                 println!("    {i}  {p}{}  step {}  {}  [{}]", m.key, m.step.map(|s| s.to_string()).unwrap_or("-".into()), montage, m.func);
             }
@@ -329,7 +350,7 @@ fn remove(proj: &str, pl: &str, attack: &str, anim: &str, id: &str, removed: boo
 fn vanilla_db(fm: &Fmcli, file: &str, p: &Project) -> Result<Value> {
     let pl = project::fighter_of(file).context("only fighter DB files (Character/Player/PlNN/...) for now")?;
     let (root, _) = crate::modpaks::fighter_root(fm, pl, !p.vanilla, &crate::modpaks::export_prefix(&p.name), &log);
-    let db = root.join("db");
+    let db = project::staged_db(Some(p), pl, &root.join("db"))?;
     let name = Path::new(file).file_name().and_then(|f| f.to_str()).unwrap_or(file);
     let hit: Option<PathBuf> = import::find_files(&db, name).find(|p| p.to_string_lossy().replace('\\', "/").ends_with(&format!("DB/{file}")));
     let hit = hit.with_context(|| format!("{file} not in the cache; run --list {pl} first"))?;
@@ -416,6 +437,11 @@ fn revert(proj: &str, what: &[&str]) -> Result<()> {
         ["all"] => {
             p.edits.clear();
             p.timing.clear();
+            p.adds.clear();
+        }
+        ["add", n] => {
+            let a = p.remove_add(n.parse::<usize>().ok().and_then(|n| n.checked_sub(1)).unwrap_or(usize::MAX)).context("no such add (see --changes)")?;
+            println!("removed: {}", a.describe());
         }
         ["time", montage, id] => {
             let (clip, idx) = id.split_once(':').unwrap_or(("", id));
@@ -429,7 +455,7 @@ fn revert(proj: &str, what: &[&str]) -> Result<()> {
             let segs = project::parse_path(path);
             p.edits.retain(|e| !(e.file == *file && e.path == segs));
         }
-        _ => bail!("--revert <project> all | <file> <path> | time <montage> <id>"),
+        _ => bail!("--revert <project> all | <file> <path> | time <montage> <id> | add <N>"),
     }
     p.save()?;
     println!("removed {} change(s), {} left", before - p.change_count(), p.change_count());
@@ -438,9 +464,55 @@ fn revert(proj: &str, what: &[&str]) -> Result<()> {
 
 fn changes(proj: &str) -> Result<()> {
     let p = Project::open_or_new(Path::new(proj))?;
+    for (i, a) in p.adds.iter().enumerate() {
+        println!("add {}: {}", i + 1, a.describe());
+    }
     print!("{}", project::edits_text(&p.edits, None));
     print!("{}", project::timing_text(&p.timing));
     println!("{} change(s)", p.change_count());
+    Ok(())
+}
+
+/// a DB path as --show prints it (a leading DB/ or HeroGame/Content/DB/ is fine)
+fn db_rel(f: &str) -> String {
+    let f = f.replace('\\', "/");
+    let f = f.strip_prefix("HeroGame/Content/").unwrap_or(&f);
+    f.strip_prefix("DB/").unwrap_or(f).to_string()
+}
+
+/// the fighter's cached DB tree (mods laid over it unless the project's base is vanilla), before the project's adds
+fn fighter_db(fm: &Fmcli, p: &Project, pl: &str) -> PathBuf {
+    let (root, _) = crate::modpaks::fighter_root(fm, pl, !p.vanilla, &crate::modpaks::export_prefix(&p.name), &log);
+    root.join("db")
+}
+
+fn add(proj: &str, a: project::Add) -> Result<()> {
+    let mut p = Project::open_or_new(Path::new(proj))?;
+    let pl = project::fighter_of(a.target()).context("only fighter DB files (Character/Player/PlNN/...) for now")?.to_string();
+    let db = fighter_db(&Fmcli::from_env(), &p, &pl);
+    let what = a.describe();
+    let item = if let project::Add::Item { file, path, .. } = &a { Some((file.clone(), path[..path.len() - 1].to_vec())) } else { None };
+    p.try_add(a, &db)?;
+    p.save()?;
+    println!("{what}");
+    if let Some((file, list)) = item {
+        let st = project::staged_db(Some(&p), &pl, &db)?;
+        let v = data::read_db(&project::db_dir(&st).join(&file));
+        let n = project::get(&v, &list).and_then(|l| l.as_array()).map(|l| l.len()).unwrap_or(1);
+        let mut np = list;
+        np.push(Seg::Idx(n - 1));
+        println!("new entry: {file} {}", project::path_text(&np));
+    }
+    Ok(())
+}
+
+fn clone_prj(proj: &str, pl: &str, attack: &str, src: &str, new: &str) -> Result<()> {
+    let mut p = Project::open_or_new(Path::new(proj))?;
+    let db = fighter_db(&Fmcli::from_env(), &p, pl);
+    let at = p.clone_projectile(&db, pl, attack, src, new)?;
+    p.save()?;
+    println!("Character/Player/{pl}/Projectile/{new}.json: copy of {src}");
+    println!("Character/Player/{pl}/Attack/{attack}/ActionAttackParam.json {at}: new 弾 entry firing {new}");
     Ok(())
 }
 

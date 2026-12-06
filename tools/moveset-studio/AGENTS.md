@@ -53,7 +53,14 @@ $MS --time $P Pl02 Melee 1 '#1' f5 f10     # notify #1 (ANS_AttackMelee) open fr
 $MS --remove $P Pl02 Melee 1 at001_Attack1_1:3   # drop a clip's effect from this move only (--restore undoes)
 $MS --changes $P                           # everything the project changes
 $MS --export $P                            # -> $P/out/zzz_<Name>loose_P.pak (DB) and zzz_<Name>_P.utoc/.ucas/.pak (montages)
-$MS --revert $P all                        # or: <file> <path>   or: time <montage> <notify#>
+$MS --revert $P all                        # or: <file> <path>   or: time <montage> <notify#>   or: add <N>
+
+# new things (adds.txt), then --set their values like any other
+$MS --clone-prj $P Pl247 ExtremeAction PrjToyaJetburn_L1 PrjToyaBig   # new Prj file + a 弾 entry firing it
+$MS --add-row  $P Character/Player/Pl13/Attack/Unique2/DamageParam.json '地上個性2(投げ)' '地上個性2(叩きつけ)'
+$MS --add-key  $P Character/Player/Pl13/Attack/Unique2/DamageParam.json '地上個性2.属性.スーパーアーマー無効' True
+$MS --add-item $P <file> 'Melee_Ground_1.コリジョン[0]'          # a new hitbox: copy of [0] at the end of the list
+$MS --add-file $P <file> <new file>                              # any DB file copied under a new path
 ```
 
 - Copy `<file>` and `<path>` from `--show` output. Quote paths, since they contain Japanese and `[ ]`.
@@ -65,6 +72,14 @@ $MS --revert $P all                        # or: <file> <path>   or: time <monta
   Both can be retimed or removed. A clip edit goes into a copy of the clip that only this montage plays, so a clip
   shared with other moves or fighters is left alone. `--show` notes when a clip carries its own effect/sound
   notifies: those fire in every montage that plays the clip, so check them before hunting in the montage.
+- Adds (`--clone-prj`, `--add-*`) are applied, in order, to a copy of the fighter's DB before the edits, so a new
+  row's or file's values are edited with `--set` against the copied values. `--changes` numbers them; `--revert $P
+  add <N>` drops one with the edits made on what it created. New DB files get their `DB/dblist.txt` line on export:
+  the pak carries the dblist the game would load (the highest-priority mod's, else the game's) with the new lines
+  merged in, so re-export if that mod changes its dblist.
+- Deluxe clones (`DeluxeEdition/clones.txt`): Lua the clone doesn't ship, and its model, come from the base fighter,
+  as ajclone does in game. Anims the Lua names that the fighter's anim table lacks are listed with why: `dm*` keys
+  are the grabbed opponent's reactions; others (e.g. `AttackGuardCancel`) the game resolves natively, no preview.
 - Export checks every DB change against vanilla, reads the pak back, converts the montage container back and
   compares every value. A non-zero exit code means it failed; the message says why.
 

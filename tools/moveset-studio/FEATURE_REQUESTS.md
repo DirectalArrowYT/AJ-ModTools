@@ -17,14 +17,21 @@ When an entry is done, move it to **Done** with the commit hash.
 
 ## Open
 
-- [ ] Add and remove hitboxes and DB rows (maintainer, 2026-12-05)
-  Missing: dbedit only changes existing values, so there's no new `コリジョン` entry, no new damage row and no
-  `dblist.txt` for new files.
+- [ ] Remove hitboxes, DB rows and list entries (maintainer, 2026-12-05)
+  Missing: adds (new files, rows, list entries such as a `コリジョン` hitbox, keys, with dblist lines) are done
+  (see Done). Removing one is not; nor is a UI button for `--add-row`/`--add-item`/`--add-key`.
 - [ ] ActionAttackParam / CustomizeAttackParam panels (maintainer, 2026-12-05)
 - [ ] Export without Python (port dbedit and pakbuild into the app) (maintainer, 2026-12-05)
 - [ ] Neither export has been loaded in the game yet (maintainer, 2026-12-05)
   Wanted: the first in-game test of a DB pak plus a timing container.
-- [ ] Create and edit projectile files a mod adds (Toya Pl247 session via Aj Deluxe, 2026-12-05)
+- [ ] Ship Lua with the DB export (Aizawa rework, 2026-12-05)
+  Wanted: one `zzz_<Name>loose_P.pak` holding the DB edits plus the fighter's edited `ActionAttack*.lua`.
+  Missing: export only packs DB JSON. Proposed: a project `lua/` folder (paths under Script/) packed into the same pak.
+  Stopgap: Aizawa/tools/build.sh copies the export's build tree, adds the Lua, and packs with pakv11.py.
+
+## Done
+
+- [x] Create and edit projectile files a mod adds (Toya Pl247 session via Aj Deluxe, 2026-12-05)
   Wanted: resize Toya's custom fist projectiles, DB/Character/Player/Pl247/Projectile/PrjToyaJetburn{,AJ}_L1..L3GB.json:
   `パラメータ.スケール` (開始性能 / 最終性能 / 開始～最終への到達時間 / 開始～最終への推移タイプ), `コリジョン[0].半径`,
   `パラメータ.寿命`. They're referenced from Attack/ExtremeAction/ActionAttackParam.json `地上[0].弾`.
@@ -36,28 +43,25 @@ When an entry is done, move it to **Done** with the commit hash.
   feature may cover all three.
   Stopgap: ToyaGamma/tools/build_data.py (branch toya-gamma, a2e3a8dc). Full note on AllMight:
   ~/.config/Claude/side-session-notes/local_7f2c32da-e47d-4b69-be99-8834fb7f659f/toya-r2/moveset-studio-gap.txt
-
-- [ ] Clone a damage row under a new name (Aizawa rework, 2026-12-05)
+  Done (2026-12-06): **Clone** under a projectile, or `--clone-prj <project> Pl247 ExtremeAction
+  PrjToyaJetburn_L1 <NewName>`: a new Prj file copied from it plus a copy of the move's `弾` entry firing it; then
+  edit its values. Export merges its `DB/dblist.txt` line into the dblist the game loads.
+- [x] Clone a damage row under a new name (Aizawa rework, 2026-12-05)
   Wanted: Aizawa (Pl13) Q2 "Slam": rows `地上個性2(叩きつけ)` / `空中個性2(叩きつけ)` in Unique2/DamageParam.json,
   copies of `地上個性2(投げ)` with DamageType StrongBound, pitch -60, 30 damage. Lua applies them with
   `state.AddDamageToGrabTarget`, so no hitbox points at them.
   Missing: no way to add a row (see "Add and remove hitboxes and DB rows"). Proposed: `--clone <project> <file> <row> <new row>`,
   after which `--set` works on the new row's values.
   Stopgap: AJ-DeluxeEdition Aizawa/tools/add_rows.py on the export's build tree (branch aizawa-rework).
-- [ ] Add a key that an existing row lacks (Aizawa rework, 2026-12-05)
+  Done (2026-12-06): `--add-row <project> <file> <row> <new row>`, then `--set` on the new row.
+- [x] Add a key that an existing row lacks (Aizawa rework, 2026-12-05)
   Wanted: `属性.スーパーアーマー無効 = True` on Pl13 `地上個性2` (Unique2) and the ExUnique2 grab rows, so the grabs beat
   super armor. The Unique2 rows have no `属性` block at all; the ExUnique2 rows have `属性` without that key.
   Missing: `--set $P Character/Player/Pl13/Attack/Unique2/DamageParam.json '地上個性2.属性.スーパーアーマー無効' True`
   -> `Error: ... not found ... (dbedit only changes existing values)`. Proposed: `--set --add` (or a list of known
   optional keys per row type, taken from all vanilla rows) that creates the key/block.
   Stopgap: same add_rows.py.
-- [ ] Ship Lua with the DB export (Aizawa rework, 2026-12-05)
-  Wanted: one `zzz_<Name>loose_P.pak` holding the DB edits plus the fighter's edited `ActionAttack*.lua`.
-  Missing: export only packs DB JSON. Proposed: a project `lua/` folder (paths under Script/) packed into the same pak.
-  Stopgap: Aizawa/tools/build.sh copies the export's build tree, adds the Lua, and packs with pakv11.py.
-
-## Done
-
+  Done (2026-12-06): `--add-key <project> <file> <path> <value>` (creates the `属性` block if missing).
 - [x] Edit DB rows that only exist in a mod (base a project on a mod's pak or tree) (AFO Chaos via Aj Deluxe, 2026-12-05)
   Wanted: AFO Chaos's Q3 finisher row `個性2追撃フィニッシュ` in Pl249/Attack/ExUnique1/DamageParam.json. That row is
   ported from Pl244 by AFOChaos/tools/build.py, and vanilla Pl249 doesn't have it.
