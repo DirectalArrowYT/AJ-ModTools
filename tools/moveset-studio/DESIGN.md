@@ -215,6 +215,20 @@ bind position sits on the vertices weighted to it. Clip notifies (effects, sound
 through the montage's slot segments and shown on the timeline. Not done yet: materials/textures (flat grey), root
 motion handling, section jumps (plays straight through), bone/socket overlay.
 
+## 9c. Phase 2 status (2026-12-05)
+
+Done: hitbox and DamageParam editing with live preview; a project is a folder holding a dbedit edit file
+(`edits.txt`), autosaved; export = dbedit apply against the fmcli cache -> pakbuild build -> pakbuild list.
+Tested on Bakugo: radius 45 -> 80, offset X 0 -> 20, jab damage 5 -> 7 gave a 2-file pak that reads back clean.
+Not loaded in game yet (installing to the game is the user's / the Linux coordinator's step).
+
+Still to do in phase 2:
+- Notify timing (hit windows, cancels): montage edits need the `retoc to-legacy -> uatool tojson/fromjson -> retoc
+  to-zen` round trip (no cook) and an IoStore pak next to the loose one.
+- Adding or removing hitboxes and DB rows (dbedit only changes existing values), and `dblist.txt` for new files.
+- ActionAttackParam / CustomizeAttackParam panels; English names for value strings, not just keys.
+- Port dbedit/pakbuild into the app so export needs no Python.
+
 ## 10. Phases
 
 | Phase | Scope |

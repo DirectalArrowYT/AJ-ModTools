@@ -310,6 +310,8 @@ pub struct MoveAnim {
 #[derive(Clone, Debug, Default)]
 pub struct Attack {
     pub name: String,
+    /// DB folder relative to DB/, e.g. Character/Player/Pl02/Attack/Melee
+    pub db_rel: String,
     pub plan: Vec<(String, Vec<Ev>)>,
     pub anims: Vec<MoveAnim>,
     pub attack_param: Value,
@@ -345,7 +347,7 @@ impl Attack {
     }
 }
 
-pub fn build_attack(name: &str, lua: &str, attack_param: Value, damage_param: Value) -> Attack {
+pub fn build_attack(name: &str, db_rel: &str, lua: &str, attack_param: Value, damage_param: Value) -> Attack {
     let plan = lua_plan(lua);
     let mut anims: Vec<MoveAnim> = Vec::new();
     for (func, evs) in &plan {
@@ -362,7 +364,7 @@ pub fn build_attack(name: &str, lua: &str, attack_param: Value, damage_param: Va
             }
         }
     }
-    Attack { name: name.into(), plan, anims, attack_param, damage_param }
+    Attack { name: name.into(), db_rel: db_rel.into(), plan, anims, attack_param, damage_param }
 }
 
 /// DA_AnimTable_PlNN json -> anim id -> /Game/... montage package path

@@ -3,6 +3,7 @@
 
 mod data;
 mod png;
+mod project;
 mod import;
 mod render;
 mod skel;
@@ -12,6 +13,7 @@ use data::{Attack, Montage, Notify, Segment};
 use egui::{Color32, Sense, Stroke};
 use glam::Vec4;
 use import::Fmcli;
+use project::{Project, Seg, Terms};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::mpsc::{channel, Receiver, Sender};
@@ -43,6 +45,7 @@ enum Msg {
     Log(String),
     Fighter(anyhow::Result<Fighter>),
     Move(anyhow::Result<Move>),
+    Export(anyhow::Result<(PathBuf, String)>),
 }
 
 struct App {
@@ -64,8 +67,110 @@ struct App {
     skinned: Vec<[f32; 6]>,
     mesh_for: String,
     show_hitboxes: bool,
+    project: Project,
+    project_dir: String,
+    dirty: bool,
+    terms: Terms,
+    export_status: String,
     /// MS_AUTOSHOT="Attack:anim index:seconds:out.png": open, pick, screenshot, quit (for tests)
     autoshot: Option<(String, usize, f32, String, u32)>,
+}
+
+fn default_project_dir() -> PathBuf {
+    std::env::var_os("MS_PROJECT")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| dirs::document_dir().unwrap_or_else(|| ".".into()).join("MovesetStudio").join("MyMoveset"))
+}
+
+fn fmt_num(v: f64) -> String {
+    if v.fract() == 0.0 && v.abs() < 1e15 {
+        format!("{v:.0}")
+    } else {
+        let s = format!("{v:.4}");
+        s.trim_end_matches('0').trim_end_matches('.').to_string()
+    }
+}
+
+/// label + value widget for one DB scalar; records the change in the project. `speed` 0 = auto.
+fn edit_field(ui: &mut egui::Ui, proj: &mut Project, terms: &Terms, file: &str, vanilla: &serde_json::Value, path: Vec<Seg>, speed: f64) -> bool {
+    let key = match path.last() {
+        Some(Seg::Key(k)) => k.clone(),
+        Some(Seg::Idx(i)) => format!("[{i}]"),
+        None => String::new(),
+    };
+    let Some(van) = project::get(vanilla, &path).and_then(project::scalar_text) else { return false };
+    let edited = proj.edit_for(file, &path).map(|e| e.new.clone());
+    let cur = edited.clone().unwrap_or_else(|| van.clone());
+    let lab = terms.label(&key);
+    if edited.is_some() {
+        ui.colored_label(Color32::from_rgb(255, 200, 60), lab).on_hover_text(format!("vanilla: {van}"));
+    } else {
+        ui.label(lab);
+    }
+    let mut new = None;
+    match (cur.parse::<f64>(), van.parse::<f64>()) {
+        (Ok(mut x), Ok(_)) => {
+            let sp = if speed > 0.0 { speed } else { (x.abs() * 0.01).max(0.01) };
+            if ui.add(egui::DragValue::new(&mut x).speed(sp).min_decimals(0).max_decimals(4)).changed() {
+                new = Some(fmt_num(x));
+            }
+        }
+        _ => {
+            let mut t = cur.clone();
+            if ui.add(egui::TextEdit::singleline(&mut t).desired_width(140.0)).changed() {
+                new = Some(t);
+            }
+        }
+    }
+    let mut changed = false;
+    if edited.is_some() {
+        if ui.small_button("↺").on_hover_text(format!("back to vanilla ({van})")).clicked() {
+            new = Some(van.clone());
+        }
+    } else {
+        ui.label("");
+    }
+    ui.end_row();
+    if let Some(n) = new {
+        proj.set(file, &path, &van, &n);
+        changed = true;
+    }
+    changed
+}
+
+/// a hitbox socket: pick a bone or socket of the skeleton
+fn socket_field(ui: &mut egui::Ui, proj: &mut Project, terms: &Terms, sk: &skel::Skeleton, file: &str, vanilla: &serde_json::Value, path: Vec<Seg>) -> bool {
+    let Some(van) = project::get(vanilla, &path).and_then(project::scalar_text) else { return false };
+    let edited = proj.edit_for(file, &path).map(|e| e.new.clone());
+    let cur = edited.clone().unwrap_or_else(|| van.clone());
+    let lab = terms.label("ソケット");
+    if edited.is_some() {
+        ui.colored_label(Color32::from_rgb(255, 200, 60), lab).on_hover_text(format!("vanilla: {van}"));
+    } else {
+        ui.label(lab);
+    }
+    let mut new = None;
+    egui::ComboBox::from_id_salt(("sock", project::path_text(&path))).selected_text(&cur).height(400.0).show_ui(ui, |ui| {
+        let mut names: Vec<&String> = sk.names.iter().collect();
+        let socks: Vec<String> = sk.sockets.keys().cloned().collect();
+        names.extend(socks.iter());
+        for n in names {
+            if ui.selectable_label(n.eq_ignore_ascii_case(&cur), n.as_str()).clicked() {
+                new = Some(n.clone());
+            }
+        }
+    });
+    if edited.is_some() && ui.small_button("↺").clicked() {
+        new = Some(van.clone());
+    } else if edited.is_none() {
+        ui.label("");
+    }
+    ui.end_row();
+    if let Some(n) = new {
+        proj.set(file, &path, &van, &n);
+        return true;
+    }
+    false
 }
 
 /// the DB is in Japanese: add a system CJK font as a fallback (MS_CJK_FONT overrides)
@@ -113,7 +218,8 @@ fn load_fighter(fm: &Fmcli, pl: &str, force: bool, log: &dyn Fn(String)) -> anyh
             .and_then(|p| std::fs::read(p).ok())
             .map(|b| String::from_utf8_lossy(&b).into_owned())
             .unwrap_or_default();
-        attacks.push(data::build_attack(&name, &lua, data::read_db(&ap), data::read_db(&adir.join("DamageParam.json"))));
+        let db_rel = format!("Character/Player/{pl}/Attack/{name}");
+        attacks.push(data::build_attack(&name, &db_rel, &lua, data::read_db(&ap), data::read_db(&adir.join("DamageParam.json"))));
     }
     attacks.sort_by(|a, b| a.name.cmp(&b.name));
     let mpath = import::find_files(&dir.join("mesh"), ".uemodel").next().ok_or_else(|| anyhow::anyhow!("no .uemodel"))?;
@@ -182,6 +288,11 @@ impl App {
             skinned: Vec::new(),
             mesh_for: String::new(),
             show_hitboxes: true,
+            project_dir: default_project_dir().to_string_lossy().into_owned(),
+            project: Project::open_or_new(&default_project_dir()).expect("project"),
+            dirty: false,
+            terms: Terms::load(),
+            export_status: String::new(),
             autoshot: std::env::var("MS_AUTOSHOT").ok().and_then(|v| {
                 let p: Vec<&str> = v.splitn(4, ':').collect();
                 Some((p.first()?.to_string(), p.get(1)?.parse().ok()?, p.get(2)?.parse().ok()?, p.get(3)?.to_string(), 0))
@@ -220,6 +331,33 @@ impl App {
         });
     }
 
+    fn save_project(&mut self) {
+        if self.dirty {
+            if let Err(e) = self.project.save() {
+                self.status = format!("save failed: {e:#}");
+            }
+            self.dirty = false;
+        }
+    }
+
+    fn export(&mut self, ctx: &egui::Context) {
+        self.dirty = true;
+        self.save_project();
+        let (tx, ctx) = (self.tx.clone(), ctx.clone());
+        let proj = Project::open_or_new(&self.project.dir);
+        let cache = self.fm.cache.clone();
+        self.busy = true;
+        std::thread::spawn(move || {
+            let log = |s: String| {
+                let _ = tx.send(Msg::Log(s));
+                ctx.request_repaint();
+            };
+            let r = proj.and_then(|p| project::export(&p, &cache, &log));
+            let _ = tx.send(Msg::Export(r));
+            ctx.request_repaint();
+        });
+    }
+
     fn poll(&mut self) {
         while let Ok(m) = self.rx.try_recv() {
             match m {
@@ -238,6 +376,19 @@ impl App {
                             self.fighter = Some(Arc::new(f));
                         }
                         Err(e) => self.status = format!("error: {e:#}"),
+                    }
+                }
+                Msg::Export(r) => {
+                    self.busy = false;
+                    match r {
+                        Ok((pak, report)) => {
+                            self.status = format!("exported {}", pak.display());
+                            self.export_status = report;
+                        }
+                        Err(e) => {
+                            self.status = "export failed (see Export panel)".into();
+                            self.export_status = format!("{e:#}");
+                        }
                     }
                 }
                 Msg::Move(r) => {
@@ -276,6 +427,23 @@ impl App {
             ui.separator();
             ui.label("fmcli");
             ui.add(egui::TextEdit::singleline(&mut self.fmcli_path).desired_width(260.0));
+            ui.separator();
+            ui.label("Project");
+            ui.add(egui::TextEdit::singleline(&mut self.project_dir).desired_width(220.0));
+            if ui.button("Open").on_hover_text("open (or start) the project in this folder").clicked() {
+                self.save_project();
+                match Project::open_or_new(std::path::Path::new(&self.project_dir)) {
+                    Ok(p) => {
+                        self.status = format!("project {}: {} changes", p.name, p.edits.len());
+                        self.project = p;
+                    }
+                    Err(e) => self.status = format!("error: {e:#}"),
+                }
+            }
+            let n = self.project.edits.len();
+            if ui.add_enabled(!self.busy && n > 0, egui::Button::new(format!("Export pak ({n})"))).clicked() {
+                self.export(&ctx);
+            }
             ui.separator();
             if self.busy {
                 ui.spinner();
@@ -320,7 +488,8 @@ impl App {
 
     fn hitboxes(&self) -> (String, Vec<data::Hitbox>) {
         let (Some(f), Some(m)) = (&self.fighter, &self.mv) else { return Default::default() };
-        let a = &f.attacks[m.attack];
+        let mut a = f.attacks[m.attack].clone();
+        a.attack_param = self.project.apply(&format!("{}/AttackParam.json", a.db_rel), &a.attack_param);
         let ma = &a.anims[m.anim];
         match ma.step {
             Some(s) => a.hitboxes(s, ma.key.to_lowercase().contains("air")),
@@ -331,13 +500,17 @@ impl App {
     fn properties(&mut self, ui: &mut egui::Ui) {
         let (Some(f), Some(m)) = (self.fighter.clone(), self.mv.as_ref()) else {
             ui.label("Pick a move.");
+            self.changes_list(ui);
             return;
         };
-        let a = &f.attacks[m.attack];
+        let (attack, anim, t) = (m.attack, m.anim, self.t);
+        let a = &f.attacks[attack];
+        let mut changed = false;
         egui::ScrollArea::vertical().show(ui, |ui| {
-            ui.heading(&a.anims[m.anim].key);
+            let m = self.mv.as_ref().unwrap();
+            ui.heading(&a.anims[anim].key);
             ui.label(format!("montage {}", import::slug(&m.montage.path)));
-            ui.label(format!("t {:.3}s  frame {:.1}", self.t, m.montage.frame(self.t)));
+            ui.label(format!("t {:.3}s  frame {:.1}", t, m.montage.frame(t)));
             for w in &m.warnings {
                 ui.colored_label(Color32::YELLOW, w);
             }
@@ -361,26 +534,69 @@ impl App {
                     ui.separator();
                 }
             }
-            let (key, hb) = self.hitboxes();
-            ui.strong(if key.is_empty() { "No AttackParam step".to_string() } else { format!("AttackParam {key}") });
-            for h in hb {
-                ui.label(format!(
-                    "{} {} r={} off=({}, {}, {})",
-                    h.socket, h.shape, h.radius, h.offset.x, h.offset.y, h.offset.z
-                ));
-                if let Some(d) = a.damage_param.get(&h.damage_row) {
-                    let b = &d["Group_Basic"];
-                    let hs = &d["Group_HitSlow"];
-                    let s = |v: &serde_json::Value| v.as_str().map(String::from).unwrap_or_else(|| v.to_string());
-                    ui.label(format!(
-                        "  {}: dmg {} {} power {} +{}f hitstop {}s",
-                        h.damage_row,
-                        s(&b["DamageValue"]),
-                        s(&b["DamageType"]),
-                        s(&b["DamagePower"]),
-                        s(&b["AdditionalFrame"]),
-                        s(&hs["HitSlowSecAttack"])
-                    ));
+            // hitboxes of the step (AttackParam), editable
+            let ap_file = format!("{}/AttackParam.json", a.db_rel);
+            let dp_file = format!("{}/DamageParam.json", a.db_rel);
+            let ma = &a.anims[anim];
+            let (key, hb) = match ma.step {
+                Some(s) => a.hitboxes(s, ma.key.to_lowercase().contains("air")),
+                None => Default::default(),
+            };
+            if key.is_empty() {
+                ui.strong("No AttackParam step");
+            } else {
+                ui.strong(format!("Hitboxes: AttackParam {key}"));
+            }
+            let mut rows: Vec<String> = Vec::new();
+            for (i, h) in hb.iter().enumerate() {
+                let base = vec![Seg::Key(key.clone()), Seg::Key("コリジョン".into()), Seg::Idx(i)];
+                let at = |k: &str| [base.clone(), vec![Seg::Key(k.into())]].concat();
+                egui::CollapsingHeader::new(format!("#{i} {} {}", h.socket, self.terms.label(&h.shape))).id_salt(("hb", i)).default_open(true).show(ui, |ui| {
+                    egui::Grid::new(("hbg", i)).num_columns(3).show(ui, |ui| {
+                        let obj = project::get(&a.attack_param, &base).and_then(|v| v.as_object()).cloned().unwrap_or_default();
+                        for (k, v) in &obj {
+                            if k == "ソケット" {
+                                changed |= socket_field(ui, &mut self.project, &self.terms, &f.skel, &ap_file, &a.attack_param, at(k));
+                            } else if let Some(o) = v.as_object() {
+                                for kk in o.keys() {
+                                    let mut p = at(k);
+                                    p.push(Seg::Key(kk.clone()));
+                                    changed |= edit_field(ui, &mut self.project, &self.terms, &ap_file, &a.attack_param, p, 0.5);
+                                }
+                            } else if project::scalar_text(v).is_some() {
+                                changed |= edit_field(ui, &mut self.project, &self.terms, &ap_file, &a.attack_param, at(k), 0.5);
+                            }
+                        }
+                    });
+                });
+                let row = self.project.edit_for(&ap_file, &at("ダメージ設定")).map(|e| e.new.clone()).unwrap_or_else(|| h.damage_row.clone());
+                if !rows.contains(&row) {
+                    rows.push(row);
+                }
+            }
+            for row in rows {
+                ui.separator();
+                let Some(rv) = a.damage_param.get(&row) else {
+                    ui.colored_label(Color32::YELLOW, format!("DamageParam row {row} not found"));
+                    continue;
+                };
+                ui.strong(format!("Damage: {}", self.terms.label(&row)));
+                for (g, gv) in rv.as_object().into_iter().flatten() {
+                    let Some(obj) = gv.as_object() else { continue };
+                    egui::CollapsingHeader::new(g).id_salt(("dg", &row, g)).default_open(g == "Group_Basic").show(ui, |ui| {
+                        egui::Grid::new(("dgg", &row, g)).num_columns(3).show(ui, |ui| {
+                            for (k, v) in obj {
+                                let path = vec![Seg::Key(row.clone()), Seg::Key(g.clone()), Seg::Key(k.clone())];
+                                if project::scalar_text(v).is_some() {
+                                    changed |= edit_field(ui, &mut self.project, &self.terms, &dp_file, &a.damage_param, path, 0.0);
+                                } else {
+                                    ui.label(self.terms.label(k));
+                                    ui.label(egui::RichText::new(v.to_string()).weak());
+                                    ui.end_row();
+                                }
+                            }
+                        });
+                    });
                 }
             }
             ui.separator();
@@ -389,6 +605,34 @@ impl App {
                     ui.label(egui::RichText::new(format!("{func}: {evs:?}")).monospace().size(11.0));
                 }
             });
+            ui.separator();
+            self.changes_list(ui);
+        });
+        if changed {
+            self.dirty = true;
+        }
+    }
+
+    fn changes_list(&mut self, ui: &mut egui::Ui) {
+        let n = self.project.edits.len();
+        egui::CollapsingHeader::new(format!("Changes ({n})")).id_salt("changes").default_open(true).show(ui, |ui| {
+            let mut revert = None;
+            for (i, e) in self.project.edits.iter().enumerate() {
+                ui.horizontal_wrapped(|ui| {
+                    if ui.small_button("revert").clicked() {
+                        revert = Some(i);
+                    }
+                    let file = e.file.rsplit('/').take(2).collect::<Vec<_>>().into_iter().rev().collect::<Vec<_>>().join("/");
+                    ui.label(egui::RichText::new(format!("{file}  {}  {} -> {}", project::path_text(&e.path), e.old, e.new)).monospace().size(11.0));
+                });
+            }
+            if let Some(i) = revert {
+                self.project.edits.remove(i);
+                self.dirty = true;
+            }
+            if n == 0 {
+                ui.label(egui::RichText::new("Edit a hitbox or damage value to start.").weak());
+            }
         });
     }
 
@@ -626,6 +870,9 @@ impl App {
 impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         self.poll();
+        if self.dirty && !ui.input(|i| i.pointer.any_down()) {
+            self.save_project();
+        }
         self.autoshot_step(ui);
         if self.playing {
             if let Some(m) = &self.mv {
@@ -639,9 +886,20 @@ impl eframe::App for App {
         }
         egui::Panel::top("top").show_inside(ui, |ui| self.top_bar(ui));
         egui::Panel::left("moves").resizable(true).default_size(230.0).min_size(200.0).show_inside(ui, |ui| self.move_list(ui));
-        egui::Panel::right("props").resizable(true).default_size(340.0).min_size(300.0).show_inside(ui, |ui| self.properties(ui));
+        egui::Panel::right("props").resizable(true).default_size(400.0).min_size(340.0).show_inside(ui, |ui| self.properties(ui));
         egui::Panel::bottom("timeline").resizable(true).default_size(260.0).min_size(220.0).show_inside(ui, |ui| self.timeline(ui));
         egui::CentralPanel::default().show_inside(ui, |ui| self.viewport(ui, frame));
+        if !self.export_status.is_empty() {
+            let mut open = true;
+            egui::Window::new("Export").open(&mut open).default_width(560.0).show(ui.ctx(), |ui| {
+                egui::ScrollArea::vertical().max_height(400.0).show(ui, |ui| {
+                    ui.label(egui::RichText::new(&self.export_status).monospace().size(11.0));
+                });
+            });
+            if !open {
+                self.export_status.clear();
+            }
+        }
     }
 }
 
@@ -700,6 +958,18 @@ fn check(pl: &str, attack: Option<&str>) -> anyhow::Result<()> {
 
 fn main() -> eframe::Result {
     let args: Vec<String> = std::env::args().collect();
+    if args.get(1).map(|a| a == "--export").unwrap_or(false) {
+        let dir = PathBuf::from(args.get(2).map(|s| s.as_str()).unwrap_or("."));
+        let r = Project::open_or_new(&dir).and_then(|p| project::export(&p, &Fmcli::from_env().cache, &|s| eprintln!("{s}")));
+        match r {
+            Ok((pak, report)) => println!("{report}\nwrote {}", pak.display()),
+            Err(e) => {
+                eprintln!("error: {e:#}");
+                std::process::exit(1);
+            }
+        }
+        return Ok(());
+    }
     if args.get(1).map(|a| a == "--check").unwrap_or(false) {
         if let Err(e) = check(args.get(2).map(|s| s.as_str()).unwrap_or("Pl02"), args.get(3).map(|s| s.as_str())) {
             eprintln!("error: {e:#}");
