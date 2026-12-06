@@ -1,0 +1,161 @@
+# Moveset Studio: design (draft 2, 2026-12-05)
+
+A standalone desktop app for making and editing *MY HERO ACADEMIA: All's Justice* (AJ) movesets without
+opening Unreal Editor. Open a fighter, scrub a move, see the model, hitboxes and effects play, change
+anything about the move, and export a mod pak. UE only runs in the background, headless, for the few
+assets that must be cooked.
+
+Status: design only. Nothing is built yet. The name is a placeholder.
+
+## Goals (from the user)
+
+- Work on movesets yourself: "see the effects rendered live, adjust hitboxes, etc."
+- The editor does as much as it can, so making movesets feels seamless; only repacking and baking go
+  through UE, and you never open UE yourself.
+- **Standalone.** No live hook into the running game. Effects render inside the app, as faithfully as we
+  can make them.
+- **Blender <-> app** for animations: import what you animate, send clips back to Blender to keep working.
+- **Lua move scripts** are edited here too. This is the one place to do everything for a move.
+- Lives in AJ-ModTools so other modders can use it. No game files ship with it: like the other tools, it
+  reads the user's own copy of the game.
+
+## 1. Stack
+
+Same as Visionary (the SSBU fighter editor this is modelled on): **Rust, eframe/egui 0.34, wgpu 29, glam,
+serde**. We copy Visionary's app shell, timeline widget, viewport camera and property panels; its
+SSBU-specific code (ssbh, prc, .eff, ACMD, the in-game plugin link) does not apply.
+
+| Crate / tool | Use |
+|---|---|
+| CUE4Parse, through `fmcli` (FModel's headless CLI) | Read the game's paks: meshes (glTF), animations (ueformat), skeletons, DB JSON, Lua, montages, Niagara/Cascade systems, textures. One-time import per fighter, cached |
+| `mlua` (Lua 5.x, sandboxed) | Run move scripts in the preview (see 4) |
+| UAssetAPI (`uatool`) + `retoc` | Write edited montages back as cooked assets; pack IoStore |
+| UnrealPak / `tools/pakbuild` | Pack the loose pak (DB JSON, Lua, dblist) |
+| UE 5.4 headless (`tools/ue-pipeline`) | Background bake for new animation clips, new effect systems, new meshes only |
+
+Linux first (the user's platform), Windows kept building.
+
+## 2. Where a move lives, and what needs UE
+
+One attack name (`Unique1`, `Melee`, ...) ties four layers together (see `research/commands-and-attacks.md`):
+
+| Part | Where | Edited in app | Needs a UE cook |
+|---|---|---|---|
+| Hitboxes per step | `DB/.../Attack/<Name>/AttackParam.json` | yes | no |
+| What a hit does | `.../DamageParam.json` | yes | no |
+| Movement, tracking, armor per step | `.../ActionAttackParam.json` | yes | no |
+| Projectiles, movement, gauges, CPU combos, command list | `Projectile/Prj*.json`, `ActionParam`, `GaugeParam`, `AIComboList`, `CommandList` | yes | no |
+| Move logic | `Script/.../ActionAttack<Name>.lua` | yes | no |
+| Timing: hit and cancel windows, projectile spawns, counter windows, effect notifies and their attach/offset, sections, play rate | `AM_*` montages | yes | **no**: round-tripped through UAssetAPI JSON and retoc. Our mods already ship montages retimed this way |
+| New montage for a new move | | yes (cloned from an existing montage, clip reference swapped) | no |
+| Animation clips | `AnimSequence` (ACL-compressed) | imported, previewed at once | **yes**, in the background |
+| New effect systems | Niagara / Cascade | placing and retiming existing ones: yes. Authoring new ones: later | **yes** for new systems |
+| Meshes, materials | | no (out of scope) | yes |
+
+So the only bake on the normal path is "I made a new animation". Everything else exports in seconds.
+
+## 3. Animations: Blender <-> app
+
+- **In:** drop a `.psa` (from the PSK/PSA Blender add-on) or `.ueanim` on a move. `tools/anim/uefmt.py` and
+  `psa2ueanim.py` already read and write these; the app gets a Rust port. The clip plays at once in the
+  viewport on the fighter's skeleton, with hitboxes and effects, before any cook.
+- **Out:** export the fighter's mesh (`.psk`/glTF) and any clip (`.psa`) to open in Blender, including a
+  vanilla clip as a starting point.
+- **Bake:** new clips queue for a headless UE 5.4 import + `-iterate` cook (the `ue-pipeline` and
+  `tools/anim/ue` scripts, `patch_skeleton_guid.py`), locally or on another machine over ssh. The app shows
+  the bake state per clip; until it finishes, the exported pak uses the last baked version.
+- **Root motion:** applied in the viewport, so reach and travel look right.
+
+## 4. Lua move scripts
+
+Each move is a Lua file with fixed globals (`OnBeginFunction_ActionAttackX`, `Coroutine_ActionAttackX`, ...;
+`research/lua.md`). The coroutine yields once per frame (`Sleep(n)`), and calls things like
+`Attack.InitializeActionAttack(i)` (pick the DB step) and `Attack.PlayAnimation(id)` (pick the montage).
+
+- **Editor:** a code pane with syntax highlighting, completion for the game's Lua API (from `lua.md`, the
+  game's own scripts, and our notes), and the DB/anim ids of the open fighter.
+- **Preview runs the script.** The app runs the move's coroutine in a sandboxed Lua VM against a stand-in
+  API: `PlayAnimation` drives the viewport, `InitializeActionAttack` picks the hitbox step, `Sleep` advances
+  the frame, projectile and cancel calls show on the timeline. Toggles for the inputs scripts branch on
+  (held / released, on hit / on whiff, grounded / air, Rising on) let you preview each branch.
+  Unknown API calls are logged, not fatal.
+- The timeline shows where the script switched steps and montages, so script, montage notifies and DB
+  steps line up in one view.
+
+## 5. Effects, rendered in the app
+
+What AJ ships (checked on Bakugo's Rising missile effect): ~2,700 Niagara systems and ~330 Cascade systems.
+Niagara emitters run on the CPU or the GPU:
+
+- **CPU Niagara emitters** carry their compiled spawn/update scripts as VectorVM **bytecode** in the cooked
+  asset (`CachedScriptVM.ByteCode`), plus curve and colour-curve data interfaces. A Rust VectorVM interpreter
+  runs the game's own particle logic, so spawn rates, velocities, curves and lifetimes match the game.
+  This is the faithful path and covers most emitters.
+- **GPU Niagara emitters** ship only a compiled compute shader for the PC target. MVP: approximate them from
+  their emitter/module properties and curves. Later: read their spawn/update graph parameters more fully,
+  or translate the compiled shader (hard).
+- **Cascade** is data-driven (modules + distributions). Reimplementing its modules gives close to exact
+  results.
+- **Renderers:** sprite, ribbon and mesh renderer properties come from the asset (alignment, facing, sub-UV,
+  sorting, mesh). **Materials** are UE material shaders; MVP maps each effect material to a small set of
+  shader templates (additive / translucent / masked, texture, particle colour, sub-UV, common panner and
+  erosion parameters) reading the material instance's real parameters and textures. That is close, not
+  exact; the gap is shown per material so we know which ones need a closer template.
+- Effects attach to sockets from the montage's `ANS_PlayEffect_Niagara` notifies, with their offsets, and
+  play on the timeline, so scrubbing scrubs the effect (deterministic re-sim from the notify start).
+
+## 6. MVP features
+
+1. **Open a fighter** (vanilla or a mod's clone): one-time import into a cache, mod paks layered over vanilla
+   in mount order.
+2. **Move list** grouped by input (X, Y, B, stick+Y, ...) with ground/air steps.
+3. **Timeline**: notify tracks (hit windows, cancels, projectiles, counter, effects, sections), Lua step and
+   montage switches; frames at 60 fps; scrub, play, step, loop a range; drag to retime and resize.
+4. **Viewport**: model + animation (with root motion), hitboxes on their socket bones (solid while the hit
+   window is open), projectile spawns, a dummy opponent at a set distance, effects.
+5. **Edit**: hitboxes (gizmo + fields), damage rows, tracking/armor, notify timing, effect placement, Lua.
+   Each value shows its vanilla value; edits are stored as a diff against vanilla.
+6. **Animations**: import from / export to Blender, background bake.
+7. **Export**: build the mod's loose pak + IoStore pak (+ `.sig`) into an output folder. The app never writes
+   into the game's folder by itself.
+
+## 7. Data pipeline
+
+```
+import (once per fighter)
+  game paks + mod paks ──fmcli (memory-capped)──▶ cache/<Fighter>/ mesh, skeleton, anims, DB json,
+                                                   Lua, montages json, effects json + textures
+
+edit (instant)
+  cache + project diff ──▶ viewport / timeline / Lua VM preview / effect sim
+
+export (seconds)
+  DB + Lua ──pakbuild/UnrealPak──▶ <mod>loose_P.pak
+  montages ──uatool fromjson ─ retoc to-zen──▶ <mod>_P.utoc/.ucas
+
+bake (background, only for new clips / effect systems)
+  .psa/.ueanim ──UE 5.4 headless import + -iterate cook ─ GUID patch──▶ same pack step
+```
+
+## 8. What's hard
+
+- **Niagara VectorVM interpreter.** Defined opcode set, but large; data interfaces (curves, skeletal mesh
+  sampling, collision) each need code. Start with the ones AJ uses most (count them across all systems).
+- **GPU emitters and materials** won't be exact (see 5).
+- **Lua stand-in API.** The game has many native functions; the preview needs enough of them to run real
+  move scripts. Grows over time; unknown calls log and continue.
+- **Animation bake** still needs UE 5.4 installed somewhere. For other modders that's their own machine.
+- **Hitbox details**: confirm shapes other than spheres and the space `相対座標` is in, once, against the game.
+- **Unversioned C++ data assets** (some gadget/data assets) need a usmap; montages, DB and effects do not.
+
+## 9. Phases
+
+| Phase | Scope |
+|---|---|
+| 0. Spike | CLI: print one move's timeline (montage notifies + AttackParam steps + DamageParam rows). Count Niagara opcodes/data interfaces/CPU-vs-GPU across all of AJ's effects to size the renderer |
+| 1. Viewer | App shell from Visionary; fighter import; move list; model + animation; hitboxes; timeline. Read-only |
+| 2. Editor + export | Edit DB values, hitboxes, notify timing; diff project; pak export |
+| 3. Lua | Lua editor + sandboxed preview VM driving the viewport and timeline |
+| 4. Effects | Cascade + CPU Niagara (VectorVM) + material templates; GPU emitter approximation |
+| 5. Animations | Blender import/export, background bake |
+| 6. Later | New-move wizard (clone a move, new DB rows, montage, Lua), effect authoring, CPU combo editor, cancel-route graph |
