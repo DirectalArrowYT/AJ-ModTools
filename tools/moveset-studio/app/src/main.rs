@@ -1,0 +1,716 @@
+//! Moveset Studio, phase 1: read-only viewer. Open a fighter, pick a move, scrub its timeline,
+//! see the model animate with hit windows and hitboxes. See ../DESIGN.md.
+
+mod data;
+mod png;
+mod import;
+mod render;
+mod skel;
+mod ueformat;
+
+use data::{Attack, Montage, Notify, Segment};
+use egui::{Color32, Sense, Stroke};
+use glam::Vec4;
+use import::Fmcli;
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+use std::sync::mpsc::{channel, Receiver, Sender};
+use std::sync::Arc;
+
+struct Fighter {
+    pl: String,
+    attacks: Vec<Attack>,
+    table: BTreeMap<String, String>,
+    model: ueformat::Model,
+    skel: skel::Skeleton,
+}
+
+struct Clip {
+    seg: Segment,
+    anim: Option<(ueformat::Anim, Vec<Option<usize>>)>,
+}
+
+struct Move {
+    attack: usize,
+    anim: usize,
+    montage: Montage,
+    notifies: Vec<Notify>,
+    clips: Vec<Clip>,
+    warnings: Vec<String>,
+}
+
+enum Msg {
+    Log(String),
+    Fighter(anyhow::Result<Fighter>),
+    Move(anyhow::Result<Move>),
+}
+
+struct App {
+    fm: Fmcli,
+    fmcli_path: String,
+    pl: String,
+    tx: Sender<Msg>,
+    rx: Receiver<Msg>,
+    busy: bool,
+    status: String,
+    fighter: Option<Arc<Fighter>>,
+    mv: Option<Move>,
+    t: f32,
+    playing: bool,
+    rate: f32,
+    selected: Option<usize>,
+    cam: render::Camera,
+    viewport: Option<render::Viewport>,
+    skinned: Vec<[f32; 6]>,
+    mesh_for: String,
+    show_hitboxes: bool,
+    /// MS_AUTOSHOT="Attack:anim index:seconds:out.png": open, pick, screenshot, quit (for tests)
+    autoshot: Option<(String, usize, f32, String, u32)>,
+}
+
+/// the DB is in Japanese: add a system CJK font as a fallback (MS_CJK_FONT overrides)
+fn add_cjk_font(ctx: &egui::Context) {
+    let mut cands: Vec<PathBuf> = std::env::var_os("MS_CJK_FONT").map(PathBuf::from).into_iter().collect();
+    for p in [
+        "/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc",
+        "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
+        "/usr/share/fonts/google-noto-cjk/NotoSansCJK-Regular.ttc",
+        "C:\\Windows\\Fonts\\YuGothM.ttc",
+        "C:\\Windows\\Fonts\\msgothic.ttc",
+    ] {
+        cands.push(p.into());
+    }
+    let Some(bytes) = cands.iter().find_map(|p| std::fs::read(p).ok()) else { return };
+    let mut fonts = egui::FontDefinitions::default();
+    fonts.font_data.insert("cjk".into(), Arc::new(egui::FontData::from_owned(bytes)));
+    for fam in [egui::FontFamily::Proportional, egui::FontFamily::Monospace] {
+        fonts.families.entry(fam).or_default().push("cjk".into());
+    }
+    ctx.set_fonts(fonts);
+}
+
+fn load_fighter(fm: &Fmcli, pl: &str, force: bool, log: &dyn Fn(String)) -> anyhow::Result<Fighter> {
+    import::import_fighter(fm, pl, force, log)?;
+    let dir = fm.dir(pl);
+    log(format!("{pl}: reading"));
+    let table = match import::find_files(&dir.join("table"), ".json").next() {
+        Some(p) => data::read_anim_table(&p)?,
+        None => BTreeMap::new(),
+    };
+    let luas: Vec<PathBuf> = import::find_files(&dir.join("lua"), ".lua").collect();
+    let mut attacks = Vec::new();
+    for ap in import::find_files(&dir.join("db"), "AttackParam.json") {
+        let fname = ap.file_name().and_then(|f| f.to_str()).unwrap_or("");
+        if fname != "AttackParam.json" {
+            continue;
+        }
+        let adir = ap.parent().unwrap();
+        let name = adir.file_name().unwrap().to_string_lossy().into_owned();
+        let want = format!("ActionAttack{name}.lua");
+        let lua = luas
+            .iter()
+            .find(|p| p.file_name().map(|f| f.to_string_lossy() == want).unwrap_or(false))
+            .and_then(|p| std::fs::read(p).ok())
+            .map(|b| String::from_utf8_lossy(&b).into_owned())
+            .unwrap_or_default();
+        attacks.push(data::build_attack(&name, &lua, data::read_db(&ap), data::read_db(&adir.join("DamageParam.json"))));
+    }
+    attacks.sort_by(|a, b| a.name.cmp(&b.name));
+    let mpath = import::find_files(&dir.join("mesh"), ".uemodel").next().ok_or_else(|| anyhow::anyhow!("no .uemodel"))?;
+    let model = ueformat::read_model(&mpath)?;
+    let skel = skel::Skeleton::new(&model);
+    Ok(Fighter { pl: pl.into(), attacks, table, model, skel })
+}
+
+fn load_move(fm: &Fmcli, f: &Fighter, attack: usize, anim: usize, log: &dyn Fn(String)) -> anyhow::Result<Move> {
+    let key = &f.attacks[attack].anims[anim].key;
+    let path = f.table.get(key).ok_or_else(|| anyhow::anyhow!("{key} is not in DA_AnimTable_{}", f.pl))?;
+    log(format!("montage {}", import::slug(path)));
+    let mut montage = data::read_montage(&import::montage_json(fm, &f.pl, path)?)?;
+    montage.path = path.clone();
+    let mut notifies = montage.notifies.clone();
+    let mut clips = Vec::new();
+    let mut warnings = Vec::new();
+    for seg in &montage.segments {
+        log(format!("clip {}", seg.clip_name()));
+        match import::clip_files(fm, &f.pl, &seg.clip_path) {
+            Ok((json, anim)) => {
+                match data::read_clip_notifies(&json, seg) {
+                    Ok(v) => notifies.extend(v),
+                    Err(e) => warnings.push(format!("{}: {e:#}", seg.clip_name())),
+                }
+                let a = ueformat::read_anim(&anim).ok().map(|a| {
+                    let m = f.skel.track_map(&a);
+                    (a, m)
+                });
+                clips.push(Clip { seg: seg.clone(), anim: a });
+            }
+            Err(e) => {
+                warnings.push(format!("{}: {e:#}", seg.clip_name()));
+                clips.push(Clip { seg: seg.clone(), anim: None });
+            }
+        }
+    }
+    notifies.sort_by(|a, b| a.t.total_cmp(&b.t));
+    if montage.unknown_speed() {
+        warnings.push("some ANS_AnimSpeed values are the class default (unknown): counted as 1.0".into());
+    }
+    Ok(Move { attack, anim, montage, notifies, clips, warnings })
+}
+
+impl App {
+    fn new(cc: &eframe::CreationContext) -> Self {
+        add_cjk_font(&cc.egui_ctx);
+        let (tx, rx) = channel();
+        let fm = Fmcli::from_env();
+        App {
+            fmcli_path: fm.exe.to_string_lossy().into_owned(),
+            fm,
+            pl: std::env::args().nth(1).unwrap_or_else(|| "Pl02".into()),
+            tx,
+            rx,
+            busy: false,
+            status: "Pick a fighter (Pl00..) and press Open".into(),
+            fighter: None,
+            mv: None,
+            t: 0.0,
+            playing: false,
+            rate: 1.0,
+            selected: None,
+            cam: Default::default(),
+            viewport: None,
+            skinned: Vec::new(),
+            mesh_for: String::new(),
+            show_hitboxes: true,
+            autoshot: std::env::var("MS_AUTOSHOT").ok().and_then(|v| {
+                let p: Vec<&str> = v.splitn(4, ':').collect();
+                Some((p.first()?.to_string(), p.get(1)?.parse().ok()?, p.get(2)?.parse().ok()?, p.get(3)?.to_string(), 0))
+            }),
+        }
+    }
+
+    fn open(&mut self, ctx: &egui::Context, force: bool) {
+        self.fm.exe = self.fmcli_path.clone().into();
+        let (fm, pl, tx, ctx) = (self.fm.clone(), self.pl.trim().to_string(), self.tx.clone(), ctx.clone());
+        self.busy = true;
+        self.mv = None;
+        std::thread::spawn(move || {
+            let log = |s: String| {
+                let _ = tx.send(Msg::Log(s));
+                ctx.request_repaint();
+            };
+            let r = load_fighter(&fm, &pl, force, &log);
+            let _ = tx.send(Msg::Fighter(r));
+            ctx.request_repaint();
+        });
+    }
+
+    fn pick(&mut self, ctx: &egui::Context, attack: usize, anim: usize) {
+        let Some(f) = self.fighter.clone() else { return };
+        let (fm, tx, ctx) = (self.fm.clone(), self.tx.clone(), ctx.clone());
+        self.busy = true;
+        std::thread::spawn(move || {
+            let log = |s: String| {
+                let _ = tx.send(Msg::Log(s));
+                ctx.request_repaint();
+            };
+            let r = load_move(&fm, &f, attack, anim, &log);
+            let _ = tx.send(Msg::Move(r));
+            ctx.request_repaint();
+        });
+    }
+
+    fn poll(&mut self) {
+        while let Ok(m) = self.rx.try_recv() {
+            match m {
+                Msg::Log(s) => self.status = s,
+                Msg::Fighter(r) => {
+                    self.busy = false;
+                    match r {
+                        Ok(f) => {
+                            self.status = format!(
+                                "{}: {} attacks, {} verts, {} bones",
+                                f.pl,
+                                f.attacks.len(),
+                                f.model.positions.len(),
+                                f.model.bones.len()
+                            );
+                            self.fighter = Some(Arc::new(f));
+                        }
+                        Err(e) => self.status = format!("error: {e:#}"),
+                    }
+                }
+                Msg::Move(r) => {
+                    self.busy = false;
+                    match r {
+                        Ok(m) => {
+                            self.status = format!(
+                                "{}: {:.3}s, {:.0} frames, {} notifies",
+                                import::slug(&m.montage.path),
+                                m.montage.length,
+                                m.montage.frame(m.montage.length) - 1.0,
+                                m.notifies.len()
+                            );
+                            self.t = 0.0;
+                            self.selected = None;
+                            self.mv = Some(m);
+                        }
+                        Err(e) => self.status = format!("error: {e:#}"),
+                    }
+                }
+            }
+        }
+    }
+
+    fn top_bar(&mut self, ui: &mut egui::Ui) {
+        ui.horizontal(|ui| {
+            ui.label("Fighter");
+            ui.add(egui::TextEdit::singleline(&mut self.pl).desired_width(60.0));
+            let ctx = ui.ctx().clone();
+            if ui.add_enabled(!self.busy, egui::Button::new("Open")).clicked() {
+                self.open(&ctx, false);
+            }
+            if ui.add_enabled(!self.busy, egui::Button::new("Re-import")).on_hover_text("export again from the game").clicked() {
+                self.open(&ctx, true);
+            }
+            ui.separator();
+            ui.label("fmcli");
+            ui.add(egui::TextEdit::singleline(&mut self.fmcli_path).desired_width(260.0));
+            ui.separator();
+            if self.busy {
+                ui.spinner();
+            }
+            ui.label(&self.status);
+        });
+    }
+
+    fn move_list(&mut self, ui: &mut egui::Ui) {
+        let Some(f) = self.fighter.clone() else {
+            ui.label("No fighter open.");
+            return;
+        };
+        let cur = self.mv.as_ref().map(|m| (m.attack, m.anim));
+        let mut clicked = None;
+        egui::ScrollArea::vertical().show(ui, |ui| {
+            for (ai, a) in f.attacks.iter().enumerate() {
+                if a.anims.is_empty() {
+                    continue;
+                }
+                egui::CollapsingHeader::new(&a.name).default_open(cur.map(|c| c.0 == ai).unwrap_or(false)).show(ui, |ui| {
+                    for (ni, n) in a.anims.iter().enumerate() {
+                        let step = n.step.map(|s| format!("  step {s}")).unwrap_or_default();
+                        let missing = if f.table.contains_key(&n.key) { "" } else { "  (no montage)" };
+                        let r = ui
+                            .selectable_label(cur == Some((ai, ni)), format!("{}{step}{missing}", n.key))
+                            .on_hover_text(format!("Lua {}", n.func));
+                        if r.clicked() {
+                            clicked = Some((ai, ni));
+                        }
+                    }
+                });
+            }
+        });
+        if let Some((a, n)) = clicked {
+            if !self.busy {
+                let ctx = ui.ctx().clone();
+                self.pick(&ctx, a, n);
+            }
+        }
+    }
+
+    fn hitboxes(&self) -> (String, Vec<data::Hitbox>) {
+        let (Some(f), Some(m)) = (&self.fighter, &self.mv) else { return Default::default() };
+        let a = &f.attacks[m.attack];
+        let ma = &a.anims[m.anim];
+        match ma.step {
+            Some(s) => a.hitboxes(s, ma.key.to_lowercase().contains("air")),
+            None => Default::default(),
+        }
+    }
+
+    fn properties(&mut self, ui: &mut egui::Ui) {
+        let (Some(f), Some(m)) = (self.fighter.clone(), self.mv.as_ref()) else {
+            ui.label("Pick a move.");
+            return;
+        };
+        let a = &f.attacks[m.attack];
+        egui::ScrollArea::vertical().show(ui, |ui| {
+            ui.heading(&a.anims[m.anim].key);
+            ui.label(format!("montage {}", import::slug(&m.montage.path)));
+            ui.label(format!("t {:.3}s  frame {:.1}", self.t, m.montage.frame(self.t)));
+            for w in &m.warnings {
+                ui.colored_label(Color32::YELLOW, w);
+            }
+            ui.separator();
+            if let Some(i) = self.selected {
+                if let Some(n) = m.notifies.get(i) {
+                    ui.strong(&n.name);
+                    let src = if n.clip.is_empty() { "montage".to_string() } else { format!("clip {}", n.clip) };
+                    ui.label(format!(
+                        "{src}\n{:.3}s{}  f{:.1}{}",
+                        n.t,
+                        if n.dur > 0.0 { format!(" +{:.3}s", n.dur) } else { String::new() },
+                        m.montage.frame(n.t),
+                        if n.dur > 0.0 { format!("-{:.1}", m.montage.frame(n.t + n.dur)) } else { String::new() }
+                    ));
+                    if !n.props.is_null() {
+                        ui.add(egui::Label::new(
+                            egui::RichText::new(serde_json::to_string_pretty(&n.props).unwrap_or_default()).monospace().size(11.0),
+                        ));
+                    }
+                    ui.separator();
+                }
+            }
+            let (key, hb) = self.hitboxes();
+            ui.strong(if key.is_empty() { "No AttackParam step".to_string() } else { format!("AttackParam {key}") });
+            for h in hb {
+                ui.label(format!(
+                    "{} {} r={} off=({}, {}, {})",
+                    h.socket, h.shape, h.radius, h.offset.x, h.offset.y, h.offset.z
+                ));
+                if let Some(d) = a.damage_param.get(&h.damage_row) {
+                    let b = &d["Group_Basic"];
+                    let hs = &d["Group_HitSlow"];
+                    let s = |v: &serde_json::Value| v.as_str().map(String::from).unwrap_or_else(|| v.to_string());
+                    ui.label(format!(
+                        "  {}: dmg {} {} power {} +{}f hitstop {}s",
+                        h.damage_row,
+                        s(&b["DamageValue"]),
+                        s(&b["DamageType"]),
+                        s(&b["DamagePower"]),
+                        s(&b["AdditionalFrame"]),
+                        s(&hs["HitSlowSecAttack"])
+                    ));
+                }
+            }
+            ui.separator();
+            ui.collapsing("Lua plan", |ui| {
+                for (func, evs) in &a.plan {
+                    ui.label(egui::RichText::new(format!("{func}: {evs:?}")).monospace().size(11.0));
+                }
+            });
+        });
+    }
+
+    fn timeline(&mut self, ui: &mut egui::Ui) {
+        let Some(m) = self.mv.as_ref() else {
+            ui.label("Timeline");
+            return;
+        };
+        let len = m.montage.length.max(1e-3);
+        ui.horizontal(|ui| {
+            if ui.button(if self.playing { "Pause" } else { "Play" }).clicked() {
+                self.playing = !self.playing;
+            }
+            if ui.button("|<").clicked() {
+                self.t = 0.0;
+            }
+            let step = |t: f32| -> f32 {
+                // one game frame at the speed in force
+                1.0 / data::FPS * m.montage.speed_at(t)
+            };
+            if ui.button("< frame").clicked() {
+                self.t = (self.t - step(self.t)).max(0.0);
+                self.playing = false;
+            }
+            if ui.button("frame >").clicked() {
+                self.t = (self.t + step(self.t)).min(len);
+                self.playing = false;
+            }
+            ui.add(egui::Slider::new(&mut self.rate, 0.05..=2.0).text("rate"));
+            ui.checkbox(&mut self.show_hitboxes, "hitboxes");
+            ui.label(format!(
+                "frame {:.1} / {:.0}   {:.3}s{}",
+                m.montage.frame(self.t),
+                m.montage.frame(len) - 1.0,
+                self.t,
+                if m.montage.hit_open(self.t) { "   HIT WINDOW" } else { "" }
+            ));
+        });
+        // rows: one per notify name, montage first then clip notifies
+        let mut rows: Vec<(String, bool)> = Vec::new();
+        for n in &m.notifies {
+            let k = (n.name.clone(), !n.clip.is_empty());
+            if !rows.contains(&k) {
+                rows.push(k);
+            }
+        }
+        rows.sort_by_key(|r| r.1);
+        let row_h = 16.0;
+        let label_w = 190.0;
+        let h = (rows.len() as f32 + 1.5) * row_h;
+        egui::ScrollArea::vertical().show(ui, |ui| {
+            let (resp, p) = ui.allocate_painter(egui::vec2(ui.available_width(), h), Sense::click_and_drag());
+            let r = resp.rect;
+            let x0 = r.left() + label_w;
+            let w = (r.width() - label_w - 8.0).max(10.0);
+            let tx = |t: f32| x0 + t / len * w;
+            p.rect_filled(r, 0.0, Color32::from_gray(24));
+            // frame ruler every 10 game frames
+            let total = m.montage.frame(len);
+            let mut fr = 1.0;
+            let mut tt = 0.0f32;
+            while tt <= len {
+                let f = m.montage.frame(tt);
+                if f >= fr {
+                    let x = tx(tt);
+                    p.line_segment([egui::pos2(x, r.top()), egui::pos2(x, r.bottom())], Stroke::new(1.0_f32, Color32::from_gray(38)));
+                    p.text(egui::pos2(x + 2.0, r.top() + 1.0), egui::Align2::LEFT_TOP, format!("{fr:.0}"), egui::FontId::monospace(10.0), Color32::GRAY);
+                    fr += 10.0;
+                }
+                tt += 1.0 / 240.0;
+                if fr > total + 1.0 {
+                    break;
+                }
+            }
+            for (name, t, _) in &m.montage.sections {
+                let x = tx(*t);
+                p.line_segment([egui::pos2(x, r.top()), egui::pos2(x, r.bottom())], Stroke::new(1.0_f32, Color32::from_rgb(90, 90, 160)));
+                p.text(egui::pos2(x + 2.0, r.bottom() - 2.0), egui::Align2::LEFT_BOTTOM, name, egui::FontId::proportional(10.0), Color32::from_rgb(140, 140, 220));
+            }
+            let mut hover = None;
+            for (ri, (name, clip)) in rows.iter().enumerate() {
+                let y = r.top() + (ri as f32 + 1.0) * row_h;
+                let col = if *clip { Color32::from_rgb(120, 200, 140) } else { Color32::from_gray(200) };
+                p.text(egui::pos2(r.left() + 4.0, y + row_h / 2.0), egui::Align2::LEFT_CENTER, name, egui::FontId::proportional(11.0), col);
+                for (i, n) in m.notifies.iter().enumerate() {
+                    if &n.name != name || n.clip.is_empty() == *clip {
+                        continue;
+                    }
+                    let c = match n.name.as_str() {
+                        "ANS_AttackMelee" => Color32::from_rgb(220, 70, 60),
+                        s if s.contains("Cancel") => Color32::from_rgb(70, 140, 220),
+                        s if s.contains("Speed") => Color32::from_rgb(200, 170, 60),
+                        _ if *clip => Color32::from_rgb(90, 180, 110),
+                        _ => Color32::from_gray(150),
+                    };
+                    let c = if self.selected == Some(i) { Color32::WHITE } else { c };
+                    let rect = if n.dur > 0.0 {
+                        egui::Rect::from_min_max(egui::pos2(tx(n.t), y + 2.0), egui::pos2(tx(n.t + n.dur).max(tx(n.t) + 2.0), y + row_h - 2.0))
+                    } else {
+                        egui::Rect::from_center_size(egui::pos2(tx(n.t), y + row_h / 2.0), egui::vec2(5.0, row_h - 4.0))
+                    };
+                    p.rect_filled(rect, 2.0, c);
+                    if let Some(pp) = resp.hover_pos() {
+                        if rect.expand(2.0).contains(pp) {
+                            hover = Some(i);
+                        }
+                    }
+                }
+            }
+            let x = tx(self.t);
+            p.line_segment([egui::pos2(x, r.top()), egui::pos2(x, r.bottom())], Stroke::new(2.0_f32, Color32::from_rgb(255, 200, 40)));
+            if let Some(i) = hover {
+                let n = &m.notifies[i];
+                resp.clone().on_hover_text(format!("{}  f{:.1}\n{}", n.name, m.montage.frame(n.t), data::short_props(&n.props)));
+                if resp.clicked() {
+                    self.selected = Some(i);
+                }
+            }
+            if resp.dragged() || (resp.clicked() && hover.is_none()) {
+                if let Some(pp) = resp.interact_pointer_pos() {
+                    if pp.x >= x0 {
+                        self.t = ((pp.x - x0) / w * len).clamp(0.0, len);
+                        self.playing = false;
+                    }
+                }
+            }
+        });
+    }
+
+    fn viewport(&mut self, ui: &mut egui::Ui, frame: &eframe::Frame) {
+        let Some(rs) = frame.wgpu_render_state() else {
+            ui.label("wgpu is not available");
+            return;
+        };
+        let hitboxes = self.hitboxes().1;
+        let vp = self.viewport.get_or_insert_with(|| render::Viewport::new(&rs.device));
+        let Some(f) = self.fighter.clone() else {
+            ui.centered_and_justified(|ui| ui.label("Open a fighter"));
+            return;
+        };
+        if self.mesh_for != f.pl {
+            skel::skin(&f.model, &f.skel, &f.skel.bind_global, &mut self.skinned);
+            vp.set_mesh(&rs.device, &self.skinned, &f.model.indices);
+            self.mesh_for = f.pl.clone();
+        }
+        // pose
+        let mut pose = f.skel.bind_global.clone();
+        let mut spheres = Vec::new();
+        if let Some(m) = &self.mv {
+            if let Some(ci) = m.clips.iter().position(|c| {
+                self.t >= c.seg.start_pos && self.t < c.seg.start_pos + c.seg.len()
+            }).or(if m.clips.is_empty() { None } else { Some(m.clips.len() - 1) }) {
+                let c = &m.clips[ci];
+                if let Some((a, map)) = &c.anim {
+                    let ct = c.seg.clip_time(self.t.min(c.seg.start_pos + c.seg.len()));
+                    pose = f.skel.pose(Some((a, map)), ct * a.fps);
+                }
+            }
+            if self.show_hitboxes {
+                let open = m.montage.hit_open(self.t);
+                for h in hitboxes {
+                    if let Some(x) = f.skel.locate(&pose, &h.socket) {
+                        let c = if open { Vec4::new(1.0, 0.15, 0.1, 0.55) } else { Vec4::new(1.0, 0.6, 0.2, 0.12) };
+                        spheres.push(render::sphere_instance(x.transform_point3(h.offset), h.radius, c));
+                    }
+                }
+            }
+        }
+        skel::skin(&f.model, &f.skel, &pose, &mut self.skinned);
+        vp.update_mesh(&rs.queue, &self.skinned);
+        let size = ui.available_size();
+        let ppp = ui.ctx().pixels_per_point();
+        let px = [(size.x * ppp) as u32, (size.y * ppp) as u32];
+        let vpm = self.cam.view_proj(size.x / size.y.max(1.0));
+        let id = vp.render(rs, px, vpm, &spheres);
+        let resp = ui.add(egui::Image::new(egui::load::SizedTexture::new(id, size)).sense(Sense::click_and_drag()));
+        if resp.dragged_by(egui::PointerButton::Primary) {
+            let d = resp.drag_delta();
+            self.cam.yaw -= d.x * 0.01;
+            self.cam.pitch = (self.cam.pitch + d.y * 0.01).clamp(-1.5, 1.5);
+        }
+        if resp.dragged_by(egui::PointerButton::Secondary) || resp.dragged_by(egui::PointerButton::Middle) {
+            let d = resp.drag_delta();
+            self.cam.target.z += d.y * self.cam.dist * 0.002;
+        }
+        if resp.hovered() {
+            let s = ui.input(|i| i.smooth_scroll_delta.y);
+            self.cam.dist = (self.cam.dist * (1.0 - s * 0.002)).clamp(30.0, 5000.0);
+        }
+    }
+}
+
+impl App {
+    fn autoshot_step(&mut self, ui: &mut egui::Ui) {
+        let Some((atk, ni, t, out, n)) = self.autoshot.clone() else { return };
+        let ctx = ui.ctx().clone();
+        ctx.request_repaint();
+        for e in ui.input(|i| i.raw.events.clone()) {
+            if let egui::Event::Screenshot { image, .. } = e {
+                let [w, h] = image.size;
+                let rgba: Vec<u8> = image.pixels.iter().flat_map(|c| c.to_array()).collect();
+                let _ = std::fs::write(&out, png::encode(w as u32, h as u32, &rgba));
+                std::process::exit(0);
+            }
+        }
+        if self.busy {
+            return;
+        }
+        if self.fighter.is_none() {
+            if n == 0 {
+                self.open(&ctx, false);
+                self.autoshot.as_mut().unwrap().4 = 1;
+            }
+            return;
+        }
+        if self.mv.is_none() {
+            if n == 1 {
+                let f = self.fighter.clone().unwrap();
+                if let Some(ai) = f.attacks.iter().position(|a| a.name == atk) {
+                    self.pick(&ctx, ai, ni);
+                }
+                self.autoshot.as_mut().unwrap().4 = 2;
+            }
+            return;
+        }
+        self.t = t;
+        let a = self.autoshot.as_mut().unwrap();
+        a.4 += 1;
+        if a.4 == 8 {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(Default::default()));
+        }
+    }
+}
+
+impl eframe::App for App {
+    fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
+        self.poll();
+        self.autoshot_step(ui);
+        if self.playing {
+            if let Some(m) = &self.mv {
+                let dt = ui.input(|i| i.stable_dt).min(0.1);
+                self.t += dt * self.rate * m.montage.speed_at(self.t);
+                if self.t >= m.montage.length {
+                    self.t = 0.0;
+                }
+            }
+            ui.ctx().request_repaint();
+        }
+        egui::Panel::top("top").show_inside(ui, |ui| self.top_bar(ui));
+        egui::Panel::left("moves").resizable(true).default_size(230.0).min_size(200.0).show_inside(ui, |ui| self.move_list(ui));
+        egui::Panel::right("props").resizable(true).default_size(340.0).min_size(300.0).show_inside(ui, |ui| self.properties(ui));
+        egui::Panel::bottom("timeline").resizable(true).default_size(260.0).min_size(220.0).show_inside(ui, |ui| self.timeline(ui));
+        egui::CentralPanel::default().show_inside(ui, |ui| self.viewport(ui, frame));
+    }
+}
+
+/// `moveset-studio --check Pl02 [Attack]`: load without a window and print what joined up
+fn check(pl: &str, attack: Option<&str>) -> anyhow::Result<()> {
+    let fm = Fmcli::from_env();
+    let log = |s: String| eprintln!("{s}");
+    let f = load_fighter(&fm, pl, false, &log)?;
+    println!("{}: {} attacks, {} verts, {} tris, {} bones", f.pl, f.attacks.len(), f.model.positions.len(), f.model.indices.len() / 3, f.model.bones.len());
+    // bind convention: a bone's global position should sit among the vertices weighted to it
+    for b in ["R_hand", "L_ankle", "head"] {
+        let Some(&i) = f.skel.index.get(&b.to_lowercase()) else { continue };
+        let (mut c, mut n) = (glam::Vec3::ZERO, 0.0f32);
+        for (v, w) in f.model.positions.iter().zip(&f.model.weights) {
+            for &(bi, wt) in w {
+                if bi as usize == i && wt > 0.5 {
+                    c += *v;
+                    n += 1.0;
+                }
+            }
+        }
+        let g = f.skel.bind_global[i].w_axis.truncate();
+        println!("  {b}: bind global {g:.1}, weighted verts centroid {:.1} ({n} verts)", c / n.max(1.0));
+    }
+    for a in f.attacks.iter().filter(|a| attack.map(|x| x == a.name).unwrap_or(true)).take(if attack.is_some() { 1 } else { 3 }) {
+        println!("{}: {}", a.name, a.anims.iter().map(|m| format!("{}{}", m.key, m.step.map(|s| format!("[{s}]")).unwrap_or_default())).collect::<Vec<_>>().join(" "));
+        if attack.is_none() {
+            continue;
+        }
+        for ai in 0..a.anims.len().min(2) {
+            let ai_attack = f.attacks.iter().position(|x| x.name == a.name).unwrap();
+            let m = load_move(&fm, &f, ai_attack, ai, &log)?;
+            println!("  {} len {:.3}s frames {:.0}, {} notifies, clips {}", a.anims[ai].key, m.montage.length, m.montage.frame(m.montage.length) - 1.0, m.notifies.len(),
+                m.clips.iter().map(|c| format!("{}{}", c.seg.clip_name(), if c.anim.is_some() { "" } else { "(no anim)" })).collect::<Vec<_>>().join(","));
+            for n in m.notifies.iter().filter(|n| n.name.contains("AttackMelee") || n.name.contains("Effect")) {
+                println!("    f{:5.1}{} {} {}", m.montage.frame(n.t), if n.dur > 0.0 { format!("-{:5.1}", m.montage.frame(n.t + n.dur)) } else { String::new() }, n.name, data::short_props(&n.props));
+            }
+            if let Some(c) = m.clips.first() {
+                if let Some((an, map)) = &c.anim {
+                    let pose = f.skel.pose(Some((an, map)), 0.0);
+                    let mapped = map.iter().filter(|x| x.is_some()).count();
+                    let dev: f32 = pose.iter().zip(&f.skel.bind_global).map(|(p, b)| (p.w_axis - b.w_axis).length()).fold(0.0, f32::max);
+                    println!("    clip {}: {} frames @ {:.2} fps, {mapped}/{} bones keyed, max frame-0 bone offset from bind {dev:.1} cm", c.seg.clip_name(), an.frames, an.fps, map.len());
+                    let (key, hb) = a.hitboxes(a.anims[ai].step.unwrap_or(0), false);
+                    for h in hb {
+                        if let Some(x) = f.skel.locate(&pose, &h.socket) {
+                            println!("    hitbox {key} {} r{} at frame-0 {:.1}", h.socket, h.radius, x.transform_point3(h.offset));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+fn main() -> eframe::Result {
+    let args: Vec<String> = std::env::args().collect();
+    if args.get(1).map(|a| a == "--check").unwrap_or(false) {
+        if let Err(e) = check(args.get(2).map(|s| s.as_str()).unwrap_or("Pl02"), args.get(3).map(|s| s.as_str())) {
+            eprintln!("error: {e:#}");
+            std::process::exit(1);
+        }
+        return Ok(());
+    }
+    let opts = eframe::NativeOptions {
+        viewport: egui::ViewportBuilder::default().with_inner_size([1500.0, 950.0]).with_title("Moveset Studio"),
+        renderer: eframe::Renderer::Wgpu,
+        ..Default::default()
+    };
+    eframe::run_native("Moveset Studio", opts, Box::new(|cc| Ok(Box::new(App::new(cc)))))
+}

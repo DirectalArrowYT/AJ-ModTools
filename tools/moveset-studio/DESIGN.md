@@ -190,6 +190,15 @@ What this means for the renderer:
 - **Materials are the biggest fidelity risk:** 3,223 of them. The next spike should group them by parent material;
   if a few dozen parents cover most, per-parent shader templates are realistic.
 
+## 9b. Phase 1 status (2026-12-05)
+
+`app/` is the read-only viewer (Rust, eframe/egui 0.34 + wgpu 29). Tested on Bakugo (Pl02, `SK_pl02_100`):
+16 attacks, every Melee step's montage, clip and hitboxes load; the jab's hit window is f5.0-7.1 as in the spike.
+Model and anims stay in UE space (`.uemodel`/`.ueanim` from `fmcli export --mesh ueformat`); bone check: R_hand's
+bind position sits on the vertices weighted to it. Clip notifies (effects, sounds, faces) are mapped into montage time
+through the montage's slot segments and shown on the timeline. Not done yet: materials/textures (flat grey), root
+motion handling, section jumps (plays straight through), bone/socket overlay.
+
 ## 10. Phases
 
 | Phase | Scope |

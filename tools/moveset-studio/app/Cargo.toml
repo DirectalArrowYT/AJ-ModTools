@@ -1,0 +1,27 @@
+[package]
+name = "moveset-studio"
+version = "0.1.0"
+edition = "2021"
+description = "Standalone moveset viewer/editor for MY HERO ACADEMIA: All's Justice"
+license = "MIT"
+
+[dependencies]
+eframe = { version = "0.34.3", default-features = false, features = ["wgpu", "default_fonts"] }
+egui = "0.34.3"
+egui-wgpu = "0.34.3"
+wgpu = "29.0.0"
+glam = "0.28.0"
+bytemuck = { version = "1", features = ["derive"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+anyhow = "1"
+dirs = "5"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+eframe = { version = "0.34.3", default-features = false, features = ["wayland", "x11", "wgpu", "default_fonts"] }
+
+[profile.dev]
+opt-level = 1
+
+[profile.dev.package."*"]
+opt-level = 3
