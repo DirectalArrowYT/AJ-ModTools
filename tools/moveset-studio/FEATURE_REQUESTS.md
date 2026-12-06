@@ -30,6 +30,15 @@ When an entry is done, move it to **Done** with the commit hash.
   Missing: `--set` only knows vanilla rows. Proposed: a project base layered on a mod's loose pak or folder,
   e.g. `--base <zzz_*loose_P.pak | dir>`, so `--show`/`--set` see modded rows and export diffs against that base.
   Stopgap: edited build.py by hand (AJ-DeluxeEdition 1ac73fdd, branch afochaos-phase2).
+- [ ] Create and edit projectile files a mod adds (Toya Pl247 session via Aj Deluxe, 2026-12-05)
+  Wanted: resize Toya's custom fist projectiles, DB/Character/Player/Pl247/Projectile/PrjToyaJetburn{,AJ}_L1..L3GB.json:
+  `パラメータ.スケール` (開始性能 / 最終性能 / 開始～最終への到達時間 / 開始～最終への推移タイプ), `コリジョン[0].半径`,
+  `パラメータ.寿命`. They're referenced from Attack/ExtremeAction/ActionAttackParam.json `地上[0].弾`.
+  Missing: the files aren't in vanilla and `--set` only edits vanilla paths. Wanted: clone a new Prj*.json from a
+  vanilla one (e.g. PrjMeleeFinish), edit it, add it to a `弾` list, and emit the dblist lines a new file needs.
+  Overlaps the mod-base (`--base`) entry above and "Add and remove hitboxes and DB rows"; one feature may cover all three.
+  Stopgap: ToyaGamma/tools/build_data.py (branch toya-gamma, a2e3a8dc). Full note on AllMight:
+  ~/.config/Claude/side-session-notes/local_7f2c32da-e47d-4b69-be99-8834fb7f659f/toya-r2/moveset-studio-gap.txt
 
 - [ ] Clone a damage row under a new name (Aizawa rework, 2026-12-05)
   Wanted: Aizawa (Pl13) Q2 "Slam": rows `地上個性2(叩きつけ)` / `空中個性2(叩きつけ)` in Unique2/DamageParam.json,
