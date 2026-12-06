@@ -7,6 +7,7 @@ mod project;
 mod import;
 mod render;
 mod skel;
+mod zen;
 mod ueformat;
 
 use data::{Attack, Montage, Notify, Segment};
@@ -41,6 +42,13 @@ struct Move {
     warnings: Vec<String>,
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum Grab {
+    Body,
+    Start,
+    End,
+}
+
 enum Msg {
     Log(String),
     Fighter(anyhow::Result<Fighter>),
@@ -72,6 +80,8 @@ struct App {
     dirty: bool,
     terms: Terms,
     export_status: String,
+    /// timeline drag: (notify index in mv.notifies, what is dragged, grab offset in s)
+    drag: Option<(usize, Grab, f32)>,
     /// MS_AUTOSHOT="Attack:anim index:seconds:out.png": open, pick, screenshot, quit (for tests)
     autoshot: Option<(String, usize, f32, String, u32)>,
 }
@@ -293,6 +303,7 @@ impl App {
             dirty: false,
             terms: Terms::load(),
             export_status: String::new(),
+            drag: None,
             autoshot: std::env::var("MS_AUTOSHOT").ok().and_then(|v| {
                 let p: Vec<&str> = v.splitn(4, ':').collect();
                 Some((p.first()?.to_string(), p.get(1)?.parse().ok()?, p.get(2)?.parse().ok()?, p.get(3)?.to_string(), 0))
@@ -345,14 +356,14 @@ impl App {
         self.save_project();
         let (tx, ctx) = (self.tx.clone(), ctx.clone());
         let proj = Project::open_or_new(&self.project.dir);
-        let cache = self.fm.cache.clone();
+        let fm = self.fm.clone();
         self.busy = true;
         std::thread::spawn(move || {
             let log = |s: String| {
                 let _ = tx.send(Msg::Log(s));
                 ctx.request_repaint();
             };
-            let r = proj.and_then(|p| project::export(&p, &cache, &log));
+            let r = proj.and_then(|p| project::export(&p, &fm, &log));
             let _ = tx.send(Msg::Export(r));
             ctx.request_repaint();
         });
@@ -382,7 +393,7 @@ impl App {
                     self.busy = false;
                     match r {
                         Ok((pak, report)) => {
-                            self.status = format!("exported {}", pak.display());
+                            self.status = format!("exported to {}", pak.display());
                             self.export_status = report;
                         }
                         Err(e) => {
@@ -405,12 +416,51 @@ impl App {
                             self.t = 0.0;
                             self.selected = None;
                             self.mv = Some(m);
+                            self.apply_timing();
                         }
                         Err(e) => self.status = format!("error: {e:#}"),
                     }
                 }
             }
         }
+    }
+
+    /// put this project's timing edits on the open move (montage notifies back to vanilla first)
+    fn apply_timing(&mut self) {
+        let Some(mv) = self.mv.as_mut() else { return };
+        let path = mv.montage.path.clone();
+        for list in [&mut mv.notifies, &mut mv.montage.notifies] {
+            for n in list.iter_mut().filter(|n| n.idx.is_some()) {
+                n.t = n.v_t;
+                n.dur = n.v_dur;
+                if let Some(e) = self.project.timing.iter().find(|e| e.montage == path && Some(e.idx) == n.idx && e.name == n.name) {
+                    n.t = e.new.0;
+                    n.dur = e.new.1;
+                }
+            }
+        }
+        mv.montage.refresh_speeds();
+    }
+
+    /// retime notify `i` of the open move (montage notifies only) and record it in the project
+    fn retime(&mut self, i: usize, t: f32, dur: f32) {
+        let Some(mv) = self.mv.as_mut() else { return };
+        let Some(n) = mv.notifies.get_mut(i) else { return };
+        let Some(idx) = n.idx else { return };
+        let len = mv.montage.length;
+        let t = t.clamp(0.0, len);
+        let dur = if n.v_dur > 0.0 || n.dur > 0.0 { dur.clamp(1.0 / 240.0, (len - t).max(1.0 / 240.0)) } else { 0.0 };
+        n.t = t;
+        n.dur = dur;
+        let (name, old) = (n.name.clone(), (n.v_t, n.v_dur));
+        if let Some(mn) = mv.montage.notifies.iter_mut().find(|m| m.idx == Some(idx)) {
+            mn.t = t;
+            mn.dur = dur;
+        }
+        mv.montage.refresh_speeds();
+        let path = mv.montage.path.clone();
+        self.project.set_timing(&path, idx, &name, old, (t, dur));
+        self.dirty = true;
     }
 
     fn top_bar(&mut self, ui: &mut egui::Ui) {
@@ -434,13 +484,14 @@ impl App {
                 self.save_project();
                 match Project::open_or_new(std::path::Path::new(&self.project_dir)) {
                     Ok(p) => {
-                        self.status = format!("project {}: {} changes", p.name, p.edits.len());
+                        self.status = format!("project {}: {} changes", p.name, p.change_count());
                         self.project = p;
+                        self.apply_timing();
                     }
                     Err(e) => self.status = format!("error: {e:#}"),
                 }
             }
-            let n = self.project.edits.len();
+            let n = self.project.change_count();
             if ui.add_enabled(!self.busy && n > 0, egui::Button::new(format!("Export pak ({n})"))).clicked() {
                 self.export(&ctx);
             }
@@ -506,6 +557,7 @@ impl App {
         let (attack, anim, t) = (m.attack, m.anim, self.t);
         let a = &f.attacks[attack];
         let mut changed = false;
+        let mut timing_set: Option<(usize, f32, f32)> = None;
         egui::ScrollArea::vertical().show(ui, |ui| {
             let m = self.mv.as_ref().unwrap();
             ui.heading(&a.anims[anim].key);
@@ -526,6 +578,32 @@ impl App {
                         m.montage.frame(n.t),
                         if n.dur > 0.0 { format!("-{:.1}", m.montage.frame(n.t + n.dur)) } else { String::new() }
                     ));
+                    if n.idx.is_some() {
+                        let (mut t0, mut d0) = (n.t, n.dur);
+                        let edited = (n.t - n.v_t).abs() > 1e-6 || (n.dur - n.v_dur).abs() > 1e-6;
+                        let mut revert = false;
+                        let mut ch = false;
+                        ui.horizontal(|ui| {
+                            let c = if edited { Color32::YELLOW } else { ui.visuals().text_color() };
+                            ui.colored_label(c, "start");
+                            ch |= ui.add(egui::DragValue::new(&mut t0).speed(1.0 / 600.0).max_decimals(4).suffix(" s")).changed();
+                            if n.dur > 0.0 || n.v_dur > 0.0 {
+                                ui.colored_label(c, "length");
+                                ch |= ui.add(egui::DragValue::new(&mut d0).speed(1.0 / 600.0).max_decimals(4).suffix(" s")).changed();
+                            }
+                            if edited && ui.small_button("↺").on_hover_text(format!("vanilla {:.4}s +{:.4}s", n.v_t, n.v_dur)).clicked() {
+                                revert = true;
+                            }
+                        });
+                        if ch {
+                            timing_set = Some((i, t0, d0));
+                        }
+                        if revert {
+                            timing_set = Some((i, n.v_t, n.v_dur));
+                        }
+                    } else {
+                        ui.label(egui::RichText::new("clip notify: timing lives in the clip, not editable here").weak());
+                    }
                     if !n.props.is_null() {
                         ui.add(egui::Label::new(
                             egui::RichText::new(serde_json::to_string_pretty(&n.props).unwrap_or_default()).monospace().size(11.0),
@@ -611,10 +689,13 @@ impl App {
         if changed {
             self.dirty = true;
         }
+        if let Some((i, t0, d0)) = timing_set {
+            self.retime(i, t0, d0);
+        }
     }
 
     fn changes_list(&mut self, ui: &mut egui::Ui) {
-        let n = self.project.edits.len();
+        let n = self.project.change_count();
         egui::CollapsingHeader::new(format!("Changes ({n})")).id_salt("changes").default_open(true).show(ui, |ui| {
             let mut revert = None;
             for (i, e) in self.project.edits.iter().enumerate() {
@@ -630,8 +711,27 @@ impl App {
                 self.project.edits.remove(i);
                 self.dirty = true;
             }
+            let mut revert_t = None;
+            for (i, e) in self.project.timing.iter().enumerate() {
+                ui.horizontal_wrapped(|ui| {
+                    if ui.small_button("revert").clicked() {
+                        revert_t = Some(i);
+                    }
+                    let am = e.montage.rsplit('/').next().unwrap_or(&e.montage);
+                    ui.label(
+                        egui::RichText::new(format!("{am}  {}  {:.3}+{:.3}s -> {:.3}+{:.3}s", e.name, e.old.0, e.old.1, e.new.0, e.new.1))
+                            .monospace()
+                            .size(11.0),
+                    );
+                });
+            }
+            if let Some(i) = revert_t {
+                self.project.timing.remove(i);
+                self.dirty = true;
+                self.apply_timing();
+            }
             if n == 0 {
-                ui.label(egui::RichText::new("Edit a hitbox or damage value to start.").weak());
+                ui.label(egui::RichText::new("Edit a hitbox or damage value, or drag a notify on the timeline, to start.").weak());
             }
         });
     }
@@ -683,6 +783,8 @@ impl App {
         let row_h = 16.0;
         let label_w = 190.0;
         let h = (rows.len() as f32 + 1.5) * row_h;
+        let mut pending: Option<(usize, f32, f32)> = None;
+        let mut drag = self.drag;
         egui::ScrollArea::vertical().show(ui, |ui| {
             let (resp, p) = ui.allocate_painter(egui::vec2(ui.available_width(), h), Sense::click_and_drag());
             let r = resp.rect;
@@ -712,7 +814,7 @@ impl App {
                 p.line_segment([egui::pos2(x, r.top()), egui::pos2(x, r.bottom())], Stroke::new(1.0_f32, Color32::from_rgb(90, 90, 160)));
                 p.text(egui::pos2(x + 2.0, r.bottom() - 2.0), egui::Align2::LEFT_BOTTOM, name, egui::FontId::proportional(10.0), Color32::from_rgb(140, 140, 220));
             }
-            let mut hover = None;
+            let mut hover: Option<(usize, egui::Rect)> = None;
             for (ri, (name, clip)) in rows.iter().enumerate() {
                 let y = r.top() + (ri as f32 + 1.0) * row_h;
                 let col = if *clip { Color32::from_rgb(120, 200, 140) } else { Color32::from_gray(200) };
@@ -729,29 +831,93 @@ impl App {
                         _ => Color32::from_gray(150),
                     };
                     let c = if self.selected == Some(i) { Color32::WHITE } else { c };
+                    let edited = n.idx.is_some() && ((n.t - n.v_t).abs() > 1e-6 || (n.dur - n.v_dur).abs() > 1e-6);
                     let rect = if n.dur > 0.0 {
                         egui::Rect::from_min_max(egui::pos2(tx(n.t), y + 2.0), egui::pos2(tx(n.t + n.dur).max(tx(n.t) + 2.0), y + row_h - 2.0))
                     } else {
                         egui::Rect::from_center_size(egui::pos2(tx(n.t), y + row_h / 2.0), egui::vec2(5.0, row_h - 4.0))
                     };
                     p.rect_filled(rect, 2.0, c);
+                    if edited {
+                        // vanilla outline under the edited bar
+                        let vr = if n.v_dur > 0.0 {
+                            egui::Rect::from_min_max(egui::pos2(tx(n.v_t), y + 1.0), egui::pos2(tx(n.v_t + n.v_dur).max(tx(n.v_t) + 2.0), y + row_h - 1.0))
+                        } else {
+                            egui::Rect::from_center_size(egui::pos2(tx(n.v_t), y + row_h / 2.0), egui::vec2(5.0, row_h - 2.0))
+                        };
+                        p.rect_stroke(vr, 2.0, Stroke::new(1.0_f32, Color32::from_gray(120)), egui::StrokeKind::Inside);
+                        p.rect_stroke(rect, 2.0, Stroke::new(1.5_f32, Color32::YELLOW), egui::StrokeKind::Outside);
+                    }
                     if let Some(pp) = resp.hover_pos() {
                         if rect.expand(2.0).contains(pp) {
-                            hover = Some(i);
+                            hover = Some((i, rect));
                         }
                     }
                 }
             }
             let x = tx(self.t);
             p.line_segment([egui::pos2(x, r.top()), egui::pos2(x, r.bottom())], Stroke::new(2.0_f32, Color32::from_rgb(255, 200, 40)));
-            if let Some(i) = hover {
+            // which part of a montage notify the pointer is on: edges resize, the body moves
+            let grab = hover.and_then(|(i, rect)| {
                 let n = &m.notifies[i];
-                resp.clone().on_hover_text(format!("{}  f{:.1}\n{}", n.name, m.montage.frame(n.t), data::short_props(&n.props)));
+                n.idx?;
+                let pp = resp.hover_pos()?;
+                Some(if n.dur > 0.0 && (pp.x - rect.right()).abs() < 4.0 {
+                    Grab::End
+                } else if n.dur > 0.0 && (pp.x - rect.left()).abs() < 4.0 {
+                    Grab::Start
+                } else {
+                    Grab::Body
+                })
+            });
+            if drag.is_none() {
+                match grab {
+                    Some(Grab::Start | Grab::End) => ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal),
+                    Some(Grab::Body) => ui.ctx().set_cursor_icon(egui::CursorIcon::Grab),
+                    None => {}
+                }
+            }
+            if let Some((i, _)) = hover {
+                let n = &m.notifies[i];
+                let tip = if n.idx.is_some() { "\ndrag to move, drag an edge to resize (Alt: no frame snap)" } else { "" };
+                resp.clone().on_hover_text(format!(
+                    "{}  f{:.1}{}\n{}{tip}",
+                    n.name,
+                    m.montage.frame(n.t),
+                    if n.dur > 0.0 { format!("-{:.1}", m.montage.frame(n.t + n.dur)) } else { String::new() },
+                    data::short_props(&n.props)
+                ));
                 if resp.clicked() {
                     self.selected = Some(i);
                 }
             }
-            if resp.dragged() || (resp.clicked() && hover.is_none()) {
+            let ptime = |pp: egui::Pos2| ((pp.x - x0) / w * len).clamp(0.0, len);
+            if resp.drag_started() {
+                if let (Some((i, _)), Some(g), Some(pp)) = (hover, grab, resp.interact_pointer_pos()) {
+                    let n = &m.notifies[i];
+                    drag = Some((i, g, ptime(pp) - n.t));
+                    self.selected = Some(i);
+                }
+            }
+            if let (Some((i, g, off)), true) = (drag, resp.dragged()) {
+                if let (Some(pp), Some(n)) = (resp.interact_pointer_pos(), m.notifies.get(i)) {
+                    let snap = |t: f32| if ui.input(|inp| inp.modifiers.alt) { t } else { m.montage.snap(t) };
+                    let tp = ptime(pp);
+                    let end = n.t + n.dur;
+                    pending = Some(match g {
+                        Grab::Body => (i, snap(tp - off).clamp(0.0, (len - n.dur).max(0.0)), n.dur),
+                        Grab::End => (i, n.t, snap(tp) - n.t),
+                        Grab::Start => {
+                            let s = snap(tp).min(end - 1.0 / 240.0);
+                            (i, s, end - s)
+                        }
+                    });
+                }
+            }
+            if resp.drag_stopped() {
+                drag = None;
+            }
+            if (resp.dragged() && drag.is_none()) || (resp.clicked() && hover.is_none()) {
                 if let Some(pp) = resp.interact_pointer_pos() {
                     if pp.x >= x0 {
                         self.t = ((pp.x - x0) / w * len).clamp(0.0, len);
@@ -760,6 +926,13 @@ impl App {
                 }
             }
         });
+        self.drag = drag;
+        if let Some((i, t0, d0)) = pending {
+            let same = self.mv.as_ref().and_then(|m| m.notifies.get(i)).map(|n| (n.t - t0).abs() < 1e-7 && (n.dur - d0).abs() < 1e-7);
+            if same == Some(false) {
+                self.retime(i, t0, d0);
+            }
+        }
     }
 
     fn viewport(&mut self, ui: &mut egui::Ui, frame: &eframe::Frame) {
@@ -960,7 +1133,7 @@ fn main() -> eframe::Result {
     let args: Vec<String> = std::env::args().collect();
     if args.get(1).map(|a| a == "--export").unwrap_or(false) {
         let dir = PathBuf::from(args.get(2).map(|s| s.as_str()).unwrap_or("."));
-        let r = Project::open_or_new(&dir).and_then(|p| project::export(&p, &Fmcli::from_env().cache, &|s| eprintln!("{s}")));
+        let r = Project::open_or_new(&dir).and_then(|p| project::export(&p, &Fmcli::from_env(), &|s| eprintln!("{s}")));
         match r {
             Ok((pak, report)) => println!("{report}\nwrote {}", pak.display()),
             Err(e) => {

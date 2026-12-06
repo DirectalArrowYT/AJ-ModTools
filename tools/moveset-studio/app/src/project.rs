@@ -133,6 +133,55 @@ pub struct Project {
     pub dir: PathBuf,
     pub name: String,
     pub edits: Vec<Edit>,
+    pub timing: Vec<Timing>,
+}
+
+/// a montage notify retimed: (start, duration) in montage seconds
+#[derive(Clone, Debug, PartialEq)]
+pub struct Timing {
+    /// /Game/... montage package path
+    pub montage: String,
+    /// index in the montage's Notifies array
+    pub idx: usize,
+    pub name: String,
+    pub old: (f32, f32),
+    pub new: (f32, f32),
+}
+
+/// timing.txt: `@ <montage>` then `<idx> <NotifyName> <t> <dur> -> <t> <dur>`
+pub fn timing_text(v: &[Timing]) -> String {
+    let mut v: Vec<&Timing> = v.iter().collect();
+    v.sort_by(|a, b| a.montage.cmp(&b.montage).then(a.idx.cmp(&b.idx)));
+    let mut out = String::new();
+    let mut cur = "";
+    for t in v {
+        if t.montage != cur {
+            out.push_str(&format!("@ {}\n", t.montage));
+            cur = &t.montage;
+        }
+        out.push_str(&format!("{} {} {} {} -> {} {}\n", t.idx, t.name, t.old.0, t.old.1, t.new.0, t.new.1));
+    }
+    out
+}
+
+pub fn parse_timing(s: &str) -> Vec<Timing> {
+    let mut out = Vec::new();
+    let mut cur = String::new();
+    for l in s.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with('#')) {
+        if let Some(m) = l.strip_prefix("@ ") {
+            cur = m.trim().to_string();
+            continue;
+        }
+        let w: Vec<&str> = l.split_whitespace().collect();
+        if w.len() != 7 || w[4] != "->" {
+            continue;
+        }
+        let n = |i: usize| w[i].parse::<f32>().unwrap_or(0.0);
+        if let Ok(idx) = w[0].parse() {
+            out.push(Timing { montage: cur.clone(), idx, name: w[1].into(), old: (n(2), n(3)), new: (n(5), n(6)) });
+        }
+    }
+    out
 }
 
 impl Project {
@@ -142,9 +191,12 @@ impl Project {
             .and_then(|s| serde_json::from_str::<Value>(&s).ok())
             .and_then(|v| v["name"].as_str().map(String::from))
             .unwrap_or_else(|| dir.file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_else(|| "MyMoveset".into()));
-        let mut p = Project { dir: dir.to_path_buf(), name, edits: Vec::new() };
+        let mut p = Project { dir: dir.to_path_buf(), name, edits: Vec::new(), timing: Vec::new() };
         if let Ok(t) = std::fs::read_to_string(dir.join("edits.txt")) {
             p.edits = parse_edits(&t);
+        }
+        if let Ok(t) = std::fs::read_to_string(dir.join("timing.txt")) {
+            p.timing = parse_timing(&t);
         }
         Ok(p)
     }
@@ -153,7 +205,26 @@ impl Project {
         std::fs::create_dir_all(&self.dir)?;
         std::fs::write(self.dir.join("project.json"), serde_json::to_string_pretty(&serde_json::json!({ "name": self.name }))?)?;
         std::fs::write(self.dir.join("edits.txt"), edits_text(&self.edits, None))?;
+        std::fs::write(self.dir.join("timing.txt"), timing_text(&self.timing))?;
         Ok(())
+    }
+
+    /// record a notify's new timing; dropped again when it is back at vanilla
+    pub fn set_timing(&mut self, montage: &str, idx: usize, name: &str, old: (f32, f32), new: (f32, f32)) {
+        let i = self.timing.iter().position(|t| t.montage == montage && t.idx == idx);
+        let same = (new.0 - old.0).abs() < 1e-6 && (new.1 - old.1).abs() < 1e-6;
+        match (i, same) {
+            (Some(i), true) => {
+                self.timing.remove(i);
+            }
+            (Some(i), false) => self.timing[i].new = new,
+            (None, false) => self.timing.push(Timing { montage: montage.into(), idx, name: name.into(), old, new }),
+            (None, true) => {}
+        }
+    }
+
+    pub fn change_count(&self) -> usize {
+        self.edits.len() + self.timing.len()
     }
 
     /// record value `new` at file/path whose vanilla value is `vanilla`
@@ -283,50 +354,67 @@ fn run(cmd: &mut Command) -> Result<String> {
     Ok(text)
 }
 
-/// dbedit per fighter, then pakbuild. Returns the pak path and a report.
-pub fn export(p: &Project, cache: &Path, log: &dyn Fn(String)) -> Result<(PathBuf, String)> {
-    if p.edits.is_empty() {
+/// DB edits: dbedit per fighter, then pakbuild (loose pak). Timing edits: an IoStore container (zen.rs).
+/// Returns the out folder and a report.
+pub fn export(p: &Project, fm: &crate::import::Fmcli, log: &dyn Fn(String)) -> Result<(PathBuf, String)> {
+    if p.change_count() == 0 {
         bail!("no changes to export");
     }
-    let tools = tools_dir().context("AJ-ModTools tools folder not found (set MS_TOOLS)")?;
+    let tools = tools_dir();
     p.save()?;
-    let build = p.dir.join("build");
-    let _ = std::fs::remove_dir_all(&build);
-    std::fs::create_dir_all(&build)?;
     let outd = p.dir.join("out");
     std::fs::create_dir_all(&outd)?;
-    let mut report = String::new();
-    let mut fighters: Vec<&str> = p.edits.iter().filter_map(|e| fighter_of(&e.file)).collect();
-    fighters.sort();
-    fighters.dedup();
-    if p.edits.iter().any(|e| fighter_of(&e.file).is_none()) {
-        bail!("only fighter DB files (Character/Player/PlNN/...) can be exported for now");
-    }
-    for pl in fighters {
-        log(format!("dbedit {pl}"));
-        let ef = outd.join(format!("edits_{pl}.txt"));
-        std::fs::write(&ef, edits_text(&p.edits, Some(pl)))?;
-        let out = run(Command::new(python())
-            .arg(tools.join("dbedit/dbedit.py"))
-            .arg("apply")
-            .arg(&ef)
-            .arg("--db")
-            .arg(cache.join(pl).join("db"))
-            .arg("--out")
-            .arg(&build)
-            .arg("--changes")
-            .arg(outd.join(format!("changes_{pl}.txt"))))
-        .with_context(|| format!("dbedit {pl}"))?;
-        report.push_str(&out);
-    }
     let name: String = p.name.chars().filter(|c| c.is_ascii_alphanumeric()).collect();
     let name = if name.is_empty() { "MyMoveset".into() } else { name };
+    let mut report = String::new();
     let pak = outd.join(format!("zzz_{name}loose_P.pak"));
-    log("pakbuild".into());
-    report.push_str(&run(Command::new(python()).arg(tools.join("pakbuild/pakbuild.py")).arg("build").arg(&build).arg(&pak))?);
-    log("checking pak".into());
-    report.push_str(&run(Command::new(python()).arg(tools.join("pakbuild/pakbuild.py")).arg("list").arg(&pak))?);
-    Ok((pak, report))
+    if p.edits.is_empty() {
+        let _ = std::fs::remove_file(&pak);
+    } else {
+        let tools = tools.as_deref().context("AJ-ModTools tools folder not found (set MS_TOOLS)")?;
+        let build = p.dir.join("build");
+        let _ = std::fs::remove_dir_all(&build);
+        std::fs::create_dir_all(&build)?;
+        let mut fighters: Vec<&str> = p.edits.iter().filter_map(|e| fighter_of(&e.file)).collect();
+        fighters.sort();
+        fighters.dedup();
+        if p.edits.iter().any(|e| fighter_of(&e.file).is_none()) {
+            bail!("only fighter DB files (Character/Player/PlNN/...) can be exported for now");
+        }
+        for pl in fighters {
+            log(format!("dbedit {pl}"));
+            let ef = outd.join(format!("edits_{pl}.txt"));
+            std::fs::write(&ef, edits_text(&p.edits, Some(pl)))?;
+            let out = run(Command::new(python())
+                .arg(tools.join("dbedit/dbedit.py"))
+                .arg("apply")
+                .arg(&ef)
+                .arg("--db")
+                .arg(fm.cache.join(pl).join("db"))
+                .arg("--out")
+                .arg(&build)
+                .arg("--changes")
+                .arg(outd.join(format!("changes_{pl}.txt"))))
+            .with_context(|| format!("dbedit {pl}"))?;
+            report.push_str(&out);
+        }
+        log("pakbuild".into());
+        report.push_str(&run(Command::new(python()).arg(tools.join("pakbuild/pakbuild.py")).arg("build").arg(&build).arg(&pak))?);
+        log("checking pak".into());
+        report.push_str(&run(Command::new(python()).arg(tools.join("pakbuild/pakbuild.py")).arg("list").arg(&pak))?);
+    }
+    let utoc = outd.join(format!("zzz_{name}_P.utoc"));
+    if p.timing.is_empty() {
+        for ext in ["utoc", "ucas", "pak"] {
+            let _ = std::fs::remove_file(utoc.with_extension(ext));
+        }
+    } else {
+        let z = crate::zen::ZenTools::find(&fm.exe, tools.as_deref())?;
+        let (_, r) = crate::zen::export(p, &z, &fm.cache, &name, log)?;
+        report.push_str(&r);
+    }
+    report.push_str("\nInstall: copy everything in out/ named zzz_* into the game's Paks/~mods folder.\n");
+    Ok((outd, report))
 }
 
 /// English names for Japanese DB keys and values (AJ-ModTools locale/terms.tsv)

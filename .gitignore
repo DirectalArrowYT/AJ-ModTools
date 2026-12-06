@@ -4,3 +4,5 @@ __pycache__/
 *.so
 *.dll
 *.dylib
+# built helper tools (moveset-studio/uatool/build.sh, retoc)
+tools/bin/

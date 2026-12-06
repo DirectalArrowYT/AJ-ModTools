@@ -37,9 +37,9 @@ Status: phase 1 (read-only viewer) built, see `app/` and section 9b. The name is
 
 ## 1. Stack
 
-Same as Visionary (the SSBU fighter editor this is modelled on): **Rust, eframe/egui 0.34, wgpu 29, glam,
-serde**. We copy Visionary's app shell, timeline widget, viewport camera and property panels; its
-SSBU-specific code (ssbh, prc, .eff, ACMD, the in-game plugin link) does not apply.
+**Rust, eframe/egui 0.34, wgpu 29, glam, serde.** The workflow idea (an editor you never leave Blender for) is
+inspired by Visionary, an SSBU fighter editor, but Visionary is someone else's project: no code is taken from it.
+Everything in `app/` is written for this tool, on top of the open-source crates and tools listed below.
 
 | Crate / tool | Use |
 |---|---|
@@ -222,9 +222,14 @@ Done: hitbox and DamageParam editing with live preview; a project is a folder ho
 Tested on Bakugo: radius 45 -> 80, offset X 0 -> 20, jab damage 5 -> 7 gave a 2-file pak that reads back clean.
 Not loaded in game yet (installing to the game is the user's / the Linux coordinator's step).
 
+Notify timing (done 2026-12-05): drag montage notifies or their edges on the timeline (frame snap), or type start/length.
+Saved to `timing.txt`; export = `retoc to-legacy` of the game's montage (cached) -> uatool JSON edit (LinkValue,
+Duration, EndLink, segment link fields as in Deluxe's monoma_copy/make_moves.py) -> `retoc to-zen` into
+`zzz_<Name>_P.utoc`, holding only the changed montages, then converted back and checked. Tested on Bakugo's jab
+(hit window 0.035 -> 0.100 s, cancel window moved): reads back exact. Not loaded in game yet.
+
 Still to do in phase 2:
-- Notify timing (hit windows, cancels): montage edits need the `retoc to-legacy -> uatool tojson/fromjson -> retoc
-  to-zen` round trip (no cook) and an IoStore pak next to the loose one.
+- Move clip notifies (effects, sounds): they live in the AnimSequence, so the clip needs the same round trip.
 - Adding or removing hitboxes and DB rows (dbedit only changes existing values), and `dblist.txt` for new files.
 - ActionAttackParam / CustomizeAttackParam panels; English names for value strings, not just keys.
 - Port dbedit/pakbuild into the app so export needs no Python.
@@ -234,7 +239,7 @@ Still to do in phase 2:
 | Phase | Scope |
 |---|---|
 | 0. Spike | CLI: print one move's timeline (montage notifies + AttackParam steps + DamageParam rows). Count Niagara opcodes/data interfaces/CPU-vs-GPU across all of AJ's effects to size the renderer |
-| 1. Viewer | App shell from Visionary; fighter import; move list; model + animation; hitboxes; timeline. Read-only |
+| 1. Viewer | App shell; fighter import; move list; model + animation; hitboxes; timeline. Read-only |
 | 2. Editor + export | Edit DB values, hitboxes, notify timing; diff project; pak export |
 | 3. Lua | Lua editor + sandboxed preview VM driving the viewport and timeline |
 | 4. Effects | Cascade first, then CPU Niagara (VectorVM) + material templates per parent material; GPU emitter approximation |

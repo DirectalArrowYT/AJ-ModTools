@@ -110,6 +110,11 @@ pub struct Notify {
     pub props: Value,
     /// "" for montage notifies, else the clip name they come from
     pub clip: String,
+    /// index in the montage's Notifies array (montage notifies only: those are the editable ones)
+    pub idx: Option<usize>,
+    /// vanilla timing, before project edits
+    pub v_t: f32,
+    pub v_dur: f32,
 }
 
 #[derive(Clone, Debug)]
@@ -173,12 +178,16 @@ fn props_of(exports: &[Value]) -> BTreeMap<String, Value> {
 /// notifies of an anim asset (montage or sequence) as (time, duration, name, track, props)
 fn read_notifies(props: &Value, objs: &BTreeMap<String, Value>, clip: &str) -> Vec<Notify> {
     let mut out = Vec::new();
-    for n in props.get("Notifies").and_then(|v| v.as_array()).into_iter().flatten() {
+    for (i, n) in props.get("Notifies").and_then(|v| v.as_array()).into_iter().flatten().enumerate() {
         let r = n.get("NotifyStateClass").filter(|v| !v.is_null()).or_else(|| n.get("Notify").filter(|v| !v.is_null()));
         let p = r.and_then(object_name).and_then(|k| objs.get(&k).cloned()).unwrap_or(Value::Null);
+        let (t, dur) = (f(n.get("LinkValue").unwrap_or(&Value::Null)), f(n.get("Duration").unwrap_or(&Value::Null)));
         out.push(Notify {
-            t: f(n.get("LinkValue").unwrap_or(&Value::Null)),
-            dur: f(n.get("Duration").unwrap_or(&Value::Null)),
+            t,
+            dur,
+            idx: clip.is_empty().then_some(i),
+            v_t: t,
+            v_dur: dur,
             name: n.get("NotifyName").and_then(|v| v.as_str()).unwrap_or("?").to_string(),
             track: n.get("TrackIndex").map(|v| f(v) as i32).unwrap_or(0),
             props: p,
@@ -220,12 +229,7 @@ pub fn read_montage(path: &Path) -> Result<Montage> {
         }
     }
     m.notifies.sort_by(|a, b| a.t.total_cmp(&b.t).then(a.name.cmp(&b.name)));
-    m.speeds = m
-        .notifies
-        .iter()
-        .filter(|n| n.name == "ANS_AnimSpeed")
-        .map(|n| (n.t, n.t + n.dur, n.props.get("Speed").map(f).filter(|s| *s > 0.0)))
-        .collect();
+    m.refresh_speeds();
     Ok(m)
 }
 
@@ -249,6 +253,30 @@ pub fn read_clip_notifies(path: &Path, seg: &Segment) -> Result<Vec<Notify>> {
 }
 
 impl Montage {
+    pub fn refresh_speeds(&mut self) {
+        self.speeds = self
+            .notifies
+            .iter()
+            .filter(|n| n.name == "ANS_AnimSpeed")
+            .map(|n| (n.t, n.t + n.dur, n.props.get("Speed").map(f).filter(|s| *s > 0.0)))
+            .collect();
+    }
+
+    /// montage time of the nearest game-frame boundary to `t` (frames are uneven under ANS_AnimSpeed)
+    pub fn snap(&self, t: f32) -> f32 {
+        let target = self.frame(t).round();
+        let (mut lo, mut hi) = (0.0f32, self.length.max(t));
+        for _ in 0..40 {
+            let mid = 0.5 * (lo + hi);
+            if self.frame(mid) < target {
+                lo = mid;
+            } else {
+                hi = mid;
+            }
+        }
+        hi
+    }
+
     pub fn speed_at(&self, t: f32) -> f32 {
         let mut s = 1.0;
         for &(a, b, v) in &self.speeds {

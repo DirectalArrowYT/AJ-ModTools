@@ -1,7 +1,7 @@
 # Moveset Studio (app)
 
 Open a fighter, pick a move, scrub its timeline, and watch the model animate with hit windows and hitboxes.
-Edit hitboxes and damage values with a live preview, then export a mod pak. This is the main tool of AJ-ModTools:
+Edit hitboxes, damage values and notify timing (hit and cancel windows) with a live preview, then export a mod pak. This is the main tool of AJ-ModTools:
 the intended workflow is this app plus Blender (see `../DESIGN.md`).
 
 Everything is read from **your own game** through `fmcli` (FModel's headless CLI) into a local cache.
@@ -20,6 +20,8 @@ FMCLI=/path/to/fmcli ./target/release/moveset-studio Pl02
 | `MS_CACHE` | export cache (default: your user cache dir, `moveset-studio/`) |
 | `MS_PROJECT` | project folder to open at start (default `Documents/MovesetStudio/MyMoveset`) |
 | `MS_TOOLS` | the AJ-ModTools `tools/` folder, if the app cannot find it (export uses `dbedit` and `pakbuild`) |
+| `RETOC`, `UATOOL` | retoc and uatool, for timing edits (default: `AJ-ModTools/tools/bin`, then `PATH`) |
+| `MS_AES`, `MS_PAKS` | AJ's AES key and `Paks` folder (default: read from fmcli's `games.json`, entry `aj`) |
 | `MS_CJK_FONT` | a font with Japanese glyphs, if none of the usual system ones are found (the DB is in Japanese) |
 
 On Linux fmcli runs under `systemd-run --user --scope -p MemoryMax=6G` when available.
@@ -45,6 +47,22 @@ The first Open of a fighter takes a few fmcli runs; moves load lazily (montage, 
   with the dbedit change list next to it. Copy both into `~mods` yourself; the app never writes to the game.
 - Needs Python 3 for now (dbedit and pakbuild are Python). `moveset-studio --export <project>` does the same without a window.
 
+### Timing (hit windows, cancel windows, any montage notify)
+
+- On the timeline, drag a montage notify to move it, or drag its left or right edge to change when it opens or
+  closes. It snaps to game frames (hold Alt to place it freely). The selected notify also has start/length number
+  fields in the right panel. Edited notifies get a yellow outline with the vanilla position in grey, and the
+  viewport's hit window follows at once. Green clip notifies live in the animation clip and can't be moved here yet.
+- Saved to `<project>/timing.txt` (`@ <montage>` then `<index> <NotifyName> <old start> <old length> -> <new ...>`).
+- Export turns them into a small IoStore container, `<project>/out/zzz_<Name>_P.utoc/.ucas/.pak`, holding only the
+  changed montages: your game's montage is converted to a legacy asset (`retoc to-legacy`, cached), edited as
+  UAssetAPI JSON (`uatool`), and packed with `retoc to-zen`. Export converts the container back and checks every
+  value. Copy the three files into `~mods` with the loose pak.
+- Needs two helpers, built once into `AJ-ModTools/tools/bin`:
+  - `uatool`: `../uatool/build.sh` (needs git and the .NET 10 SDK; clones [UAssetAPI](https://github.com/atenfyr/UAssetAPI), MIT).
+  - `retoc`: `cargo install --git https://github.com/trumank/retoc retoc_cli --root <AJ-ModTools>/tools`,
+    or any retoc on `PATH`.
+
 `moveset-studio --check Pl02 Melee` loads without a window and prints what joined up (a quick smoke test).
 
 ## Layout
@@ -56,5 +74,6 @@ The first Open of a fighter takes a few fmcli runs; moves load lazily (montage, 
 | `src/data.rs` | Lua plan, anim table, montage + clip notifies, frame mapping, AttackParam/DamageParam |
 | `src/skel.rs` | posing and CPU skinning |
 | `src/render.rs` | wgpu offscreen viewport shown as an egui image |
-| `src/project.rs` | project edits (dbedit format), live apply, export |
+| `src/project.rs` | project edits (dbedit format), timing edits, live apply, export |
+| `src/zen.rs` | montage timing export: retoc + uatool, IoStore container, read-back check |
 | `src/main.rs` | UI |
