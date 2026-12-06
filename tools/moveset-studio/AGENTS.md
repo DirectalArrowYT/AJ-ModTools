@@ -28,15 +28,15 @@ Nothing is built there yet. Notes from 2026-12-05:
 ```bash
 cd /mnt/ssd/Git/AJ-ModTools/tools/moveset-studio/app      # or your own clone
 CARGO_TARGET_DIR=/mnt/ssd/tmp/moveset-target cargo build --release -j4   # box memory limits: keep -j4
-export FMCLI=/mnt/ssd/tmp/fmcli-build/out/fmcli
+export FMCLI=/mnt/ssd/tmp/fmcli-build/out/fmcli-box     # wrapper: adds --dir <vanilla paks> for "aj"
+export MS_PAKS=/mnt/ssd/tmp/aj-vanilla-paks              # hardlinks of the 6 vanilla paks, no mods
 export MS_CACHE=/mnt/ssd/tmp/moveset-cache                # never /tmp
 ```
 
-- That fmcli's `games.json` entry `aj` still points at the desktop's path
-  (`/mnt/AllForMe/Steam/...`), which doesn't exist on the box. Point its `dir` at a **vanilla** AJ Paks folder, e.g.
-  `/mnt/ssd/SteamLibrary/steamapps/common/MY HERO ACADEMIA All's Justice/HeroGame/Content/Paks`. Check first that
-  its `~mods` is empty or holds nothing you edit: the studio diffs against what fmcli reads, so a modded install
-  makes "vanilla" wrong. `MS_PAKS` overrides the Paks folder for timing exports only.
+- Leave the shared `games.json` alone: its `aj` entry points at the desktop's path. `fmcli-box` (Aj Deluxe,
+  2026-12-05) passes `--dir /mnt/ssd/tmp/aj-vanilla-paks` instead, and the AES key still comes from the
+  `games.json` beside it. Both reads and exports then see vanilla only. A full import and export with these
+  variables hasn't been run yet; if one fails, file it.
 - Timing and clip exports also need retoc and uatool (setup above), put in `AJ-ModTools/tools/bin`.
 
 ## The loop
