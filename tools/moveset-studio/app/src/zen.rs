@@ -239,7 +239,7 @@ pub fn clip_copy_path(montage: &str, clip: &str) -> String {
 }
 
 /// make sure `name` (and its base when it ends in _N, as FNames store it) is in the asset's NameMap
-fn add_name(j: &mut Value, name: &str) {
+pub(crate) fn add_name(j: &mut Value, name: &str) {
     let mut want = vec![name.to_string()];
     if let Some((base, n)) = name.rsplit_once('_') {
         if !n.is_empty() && n.chars().all(|c| c.is_ascii_digit()) && !n.starts_with('0') {
@@ -265,7 +265,7 @@ fn repoint(j: &mut Value, from: &str, to: &str) -> Result<()> {
         }
     }
     if !hit {
-        bail!("montage does not import {from}");
+        bail!("the asset does not import {from}");
     }
     add_name(j, to);
     Ok(())
@@ -308,6 +308,11 @@ pub fn export(p: &Project, fm: &crate::import::Fmcli, z: &ZenTools, cache: &Path
     for t in &p.timing {
         by.entry(t.montage.as_str()).or_default().entry(t.clip.as_str()).or_default().push(t);
     }
+    // moves that play an effect copy: their montage (or clip copy) is repointed below
+    for c in &p.fx_copies {
+        by.entry(c.montage.as_str()).or_default().entry(c.clip.as_str()).or_default();
+    }
+    let copies_in = |m: &str, clip: &str| p.fx_copies.iter().filter(move |c| c.montage == m && c.clip == clip).collect::<Vec<_>>();
     let mut report = String::new();
     // package -> (expected notifies, expected package imports)
     let mut expect: Vec<(String, Vec<(String, f64, f64)>, Vec<String>)> = Vec::new();
@@ -318,6 +323,10 @@ pub fn export(p: &Project, fm: &crate::import::Fmcli, z: &ZenTools, cache: &Path
         for (clip, edits) in assets {
             if clip.is_empty() {
                 apply(&mut mj, edits).with_context(|| short.to_string())?;
+                for c in copies_in(m, clip) {
+                    repoint(&mut mj, &c.from, &c.path).with_context(|| format!("{short}: plays {}", c.from))?;
+                    report.push_str(&format!("{short}: plays {} instead of {}\n", c.path, c.from));
+                }
                 continue;
             }
             let cshort = clip.rsplit('/').next().unwrap_or(clip);
@@ -325,6 +334,10 @@ pub fn export(p: &Project, fm: &crate::import::Fmcli, z: &ZenTools, cache: &Path
             log(format!("clip {cshort} -> copy for {short}"));
             let mut cj = tojson(z, &legacy(z, cache, clip)?, &work.join(format!("{cshort}.json")))?;
             apply(&mut cj, edits).with_context(|| format!("{short} clip {cshort}"))?;
+            for c in copies_in(m, clip) {
+                repoint(&mut cj, &c.from, &c.path).with_context(|| format!("{short} clip {cshort}: plays {}", c.from))?;
+                report.push_str(&format!("{short} [{cshort}]: plays {} instead of {}\n", c.path, c.from));
+            }
             cj["FolderName"] = Value::String(copy.clone());
             add_name(&mut cj, &copy);
             repoint(&mut mj, clip, &copy).with_context(|| short.to_string())?;
@@ -344,7 +357,7 @@ pub fn export(p: &Project, fm: &crate::import::Fmcli, z: &ZenTools, cache: &Path
         }
     }
     // effect edits: systems patched in their cooked bytes, material instances through UAssetAPI (fxexport.rs)
-    let written = crate::fxexport::write(&p.fx, fm, z, cache, &work, &content, log)?;
+    let written = crate::fxexport::write(&p.fx, &p.fx_copies, fm, z, cache, &work, &content, log)?;
     for w in &written {
         report.push_str(&w.report);
     }
@@ -366,7 +379,7 @@ pub fn export(p: &Project, fm: &crate::import::Fmcli, z: &ZenTools, cache: &Path
     }
     let back = work.join("back");
     run(Command::new(&z.retoc).args(["to-legacy", "--version", "UE5_4"]).arg(&chk).arg(&back)).context("retoc check")?;
-    let ours: Vec<String> = expect.iter().map(|e| e.0.clone()).collect();
+    let ours: Vec<String> = expect.iter().map(|e| e.0.clone()).chain(written.iter().map(|w| w.pkg.clone())).collect();
     for (pkg, want, imports) in &expect {
         let short = pkg.rsplit('/').next().unwrap_or(pkg);
         let f = back.join(rel(pkg)?.1);

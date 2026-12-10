@@ -401,7 +401,7 @@ Checks: the vanilla sweep exported with no edits is byte-identical to the base; 
 vanilla with the editor matches fx_swing.py's output bytes; then an in-game check through the install coordinator
 (Ajbot folder git sync) with the Aj Deluxe session's capture.
 
-Status (2026-12-10): pieces 1, 2, 3, 4 (without copies) and 5 are built.
+Status (2026-12-10): pieces 1 to 5 are built.
 - Layers: `MS_LAYER` / the GUI's Paks field; caches at `<cache>/layer-<name>/<Pl>` and `<cache>/legacy/<name>`.
   Pl170 has no body of its own: the body of the fighter its anim table borrows from (Pl16; `MS_BODY` overrides).
 - `fxedit.rs` holds the edits and applies them to a copy of the loaded system. Targets are named by export id (outer
@@ -415,8 +415,17 @@ Status (2026-12-10): pieces 1, 2, 3, 4 (without copies) and 5 are built.
   through `retoc to-zen`. The container reads back byte for byte. An independent uatool read of the patched package
   shows each edited curve equal to the recolour recomputed in Python, the other 8 curves and meshes unchanged, and
   only Slash02 at scale 0. The MI reads back with Base Color changed and the other colours untouched.
-- Not yet: copies (piece 1's "copy and repoint"), so an edit applies to every move that plays the package. The
-  notify's placement isn't edited from the panel yet. A mesh entry whose Scale is the default (not cooked) can't be
+- Copies (piece 1): `copy` lines in effects.txt, one per (montage, clip) that plays the copy; one move shares one
+  copy. Path: the source's with the first folder below /Game/ replaced by "M" + a tag from a hash of project name and
+  source (same length, so the system is copied byte for byte and its header renamed in place, as fx_swing.py does;
+  cooked name entries carry zero hashes). The short name stays the same, so only the package path names change. The
+  montage (or the clip's per-montage copy) is repointed with UAssetAPI. Material instance edits made on a copy go
+  into a copy of the instance at the copy's tag, and the copy's header is renamed to import it.
+  Checked on Rewind (Pl216) ExUnique1, whose sweep is played by montage notify #6 and clip notify :7. In the read-back
+  container, the montage and the clip copy import the copy, and the copy's header names only the copy and MI copy
+  paths. Against vanilla it changed the same two path names Alt AFO's hand-made copy did (which works in game);
+  Alt AFO also renamed the short names.
+- Not yet: the notify's placement isn't edited from the panel. A mesh entry whose Scale is the default (not cooked) can't be
   patched in place. A material parameter the instance inherits can't be added. And no exported edit has been seen
   in game: that needs an install through Ajbot folder git sync and a capture. The container's priority over the
   mod's own `zzz_AltAFO_P` hasn't been checked either.

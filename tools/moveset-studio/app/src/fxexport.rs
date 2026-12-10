@@ -11,7 +11,7 @@
 //!   original bytes and the float is written there.
 //! Material instances have no native data and go through UAssetAPI like montages.
 
-use crate::fxedit::{self, FxEdit, Target};
+use crate::fxedit::{self, FxCopy, FxEdit, Target};
 use crate::import::Fmcli;
 use crate::zen::{self, ZenTools};
 use anyhow::{bail, Context, Result};
@@ -164,13 +164,44 @@ fn transplant(orig: &mut [u8], orig_r: &[(usize, usize)], plain: &[u8], plain_r:
     Ok(n)
 }
 
-/// one system's edits into its cooked bytes, written under `content`
-fn system(fm: &Fmcli, z: &ZenTools, cache: &Path, work: &Path, content: &Path, path: &str, edits: &[&FxEdit], log: &dyn Fn(String)) -> Result<Written> {
+/// an FString as a cooked header stores it (length with the NUL, bytes, NUL): matches a whole name, not a prefix
+fn fstring(s: &str) -> Vec<u8> {
+    let mut v = ((s.len() + 1) as i32).to_le_bytes().to_vec();
+    v.extend_from_slice(s.as_bytes());
+    v.push(0);
+    v
+}
+
+/// same-length renames in a cooked header (package name, name map: cooked name entries carry zero hashes, so the
+/// bytes are the whole edit)
+fn rename(ua: &mut [u8], pairs: &[(String, String)]) -> Result<Vec<usize>> {
+    let mut hits = Vec::new();
+    for (a, b) in pairs {
+        if a.len() != b.len() {
+            bail!("{b}: a copy's path must be as long as {a} ({} vs {} characters)", b.len(), a.len());
+        }
+        let (fa, fb) = (fstring(a), fstring(b));
+        let at = find_all(ua, &fa);
+        if at.is_empty() {
+            bail!("{a} is not in the package header");
+        }
+        for i in &at {
+            ua[*i..*i + fa.len()].copy_from_slice(&fb);
+        }
+        hits.push(at.len());
+    }
+    Ok(hits)
+}
+
+/// one system's edits into its cooked bytes, written under `content` at `path`; `from` is the package it is a copy
+/// of (or `path`), `mis` the material instances it should play from their copies (source, copy)
+#[allow(clippy::too_many_arguments)]
+fn system(fm: &Fmcli, z: &ZenTools, cache: &Path, work: &Path, content: &Path, path: &str, from: &str, mis: &[(String, String)], edits: &[&FxEdit], log: &dyn Fn(String)) -> Result<Written> {
     let short = crate::import::slug(path);
-    log(format!("effect {short}"));
-    let sys = crate::niagara::load_system(&crate::import::effect_json(fm, path)?, path)?;
-    let base = zen::legacy(z, cache, path)?;
-    let ua = std::fs::read(&base)?;
+    log(format!("effect {short}{}", if from == path { String::new() } else { " (copy)".into() }));
+    let sys = crate::niagara::load_system(&crate::import::effect_json(fm, from)?, from)?;
+    let base = zen::legacy(z, cache, from)?;
+    let mut ua = std::fs::read(&base)?;
     let mut x = std::fs::read(uexp(&base))?;
     let x0 = x.clone();
     let j = zen::tojson(z, &base, &work.join(format!("{short}.json")))?;
@@ -209,6 +240,15 @@ fn system(fm: &Fmcli, z: &ZenTools, cache: &Path, work: &Path, content: &Path, p
         lits += 1;
         report += &format!("{short}: {script} literal #{index} = {v} ({} cop{})\n", occ.len(), if occ.len() == 1 { "y" } else { "ies" });
     }
+    if from != path {
+        let mut pairs = vec![(from.to_string(), path.to_string())];
+        pairs.extend(mis.iter().cloned());
+        let hits = rename(&mut ua, &pairs)?;
+        report += &format!("{short}: copy of {from} at {path}\n");
+        for ((a, b), n) in pairs.iter().zip(hits).skip(1) {
+            report += &format!("{short}: plays {b} instead of {a} ({n} names)\n");
+        }
+    }
     let changed = x.iter().zip(&x0).filter(|(a, b)| a != b).count();
     if x.len() != x0.len() {
         bail!("{short}: size changed");
@@ -222,10 +262,10 @@ fn system(fm: &Fmcli, z: &ZenTools, cache: &Path, work: &Path, content: &Path, p
 }
 
 /// a material instance's parameter edits (a plain asset: UAssetAPI save)
-fn material_instance(z: &ZenTools, cache: &Path, work: &Path, content: &Path, mi: &str, edits: &[&FxEdit], log: &dyn Fn(String)) -> Result<Written> {
+fn material_instance(z: &ZenTools, cache: &Path, work: &Path, content: &Path, mi: &str, to: &str, edits: &[&FxEdit], log: &dyn Fn(String)) -> Result<Written> {
     let short = crate::import::slug(mi);
-    log(format!("material instance {short}"));
-    let mut j = zen::tojson(z, &zen::legacy(z, cache, mi)?, &work.join(format!("{short}.json")))?;
+    log(format!("material instance {short}{}", if to == mi { "" } else { " (copy)" }));
+    let mut j = zen::tojson(z, &zen::legacy(z, cache, mi)?, &work.join(format!("{short}.{:x}.json", to.len() * 131 + to.bytes().map(|b| b as usize).sum::<usize>())))?;
     let k = j["Exports"]
         .as_array()
         .and_then(|a| a.iter().position(|e| e["$type"].as_str().is_some_and(|t| t.contains("NormalExport")) && e["OuterIndex"].as_i64() == Some(0)))
@@ -255,26 +295,53 @@ fn material_instance(z: &ZenTools, cache: &Path, work: &Path, content: &Path, mi
         }
         report += &format!("{short}: {param} = {:?}\n", e.value);
     }
-    zen::write_asset(z, work, content, mi, j)?;
-    Ok(Written { pkg: mi.to_string(), bytes: None, report })
+    if to != mi {
+        j["FolderName"] = Value::String(to.to_string());
+        zen::add_name(&mut j, to);
+        report += &format!("{short}: copy at {to}\n");
+    }
+    zen::write_asset(z, work, content, to, j)?;
+    Ok(Written { pkg: to.to_string(), bytes: None, report })
 }
 
-/// every effect edit of the project into `content` (for the container)
-pub fn write(fx: &[FxEdit], fm: &Fmcli, z: &ZenTools, cache: &Path, work: &Path, content: &Path, log: &dyn Fn(String)) -> Result<Vec<Written>> {
+/// every effect edit and copy of the project into `content` (for the container).
+/// A copy's material instance edits go into a copy of the instance that only the copy plays; other systems' go into
+/// the instance itself (every effect that uses it changes).
+pub fn write(fx: &[FxEdit], copies: &[FxCopy], fm: &Fmcli, z: &ZenTools, cache: &Path, work: &Path, content: &Path, log: &dyn Fn(String)) -> Result<Vec<Written>> {
     let mut by_sys: BTreeMap<&str, Vec<&FxEdit>> = BTreeMap::new();
-    let mut by_mi: BTreeMap<&str, Vec<&FxEdit>> = BTreeMap::new();
+    // instance path as written -> (source instance, edits)
+    let mut by_mi: BTreeMap<String, (String, Vec<&FxEdit>)> = BTreeMap::new();
+    // copy -> its instances' copies
+    let mut mi_of: BTreeMap<&str, Vec<(String, String)>> = BTreeMap::new();
+    for c in copies {
+        by_sys.entry(c.path.as_str()).or_default();
+    }
     for e in fx {
         match &e.target {
-            Target::Mi { mi, .. } => by_mi.entry(mi.as_str()).or_default().push(e),
+            Target::Mi { mi, .. } => {
+                let copy = copies.iter().any(|c| c.path == e.system);
+                let to = if copy { fxedit::mi_copy(&e.system, mi).with_context(|| format!("no copy path for {mi}"))? } else { mi.clone() };
+                if copy {
+                    let v = mi_of.entry(e.system.as_str()).or_default();
+                    if !v.iter().any(|x| x.1 == to) {
+                        v.push((mi.clone(), to.clone()));
+                    }
+                    by_sys.entry(e.system.as_str()).or_default();
+                }
+                let slot = by_mi.entry(to).or_insert_with(|| (mi.clone(), Vec::new()));
+                slot.1.push(e);
+            }
             _ => by_sys.entry(e.system.as_str()).or_default().push(e),
         }
     }
     let mut out = Vec::new();
     for (path, edits) in by_sys {
-        out.push(system(fm, z, cache, work, content, path, &edits, log)?);
+        let from = fxedit::source(copies, path);
+        let mis = mi_of.get(path).cloned().unwrap_or_default();
+        out.push(system(fm, z, cache, work, content, path, from, &mis, &edits, log)?);
     }
-    for (mi, edits) in by_mi {
-        out.push(material_instance(z, cache, work, content, mi, &edits, log)?);
+    for (to, (mi, edits)) in &by_mi {
+        out.push(material_instance(z, cache, work, content, mi, to, edits, log)?);
     }
     Ok(out)
 }

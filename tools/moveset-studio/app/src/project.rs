@@ -136,6 +136,8 @@ pub struct Project {
     pub timing: Vec<Timing>,
     /// effect edits (effects.txt, see fxedit.rs)
     pub fx: Vec<crate::fxedit::FxEdit>,
+    /// moves that play a copy of a system (effects.txt)
+    pub fx_copies: Vec<crate::fxedit::FxCopy>,
 }
 
 /// a notify retimed or removed. Times are as the asset stores them: montage seconds for montage notifies,
@@ -215,7 +217,7 @@ impl Project {
             .and_then(|s| serde_json::from_str::<Value>(&s).ok())
             .and_then(|v| v["name"].as_str().map(String::from))
             .unwrap_or_else(|| dir.file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_else(|| "MyMoveset".into()));
-        let mut p = Project { dir: dir.to_path_buf(), name, edits: Vec::new(), timing: Vec::new(), fx: Vec::new() };
+        let mut p = Project { dir: dir.to_path_buf(), name, edits: Vec::new(), timing: Vec::new(), fx: Vec::new(), fx_copies: Vec::new() };
         if let Ok(t) = std::fs::read_to_string(dir.join("edits.txt")) {
             p.edits = parse_edits(&t);
         }
@@ -224,6 +226,7 @@ impl Project {
         }
         if let Ok(t) = std::fs::read_to_string(dir.join("effects.txt")) {
             p.fx = crate::fxedit::parse_all(&t);
+            p.fx_copies = crate::fxedit::parse_copies(&t);
         }
         Ok(p)
     }
@@ -233,8 +236,8 @@ impl Project {
         std::fs::write(self.dir.join("project.json"), serde_json::to_string_pretty(&serde_json::json!({ "name": self.name }))?)?;
         std::fs::write(self.dir.join("edits.txt"), edits_text(&self.edits, None))?;
         std::fs::write(self.dir.join("timing.txt"), timing_text(&self.timing))?;
-        if !self.fx.is_empty() || self.dir.join("effects.txt").exists() {
-            std::fs::write(self.dir.join("effects.txt"), crate::fxedit::text(&self.fx))?;
+        if !self.fx.is_empty() || !self.fx_copies.is_empty() || self.dir.join("effects.txt").exists() {
+            std::fs::write(self.dir.join("effects.txt"), crate::fxedit::text(&self.fx, &self.fx_copies))?;
         }
         Ok(())
     }
@@ -254,7 +257,7 @@ impl Project {
     }
 
     pub fn change_count(&self) -> usize {
-        self.edits.len() + self.timing.len() + self.fx.len()
+        self.edits.len() + self.timing.len() + self.fx.len() + self.fx_copies.len()
     }
 
     /// record value `new` at file/path whose vanilla value is `vanilla`
@@ -434,7 +437,7 @@ pub fn export(p: &Project, fm: &crate::import::Fmcli, log: &dyn Fn(String)) -> R
         report.push_str(&run(python().arg(tools.join("pakbuild/pakbuild.py")).arg("list").arg(&pak))?);
     }
     let utoc = outd.join(format!("zzz_{name}_P.utoc"));
-    if p.timing.is_empty() && p.fx.is_empty() {
+    if p.timing.is_empty() && p.fx.is_empty() && p.fx_copies.is_empty() {
         for ext in ["utoc", "ucas", "pak"] {
             let _ = std::fs::remove_file(utoc.with_extension(ext));
         }

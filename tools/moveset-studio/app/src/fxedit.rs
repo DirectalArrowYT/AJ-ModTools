@@ -8,6 +8,12 @@
 //!                                                                          and value factors, then a tint
 //!   <system>  literal  <script export>  <float#>    = v                  a float in a script's literal table
 //!   <system>  mi       <material instance>  <param> = v [v v v]          a material instance's scalar or vector
+//!   <copy>    copy     <source system>  <montage>  <clip or ->         a copy of a system that this move plays
+//!                                                                          (its montage, or its clip's copy) instead
+//!
+//! A copy has its own package path, the same length as the source's (only the first folder below /Game/ differs),
+//! because the cooked system is copied byte for byte and renamed in place. Edits whose <system> is the copy change
+//! only the moves that play the copy. A material instance edited for a copy is copied too, renamed the same way.
 
 use crate::niagara::{Di, System};
 use std::collections::HashMap;
@@ -68,17 +74,110 @@ impl FxEdit {
     }
 }
 
+/// a move that plays a copy of a system instead of the system
+#[derive(Clone, Debug, PartialEq)]
+pub struct FxCopy {
+    /// the copy's /Game/... package path
+    pub path: String,
+    /// the system it copies
+    pub from: String,
+    /// the montage whose notify plays it, and the clip ("" for a montage notify; a clip notify's clip gets a copy
+    /// that only this montage plays, as for timing edits)
+    pub montage: String,
+    pub clip: String,
+}
+
+impl FxCopy {
+    pub fn line(&self) -> String {
+        format!("{}\tcopy\t{}\t{}\t{}", self.path, self.from, self.montage, if self.clip.is_empty() { "-" } else { &self.clip })
+    }
+    pub fn parse(line: &str) -> Option<FxCopy> {
+        let f: Vec<&str> = line.split('\t').map(|s| s.trim()).collect();
+        if f.get(1) != Some(&"copy") || f.len() < 5 {
+            return None;
+        }
+        Some(FxCopy { path: f[0].into(), from: f[2].into(), montage: f[3].into(), clip: if f[4] == "-" { String::new() } else { f[4].into() } })
+    }
+}
+
 pub fn parse_all(text: &str) -> Vec<FxEdit> {
     text.lines().filter(|l| !l.trim().is_empty() && !l.starts_with('#')).filter_map(FxEdit::parse).collect()
 }
 
-pub fn text(edits: &[FxEdit]) -> String {
+pub fn parse_copies(text: &str) -> Vec<FxCopy> {
+    text.lines().filter_map(FxCopy::parse).collect()
+}
+
+pub fn text(edits: &[FxEdit], copies: &[FxCopy]) -> String {
     let mut s = String::from("# Moveset Studio effect edits (see fxedit.rs)\n");
+    for c in copies {
+        s += &c.line();
+        s.push('\n');
+    }
     for e in edits {
         s += &e.line();
         s.push('\n');
     }
     s
+}
+
+/// what a notify of `montage` (in `clip`, "" for the montage) that plays `system` plays with the project's copies
+pub fn shown<'a>(copies: &'a [FxCopy], montage: &str, clip: &str, system: &'a str) -> &'a str {
+    copies.iter().find(|c| c.from == system && c.montage == montage && c.clip == clip).map(|c| c.path.as_str()).unwrap_or(system)
+}
+
+/// the package a system's data comes from (a copy's source; else itself)
+pub fn source<'a>(copies: &'a [FxCopy], system: &'a str) -> &'a str {
+    copies.iter().find(|c| c.path == system).map(|c| c.from.as_str()).unwrap_or(system)
+}
+
+/// `path` with its first folder below /Game/ replaced by `tag` (which must be as long), e.g.
+/// /Game/Effect/Pl216/Effect/NS_x -> /Game/Mk3q9z/Pl216/Effect/NS_x
+pub fn retag(path: &str, tag: &str) -> Option<String> {
+    let rest = path.strip_prefix("/Game/")?;
+    let (first, tail) = rest.split_once('/')?;
+    (first.len() == tag.len()).then(|| format!("/Game/{tag}/{tail}"))
+}
+
+/// a same-length folder name for a project's copies: "M" + letters/digits from the project name and source, so two
+/// projects' copies don't collide in the game
+pub fn copy_tag(project: &str, path: &str, n: usize) -> Option<String> {
+    let first = path.strip_prefix("/Game/")?.split('/').next()?;
+    if first.len() < 3 {
+        return None;
+    }
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    (project, path, n).hash(&mut h);
+    let mut x = h.finish();
+    let abc = b"abcdefghijkmnpqrstuvwxyz23456789";
+    let mut t = String::from("M");
+    while t.len() < first.len() {
+        t.push(abc[(x % abc.len() as u64) as usize] as char);
+        x /= abc.len() as u64;
+        if x == 0 {
+            x = h.finish().rotate_left(t.len() as u32 * 7) | 1;
+        }
+    }
+    Some(t)
+}
+
+/// a copy of `system` for a notify of `montage` (in `clip`): the copy this montage already plays for another of its
+/// notifies (one move plays one copy, whether its montage or its clip holds the notify), else a new free path
+pub fn new_copy(copies: &[FxCopy], project: &str, system: &str, montage: &str, clip: &str) -> Option<FxCopy> {
+    if let Some(c) = copies.iter().find(|c| c.from == system && c.montage == montage) {
+        return Some(FxCopy { path: c.path.clone(), from: system.into(), montage: montage.into(), clip: clip.into() });
+    }
+    (0..64).find_map(|n| {
+        let path = retag(system, &copy_tag(project, system, n)?)?;
+        (!copies.iter().any(|c| c.path == path)).then(|| FxCopy { path, from: system.into(), montage: montage.into(), clip: clip.into() })
+    })
+}
+
+/// a copy's material instance: the instance path with the copy's folder tag (same length as the instance's own first
+/// folder when it differs: then a tag of that length from the same hash)
+pub fn mi_copy(copy: &str, mi: &str) -> Option<String> {
+    let tag = copy.strip_prefix("/Game/")?.split('/').next()?;
+    retag(mi, tag).or_else(|| retag(mi, &copy_tag(copy, mi, 0)?))
 }
 
 /// record an edit, replacing one with the same target; `base` is the unedited value (an edit back to it is dropped)

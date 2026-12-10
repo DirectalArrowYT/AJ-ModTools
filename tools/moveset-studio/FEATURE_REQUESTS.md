@@ -56,8 +56,9 @@ When an entry is done, move it to **Done** with the commit hash.
   translated to WGSL and checked against a CPU reference (DESIGN 9f), and an editor (DESIGN 9g): show/hide and
   scale meshes, recolour colour curves, material instance parameters and script constants, live in the viewport,
   exported by patching the cooked system in place.
-  Missing: copying a vanilla system to a new path (so an edit doesn't change every fighter that plays it), the
-  notify's placement in the editor, HDR blending, the game's vertex shaders, sprites/ribbons, Cascade, GPU
+  Copies: "Copy for this move" (or `--fx-copy`) gives a move its own copy of an effect, so edits change only
+  that move (the maintainer's workflow: Rewind's sweep -> copy -> edit).
+  Missing: the notify's placement in the editor, putting a copy on another fighter's move, HDR blending, the game's vertex shaders, sprites/ribbons, Cascade, GPU
   emitters, an in-game check of an exported edit.
 - [ ] Read mod paks in the GUI (maintainer, 2026-12-10)
   Done: a Paks field in the GUI and `MS_LAYER` for the CLI read a vanilla+mod folder; caches are per layer; a clone

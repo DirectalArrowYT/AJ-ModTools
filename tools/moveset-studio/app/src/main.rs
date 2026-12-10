@@ -761,7 +761,57 @@ impl App {
                         }
                     }
                     if let Some((kind, path)) = data::effect_of(&n.props) {
-                        if Self::effect_panel(&mut self.effects, &self.fm, &self.tx, ui, kind, &path, &mut self.project.fx) {
+                        // a copy of the effect for this move: edits to it change only the moves that play it
+                        let (mon, clip) = notify_home(m, n);
+                        let id = fxedit::shown(&self.project.fx_copies, &mon, &clip, &path).to_string();
+                        if kind == "Niagara" && n.idx.is_some() {
+                            if id == path {
+                                ui.horizontal_wrapped(|ui| {
+                                    if ui.button("Copy for this move").on_hover_text("this move plays its own copy of the effect; edits then change only the copy").clicked() {
+                                        // every notify of this move that plays the effect (montage and clip can both)
+                                        let mut homes: Vec<(String, String)> = m
+                                            .notifies
+                                            .iter()
+                                            .filter(|o| o.idx.is_some() && data::effect_of(&o.props).is_some_and(|e| e.1 == path))
+                                            .map(|o| notify_home(m, o))
+                                            .collect();
+                                        homes.sort();
+                                        homes.dedup();
+                                        for (hm, hc) in homes {
+                                            if fxedit::shown(&self.project.fx_copies, &hm, &hc, &path) == path {
+                                                if let Some(c) = fxedit::new_copy(&self.project.fx_copies, &self.project.name, &path, &hm, &hc) {
+                                                    self.project.fx_copies.push(c);
+                                                    self.dirty = true;
+                                                }
+                                            }
+                                        }
+                                    }
+                                    let others = self.project.fx_copies.iter().filter(|c| c.from == path).count();
+                                    ui.label(
+                                        egui::RichText::new(if others > 0 {
+                                            format!("edits here change every move that plays this effect ({others} move(s) of this project play a copy)")
+                                        } else {
+                                            "edits here change every move that plays this effect".to_string()
+                                        })
+                                        .weak()
+                                        .size(11.0),
+                                    );
+                                });
+                            } else {
+                                ui.horizontal_wrapped(|ui| {
+                                    ui.label(egui::RichText::new("this move plays a copy:").strong());
+                                    let edits = self.project.fx.iter().filter(|e| e.system == id).count();
+                                    if ui.button("Remove copy").on_hover_text(format!("play the original again and drop the copy's {edits} edit(s)")).clicked() {
+                                        self.project.fx_copies.retain(|c| c.path != id);
+                                        self.project.fx.retain(|e| e.system != id);
+                                        self.dirty = true;
+                                    }
+                                });
+                                ui.label(egui::RichText::new(format!("{id}\n(copy of {path})")).monospace().size(11.0));
+                            }
+                        }
+                        let id = fxedit::shown(&self.project.fx_copies, &mon, &clip, &path).to_string();
+                        if Self::effect_panel(&mut self.effects, &self.fm, &self.tx, ui, kind, &path, &id, &mut self.project.fx) {
                             self.dirty = true;
                         }
                     }
@@ -913,6 +963,22 @@ impl App {
             }
             if let Some(i) = revert_fx {
                 self.project.fx.remove(i);
+                self.dirty = true;
+            }
+            let mut revert_c = None;
+            for (i, c) in self.project.fx_copies.iter().enumerate() {
+                ui.horizontal_wrapped(|ui| {
+                    if ui.small_button("revert").on_hover_text("play the original again; drops the copy's edits").clicked() {
+                        revert_c = Some(i);
+                    }
+                    let clip = if c.clip.is_empty() { String::new() } else { format!(" [{}]", import::slug(&c.clip)) };
+                    ui.label(egui::RichText::new(format!("{}{clip}  plays a copy of {}", import::slug(&c.montage), import::slug(&c.from))).monospace().size(11.0))
+                        .on_hover_text(c.line());
+                });
+            }
+            if let Some(i) = revert_c {
+                let c = self.project.fx_copies.remove(i);
+                self.project.fx.retain(|e| e.system != c.path);
                 self.dirty = true;
             }
             if n == 0 {
@@ -1191,7 +1257,7 @@ impl App {
         if let Some(m) = &self.mv {
             pose = pose_at(&f, m, self.t);
             if self.show_effects {
-                fx_draws = Self::effect_draws(&mut self.effects, &mut self.fx_runs, &mut self.fx_edited, &self.project.fx, &self.fm, &self.tx, ui.ctx(), &f, m, self.t, vp, rs);
+                fx_draws = Self::effect_draws(&mut self.effects, &mut self.fx_runs, &mut self.fx_edited, &self.project.fx, &self.project.fx_copies, &self.fm, &self.tx, ui.ctx(), &f, m, self.t, vp, rs);
             }
             if self.show_hitboxes {
                 let open = m.montage.hit_open(self.t);
@@ -1297,6 +1363,7 @@ impl App {
         runs: &mut HashMap<String, fx::FxRun>,
         edited: &mut HashMap<String, (u64, Arc<niagara::System>, Arc<fx::FxAssets>)>,
         fx_edits: &[fxedit::FxEdit],
+        fx_copies: &[fxedit::FxCopy],
         fm: &Fmcli,
         tx: &Sender<Msg>,
         ctx: &egui::Context,
@@ -1321,13 +1388,16 @@ impl App {
                 Some(FxEntry::Ready(s, a)) => (s.clone(), a.clone()),
                 _ => continue,
             };
-            // the project's edits to this system: an edited copy, rebuilt when they change
-            let mine: Vec<&fxedit::FxEdit> = fx_edits.iter().filter(|e| e.system == path).collect();
+            // the project's edits to what this move plays (the system, or the project's copy of it for this move):
+            // an edited copy, rebuilt when they change
+            let (mon, clip) = notify_home(m, n);
+            let id = fxedit::shown(fx_copies, &mon, &clip, &path).to_string();
+            let mine: Vec<&fxedit::FxEdit> = fx_edits.iter().filter(|e| e.system == id).collect();
             let h = if mine.is_empty() { 0 } else { fxedit::hash(&mine) };
             let (sys, assets) = if h == 0 {
                 (sys, assets)
             } else {
-                match edited.get(&path).filter(|x| x.0 == h) {
+                match edited.get(&id).filter(|x| x.0 == h) {
                     Some(x) => (x.1.clone(), x.2.clone()),
                     None => {
                         let (s2, notes) = fxedit::apply(&sys, &mine);
@@ -1346,7 +1416,7 @@ impl App {
                             }
                         }
                         let x = (h, Arc::new(s2), Arc::new(a2));
-                        edited.insert(path.clone(), x.clone());
+                        edited.insert(id.clone(), x.clone());
                         (x.1, x.2)
                     }
                 }
@@ -1435,6 +1505,8 @@ impl App {
         ui: &mut egui::Ui,
         kind: &str,
         path: &str,
+        // what the edits are recorded against: `path`, or this move's copy of it
+        id: &str,
         fx_edits: &mut Vec<fxedit::FxEdit>,
     ) -> bool {
         let mut changed = false;
@@ -1485,11 +1557,11 @@ impl App {
                 let sys = sys.clone();
                 let cpu = sys.emitters.iter().filter(|e| e.cpu).count();
                 ui.label(format!("{} emitters: {cpu} CPU (game bytecode), {} GPU (approximated)", sys.emitters.len(), sys.emitters.len() - cpu));
-                let mine = fx_edits.iter().filter(|e| e.system == path).count();
+                let mine = fx_edits.iter().filter(|e| e.system == id).count();
                 ui.horizontal(|ui| {
                     ui.label(egui::RichText::new("edits show in the viewport and save with the project").weak().size(11.0));
                     if mine > 0 && ui.button(format!("Revert {mine} edits")).clicked() {
-                        fx_edits.retain(|e| e.system != path);
+                        fx_edits.retain(|e| e.system != id);
                         changed = true;
                     }
                 });
@@ -1503,7 +1575,7 @@ impl App {
                             for (mi, me) in r.meshes.iter().enumerate() {
                                 let t = fxedit::Target::Mesh { emitter: e.name.clone(), renderer: ri, entry: mi };
                                 let base = me.scale.to_vec();
-                                let mut v = fxedit::get(fx_edits, path, &t).map(|x| x.to_vec()).unwrap_or_else(|| base.clone());
+                                let mut v = fxedit::get(fx_edits, id, &t).map(|x| x.to_vec()).unwrap_or_else(|| base.clone());
                                 ui.horizontal(|ui| {
                                     let was = v.iter().any(|x| *x != 0.0);
                                     let mut show = was;
@@ -1519,7 +1591,7 @@ impl App {
                                         ch |= ui.add(egui::DragValue::new(x).speed(0.01).max_decimals(3)).changed();
                                     }
                                     if ch {
-                                        fxedit::set(fx_edits, fxedit::FxEdit { system: path.to_string(), target: t.clone(), value: v.clone() }, &base);
+                                        fxedit::set(fx_edits, fxedit::FxEdit { system: id.to_string(), target: t.clone(), value: v.clone() }, &base);
                                         changed = true;
                                     }
                                 });
@@ -1539,7 +1611,7 @@ impl App {
                                     egui::CollapsingHeader::new(format!("material {}", import::slug(mp))).id_salt(("fxm", path, i, mp.as_str())).show(ui, |ui| {
                                         for (name, base) in &mat.params {
                                             let t = fxedit::Target::Mi { mi: mp.clone(), param: name.clone() };
-                                            let mut v = fxedit::get(fx_edits, path, &t).map(|x| x.to_vec()).unwrap_or_else(|| base.clone());
+                                            let mut v = fxedit::get(fx_edits, id, &t).map(|x| x.to_vec()).unwrap_or_else(|| base.clone());
                                             ui.horizontal(|ui| {
                                                 let edited = v != *base;
                                                 ui.label(egui::RichText::new(name).size(11.0).color(if edited { Color32::from_rgb(240, 200, 90) } else { ui.visuals().text_color() }));
@@ -1552,7 +1624,7 @@ impl App {
                                                     ch |= ui.add(egui::DragValue::new(x).speed(0.01).max_decimals(3)).changed();
                                                 }
                                                 if ch {
-                                                    fxedit::set(fx_edits, fxedit::FxEdit { system: path.to_string(), target: t.clone(), value: v.clone() }, base);
+                                                    fxedit::set(fx_edits, fxedit::FxEdit { system: id.to_string(), target: t.clone(), value: v.clone() }, base);
                                                     changed = true;
                                                 }
                                             });
@@ -1588,7 +1660,7 @@ impl App {
                         for (names, lut) in groups {
                             let t = fxedit::Target::Color { curve: names[0].clone() };
                             let base = fxedit::COLOR_IDENTITY.to_vec();
-                            let mut v = fxedit::get(fx_edits, path, &t).map(|x| x.to_vec()).unwrap_or_else(|| base.clone());
+                            let mut v = fxedit::get(fx_edits, id, &t).map(|x| x.to_vec()).unwrap_or_else(|| base.clone());
                             let short = names[0].rsplit('.').next().unwrap_or("");
                             ui.label(egui::RichText::new(format!("colour curve {short}{}", if names.len() > 1 { format!(" ({} copies)", names.len()) } else { String::new() })).size(11.0))
                                 .on_hover_text(names.join("
@@ -1618,7 +1690,7 @@ impl App {
                             });
                             if ch {
                                 for nm in &names {
-                                    fxedit::set(fx_edits, fxedit::FxEdit { system: path.to_string(), target: fxedit::Target::Color { curve: nm.clone() }, value: v.clone() }, &base);
+                                    fxedit::set(fx_edits, fxedit::FxEdit { system: id.to_string(), target: fxedit::Target::Color { curve: nm.clone() }, value: v.clone() }, &base);
                                 }
                                 changed = true;
                             }
@@ -1634,10 +1706,10 @@ impl App {
                                 egui::Grid::new(("fxlg", path, i, s.name.as_str())).show(ui, |ui| {
                                     for (k, (idx, base)) in lits.iter().enumerate() {
                                         let t = fxedit::Target::Literal { script: fxedit::script_id(&sys, s), index: *idx };
-                                        let mut v = fxedit::get(fx_edits, path, &t).and_then(|x| x.first().copied()).unwrap_or(*base);
+                                        let mut v = fxedit::get(fx_edits, id, &t).and_then(|x| x.first().copied()).unwrap_or(*base);
                                         ui.label(egui::RichText::new(format!("#{idx}")).weak().size(11.0));
                                         if ui.add(egui::DragValue::new(&mut v).speed((base.abs() * 0.01).max(0.001)).max_decimals(4)).changed() {
-                                            fxedit::set(fx_edits, fxedit::FxEdit { system: path.to_string(), target: t, value: vec![v] }, &[*base]);
+                                            fxedit::set(fx_edits, fxedit::FxEdit { system: id.to_string(), target: t, value: vec![v] }, &[*base]);
                                             changed = true;
                                         }
                                         if k % 4 == 3 {
@@ -1857,6 +1929,12 @@ fn timing_for(m: &Move, i: usize, to: Option<(f32, f32)>) -> Option<project::Tim
         new,
         removed: n.removed,
     })
+}
+
+/// where a notify lives: (montage path, clip path or "" for a montage notify)
+fn notify_home(m: &Move, n: &data::Notify) -> (String, String) {
+    let clip = if n.clip.is_empty() { String::new() } else { n.seg.and_then(|s| m.montage.segments.get(s)).map(|s| s.clip_path.clone()).unwrap_or_default() };
+    (m.montage.path.clone(), clip)
 }
 
 /// the fighter's global bone transforms at montage time t of a move

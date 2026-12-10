@@ -34,6 +34,11 @@ moveset-studio --fx-set <project> <system> mesh <emitter> <renderer#> <entry#> =
                --fx-set <project> <system> literal <script> <float#> = v
                --fx-set <project> <system> mi <material instance> <param> = v [v v v]
                                                   record an effect edit (a value back at base drops it)
+moveset-studio --fx-copy <project> <system> <montage> [<clip>]
+                                                  that move plays its own copy of the system (prints the copy's
+                                                  path; --fx-set it to edit only that move's effect). <clip>: the
+                                                  clip that holds the notify, for a clip notify; run it for each
+                                                  notify of the move that plays it (they share one copy)
 moveset-studio --fx <game path> [--paks <dir>] [--disasm] [--sim <frames>]
                                                   an effect system: emitters (CPU/GPU), renderers, materials, scripts;
                                                   decodes every VectorVM script. --paks reads another Paks folder
@@ -61,6 +66,7 @@ pub fn run(args: &[String]) -> Option<i32> {
         "--export" => export(a.first().copied().unwrap_or(".")),
         "--fx" if !a.is_empty() => fx(&a),
         "--fx-set" if a.len() >= 5 => fx_set(&a),
+        "--fx-copy" if a.len() >= 3 => fx_copy(&a),
         "--fx-show" if !a.is_empty() => fx_show(a[0]),
         "--shader" if !a.is_empty() => shader(&a),
         "--check" => crate::check(a.first().copied().unwrap_or("Pl02"), a.get(1).copied()),
@@ -377,6 +383,9 @@ fn changes(proj: &str) -> Result<()> {
     let p = Project::open_or_new(Path::new(proj))?;
     print!("{}", project::edits_text(&p.edits, None));
     print!("{}", project::timing_text(&p.timing));
+    for c in &p.fx_copies {
+        println!("{}", c.line());
+    }
     for e in &p.fx {
         println!("{}", e.line());
     }
@@ -653,12 +662,33 @@ fn load_system(fm: &Fmcli, path: &str) -> Result<(crate::niagara::System, crate:
 }
 
 /// --fx-set <project> <system> <kind> <ids...> = <values>
+/// --fx-copy <project> <system> <montage> [<clip>]: the move plays its own copy of the system; prints the copy's path
+fn fx_copy(a: &[&str]) -> Result<()> {
+    let fm = Fmcli::from_env();
+    let mut p = Project::open_or_new(Path::new(a[0]))?;
+    let (sys, montage, clip) = (a[1], a[2], a.get(3).copied().unwrap_or(""));
+    if let Some(c) = p.fx_copies.iter().find(|c| c.from == sys && c.montage == montage && c.clip == clip) {
+        println!("{}", c.path);
+        return Ok(());
+    }
+    load_system(&fm, sys).with_context(|| format!("{sys} doesn't load"))?;
+    let c = crate::fxedit::new_copy(&p.fx_copies, &p.name, sys, montage, clip).context("no same-length copy path for that system")?;
+    println!("{}", c.path);
+    eprintln!("{} plays it instead of {sys} (from the export on); edit it with --fx-set {} {} ...", crate::import::slug(montage), a[0], c.path);
+    p.fx_copies.push(c);
+    p.save()?;
+    eprintln!("{} change(s)", p.change_count());
+    Ok(())
+}
+
 fn fx_set(a: &[&str]) -> Result<()> {
     let eq = a.iter().position(|x| *x == "=").context("missing = before the values")?;
     let line = format!("{}	= {}", a[1..eq].join("	"), a[eq + 1..].join(" "));
     let e = crate::fxedit::FxEdit::parse(&line).context("could not read the edit (see --help)")?;
     let fm = Fmcli::from_env();
-    let (sys, assets) = load_system(&fm, &e.system)?;
+    let mut p = Project::open_or_new(Path::new(a[0]))?;
+    // a copy's edits are checked against its source
+    let (sys, assets) = load_system(&fm, crate::fxedit::source(&p.fx_copies, &e.system))?;
     use crate::fxedit::Target;
     // the base value, and a check the target exists
     let base: Vec<f32> = match &e.target {
@@ -686,7 +716,6 @@ fn fx_set(a: &[&str]) -> Result<()> {
     if e.value.len() != base.len() {
         bail!("{} value(s) expected, base is {:?}", base.len(), base);
     }
-    let mut p = Project::open_or_new(Path::new(a[0]))?;
     println!("{}  (base {:?})", e.describe(), base);
     crate::fxedit::set(&mut p.fx, e, &base);
     p.save()?;

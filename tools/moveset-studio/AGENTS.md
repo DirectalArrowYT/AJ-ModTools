@@ -86,8 +86,16 @@ $MS --fx-set $P <system> mi <material instance> "Base Color" = 0.1 0.6 0.9 1
 
 - Edits go in `effects.txt` and show in the GUI viewport. `--export` patches the system's cooked bytes in place (a
   Niagara system is never re-saved through UAssetAPI) and checks the container reads back byte for byte.
-- An edit changes that package for every move that plays it. Edit a mod's own copy (Alt AFO's `AFOQ2/...`), not a
-  vanilla system shared with other fighters, until copies are supported (DESIGN 9g).
+- An edit to a system changes it for every move that plays it. To change one move only, copy it first:
+  ```bash
+  $MS --fx-copy $P <system> <montage>            # prints the copy's path, e.g. /Game/M2kwxd/Pl216/Effect/NS_x
+  $MS --fx-copy $P <system> <montage> <clip>     # again for a clip notify of the same move (same copy)
+  $MS --fx-set $P <copy path> color ...          # edits to the copy change only that move
+  ```
+  `--show` lists the move's effect notifies; a move can play one effect from both its montage and its clip (Rewind's
+  ExUnique1 sweep does), so copy it for each. The GUI's "Copy for this move" does all of the move's notifies at once.
+  A copy's path is the source's with its first folder replaced by a same-length tag (the cooked bytes are renamed in
+  place). Material instance edits on a copy go into a copy of the instance.
 
 ## Rules
 
