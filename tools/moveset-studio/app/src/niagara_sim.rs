@@ -524,6 +524,11 @@ pub struct Particle {
 }
 
 impl Sim {
+    /// every emitter has stopped (inactive, complete or disabled) and has no particles left
+    pub fn finished(&self) -> bool {
+        self.emitters.iter().all(|e| e.state != 0 && e.particles.n == 0)
+    }
+
     /// the particles of emitter ei as its renderers read them (bindings: the default particle attributes)
     pub fn particles(&self, ei: usize) -> Vec<Particle> {
         let n = self.emitters[ei].particles.n;

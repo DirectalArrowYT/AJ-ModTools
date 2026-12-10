@@ -72,7 +72,38 @@ struct TO { @builtin(position) clip: vec4<f32>, @location(0) n: vec3<f32>, @loca
     let shade = mix(0.62, 1.0, smoothstep(0.0, 0.12, d));
     return vec4<f32>(c.rgb * shade, 1.0);
 }
+
+// effect mesh particles (approximate until materials are translated): the main texture's brightness is the
+// opacity, the particle colour (HDR) is the emission, rolled off with 1 - exp(-c); premultiplied alpha blend
+struct FO { @builtin(position) clip: vec4<f32>, @location(0) uv: vec2<f32>, @location(1) color: vec4<f32> };
+
+@vertex fn vs_fx(@location(0) p: vec3<f32>, @location(1) n: vec3<f32>, @location(2) uv: vec2<f32>,
+                 @location(3) m0: vec4<f32>, @location(4) m1: vec4<f32>, @location(5) m2: vec4<f32>, @location(6) m3: vec4<f32>,
+                 @location(7) c: vec4<f32>) -> FO {
+    let m = mat4x4<f32>(m0, m1, m2, m3);
+    var o: FO;
+    o.clip = u.view_proj * (m * vec4<f32>(p, 1.0));
+    o.uv = uv; o.color = c;
+    return o;
+}
+
+@fragment fn fs_fx(i: FO) -> @location(0) vec4<f32> {
+    let t = textureSample(t_diffuse, s_diffuse, i.uv);
+    let lum = max(t.r, max(t.g, t.b));
+    let op = clamp(clamp(i.color.a, 0.0, 1.0) * lum * t.a, 0.0, 1.0);
+    let e = vec3<f32>(1.0) - exp(-max(i.color.rgb, vec3<f32>(0.0)));
+    return vec4<f32>(e * op, op);
+}
 "#;
+
+/// one batch of effect mesh instances: mesh key, index range, texture key ("" = white)
+pub struct FxDraw {
+    pub mesh: String,
+    pub first: u32,
+    pub count: u32,
+    pub tex: String,
+    pub inst: Instance,
+}
 
 #[repr(C)]
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
@@ -117,6 +148,11 @@ pub struct Viewport {
     sphere: (wgpu::Buffer, wgpu::Buffer, u32),
     mesh: Option<(wgpu::Buffer, wgpu::Buffer, u32, usize)>,
     inst_buf: Option<(wgpu::Buffer, usize)>,
+    fx: wgpu::RenderPipeline,
+    fx_meshes: std::collections::HashMap<String, (wgpu::Buffer, wgpu::Buffer, wgpu::Buffer)>,
+    fx_tex: std::collections::HashMap<String, wgpu::BindGroup>,
+    fx_white: Option<wgpu::BindGroup>,
+    fx_buf: Option<(wgpu::Buffer, usize)>,
     target: Option<(wgpu::Texture, wgpu::TextureView, wgpu::TextureView, [u32; 2])>,
     pub tex_id: Option<egui::TextureId>,
 }
@@ -167,6 +203,11 @@ const UV: wgpu::VertexBufferLayout<'static> = wgpu::VertexBufferLayout {
     array_stride: 8,
     step_mode: wgpu::VertexStepMode::Vertex,
     attributes: &wgpu::vertex_attr_array![2 => Float32x2],
+};
+const FXINST: wgpu::VertexBufferLayout<'static> = wgpu::VertexBufferLayout {
+    array_stride: 80,
+    step_mode: wgpu::VertexStepMode::Instance,
+    attributes: &wgpu::vertex_attr_array![3 => Float32x4, 4 => Float32x4, 5 => Float32x4, 6 => Float32x4, 7 => Float32x4],
 };
 const INST: wgpu::VertexBufferLayout<'static> = wgpu::VertexBufferLayout {
     array_stride: 80,
@@ -260,6 +301,37 @@ impl Viewport {
         let solid = pipe("vs_solid", "fs_main", &layout, &[VERT], false);
         let inst = pipe("vs_inst", "fs_main", &layout, &[VERT, INST], true);
         let tex = pipe("vs_tex", "fs_tex", &tlayout, &[VERT, UV], false);
+        let fx = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("fx"),
+            layout: Some(&tlayout),
+            vertex: wgpu::VertexState {
+                module: &module,
+                entry_point: Some("vs_fx"),
+                compilation_options: Default::default(),
+                buffers: &[VERT, UV, FXINST],
+            },
+            primitive: wgpu::PrimitiveState { cull_mode: None, ..Default::default() },
+            depth_stencil: Some(wgpu::DepthStencilState {
+                format: DEPTH,
+                depth_write_enabled: Some(false),
+                depth_compare: Some(wgpu::CompareFunction::Less),
+                stencil: Default::default(),
+                bias: Default::default(),
+            }),
+            multisample: Default::default(),
+            fragment: Some(wgpu::FragmentState {
+                module: &module,
+                entry_point: Some("fs_fx"),
+                compilation_options: Default::default(),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format: COLOR,
+                    blend: Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+            }),
+            multiview_mask: None,
+            cache: None,
+        });
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
             label: Some("diffuse"),
             address_mode_u: wgpu::AddressMode::Repeat,
@@ -303,6 +375,11 @@ impl Viewport {
             uv: None,
             parts: Vec::new(),
             inst,
+            fx,
+            fx_meshes: Default::default(),
+            fx_tex: Default::default(),
+            fx_white: None,
+            fx_buf: None,
             bgl,
             floor,
             sphere,
@@ -346,8 +423,11 @@ impl Viewport {
         let grey = crate::import::Image { w: 1, h: 1, rgba: vec![184, 179, 173, 255] };
         self.parts = parts
             .iter()
-            .map(|&(first, count, img)| {
-                let img = img.unwrap_or(&grey);
+            .map(|&(first, count, img)| Part { first, count, bind: self.texture_bind(device, queue, img.unwrap_or(&grey)) })
+            .collect();
+    }
+
+    fn texture_bind(&self, device: &wgpu::Device, queue: &wgpu::Queue, img: &crate::import::Image) -> wgpu::BindGroup {
                 let size = wgpu::Extent3d { width: img.w, height: img.h, depth_or_array_layers: 1 };
                 let t = device.create_texture(&wgpu::TextureDescriptor {
                     label: Some("diffuse"),
@@ -366,17 +446,40 @@ impl Viewport {
                     size,
                 );
                 let view = t.create_view(&Default::default());
-                let bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                device.create_bind_group(&wgpu::BindGroupDescriptor {
                     label: None,
                     layout: &self.tbgl,
                     entries: &[
                         wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&view) },
                         wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Sampler(&self.sampler) },
                     ],
-                });
-                Part { first, count, bind }
-            })
-            .collect();
+                })
+    }
+
+    pub fn has_fx_mesh(&self, key: &str) -> bool {
+        self.fx_meshes.contains_key(key)
+    }
+
+    pub fn add_fx_mesh(&mut self, device: &wgpu::Device, key: &str, verts: &[[f32; 6]], uvs: &[[f32; 2]], indices: &[u32]) {
+        let mk = |label, contents: &[u8], usage| device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: Some(label), contents, usage });
+        let uvs: Vec<[f32; 2]> = if uvs.len() == verts.len() { uvs.to_vec() } else { vec![[0.0; 2]; verts.len()] };
+        self.fx_meshes.insert(
+            key.to_string(),
+            (
+                mk("fx mesh", bytemuck::cast_slice(verts), wgpu::BufferUsages::VERTEX),
+                mk("fx uv", bytemuck::cast_slice(&uvs), wgpu::BufferUsages::VERTEX),
+                mk("fx idx", bytemuck::cast_slice(indices), wgpu::BufferUsages::INDEX),
+            ),
+        );
+    }
+
+    pub fn has_fx_tex(&self, key: &str) -> bool {
+        self.fx_tex.contains_key(key)
+    }
+
+    pub fn add_fx_tex(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, key: &str, img: &crate::import::Image) {
+        let b = self.texture_bind(device, queue, img);
+        self.fx_tex.insert(key.to_string(), b);
     }
 
     pub fn update_mesh(&self, queue: &wgpu::Queue, verts: &[[f32; 6]]) {
@@ -394,6 +497,7 @@ impl Viewport {
         size: [u32; 2],
         view_proj: Mat4,
         spheres: &[Instance],
+        fx: &[FxDraw],
     ) -> egui::TextureId {
         let (device, queue) = (&rs.device, &rs.queue);
         let size = [size[0].max(16), size[1].max(16)];
@@ -444,6 +548,26 @@ impl Viewport {
             }
             queue.write_buffer(&self.inst_buf.as_ref().unwrap().0, 0, bytemuck::cast_slice(spheres));
         }
+        if !fx.is_empty() {
+            if self.fx_white.is_none() {
+                let white = crate::import::Image { w: 1, h: 1, rgba: vec![255; 4] };
+                self.fx_white = Some(self.texture_bind(device, queue, &white));
+            }
+            let need = fx.len();
+            if self.fx_buf.as_ref().map(|b| b.1 < need).unwrap_or(true) {
+                self.fx_buf = Some((
+                    device.create_buffer(&wgpu::BufferDescriptor {
+                        label: Some("fx instances"),
+                        size: (need.next_power_of_two().max(64) * std::mem::size_of::<Instance>()) as u64,
+                        usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+                        mapped_at_creation: false,
+                    }),
+                    need.next_power_of_two().max(64),
+                ));
+            }
+            let inst: Vec<Instance> = fx.iter().map(|d| d.inst).collect();
+            queue.write_buffer(&self.fx_buf.as_ref().unwrap().0, 0, bytemuck::cast_slice(&inst));
+        }
         let (_, cv, dv, _) = self.target.as_ref().unwrap();
         let mut enc = device.create_command_encoder(&Default::default());
         {
@@ -492,6 +616,29 @@ impl Viewport {
                 pass.set_vertex_buffer(1, self.inst_buf.as_ref().unwrap().0.slice(..));
                 pass.set_index_buffer(self.sphere.1.slice(..), wgpu::IndexFormat::Uint32);
                 pass.draw_indexed(0..self.sphere.2, 0, 0..spheres.len() as u32);
+            }
+            if !fx.is_empty() {
+                pass.set_pipeline(&self.fx);
+                pass.set_bind_group(0, &self.u_inst.bind, &[]);
+                pass.set_vertex_buffer(2, self.fx_buf.as_ref().unwrap().0.slice(..));
+                // consecutive draws of the same mesh range and texture go in one instanced call
+                let mut i = 0;
+                while i < fx.len() {
+                    let d = &fx[i];
+                    let mut j = i + 1;
+                    while j < fx.len() && fx[j].mesh == d.mesh && fx[j].first == d.first && fx[j].count == d.count && fx[j].tex == d.tex {
+                        j += 1;
+                    }
+                    if let Some((vb, uvb, ib)) = self.fx_meshes.get(&d.mesh) {
+                        let bind = self.fx_tex.get(&d.tex).or(self.fx_white.as_ref()).unwrap();
+                        pass.set_bind_group(1, bind, &[]);
+                        pass.set_vertex_buffer(0, vb.slice(..));
+                        pass.set_vertex_buffer(1, uvb.slice(..));
+                        pass.set_index_buffer(ib.slice(..), wgpu::IndexFormat::Uint32);
+                        pass.draw_indexed(d.first..d.first + d.count, 0, i as u32..j as u32);
+                    }
+                    i = j;
+                }
             }
         }
         queue.submit([enc.finish()]);

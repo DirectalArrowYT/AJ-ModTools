@@ -384,11 +384,13 @@ fn fx(a: &[&str]) -> Result<()> {
     let mut path = None;
     let mut dis = false;
     let mut sim_frames = 0usize;
+    let mut assets = false;
     let mut it = a.iter();
     while let Some(x) = it.next() {
         match *x {
             "--paks" => fm.paks = Some(PathBuf::from(it.next().context("--paks <dir>")?)),
             "--disasm" => dis = true,
+            "--assets" => assets = true,
             "--sim" => sim_frames = it.next().context("--sim <frames>")?.parse()?,
             p => path = Some(p.trim_end_matches(".uasset").to_string()),
         }
@@ -420,6 +422,33 @@ fn fx(a: &[&str]) -> Result<()> {
     }
     if bad > 0 {
         bail!("{bad} scripts did not decode");
+    }
+    if assets {
+        let a = crate::fx::load_assets(&fm, &sys);
+        for (m, me) in &a.meshes {
+            match me {
+                Some(me) => {
+                    let (mut lo, mut hi) = ([f32::MAX; 3], [f32::MIN; 3]);
+                    for v in &me.verts {
+                        for k in 0..3 {
+                            lo[k] = lo[k].min(v[k]);
+                            hi[k] = hi[k].max(v[k]);
+                        }
+                    }
+                    println!("mesh {m}: {} verts, bounds {lo:.0?} .. {hi:.0?}, sections {:?}", me.verts.len(), me.sections);
+                }
+                None => println!("mesh {m}: failed"),
+            }
+        }
+        for (m, t) in &a.material_tex {
+            println!("material {m} -> {}", t.as_deref().unwrap_or("(none)"));
+        }
+        for m in &a.skipped {
+            println!("skipped (distortion) {m}");
+        }
+        for n in &a.notes {
+            println!("note: {n}");
+        }
     }
     if sim_frames > 0 {
         let sys = std::sync::Arc::new(sys);

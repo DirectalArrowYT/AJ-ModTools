@@ -493,7 +493,7 @@ pub fn math(op: u8, x: u32, y: u32, z: u32) -> u32 {
         71 => i(a as i32),
         72 => f(ia as f32),
         73 => mask(a > 0.0),
-        74 => (1.0f32.to_bits() & x),
+        74 => 1.0f32.to_bits() & x,
         75 => mask(ia > 0),
         76 => 1 & x,
         95 => f(half_to_f32(x as u16)),

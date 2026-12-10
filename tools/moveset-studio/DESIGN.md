@@ -257,7 +257,21 @@ Both are 9 emitters, **all CPU**, all mesh renderers. So the sweep runs on the g
 - `--fx <path> [--paks <dir>] [--disasm] [--sim N]` headless; the Effects panel lists a notify's system.
 - Mod effects: `--paks` takes a folder of vanilla paks plus the mod's (hardlinks); e.g. `D:/AJTools/aj-layer-altafo`.
 
-Not yet: drawing the particles in the viewport (meshes + materials), Cascade, GPU emitters, the editor.
+- `fx.rs` draws effect notifies in the viewport (toggle "effects"). Per notify one `FxRun`: the simulation stepped at
+  1/60 s from the notify's start and kept per frame, so scrubbing (forwards or back) shows the same frames. The owner
+  is the notify's component: socket (posed at that moment) * `LocationOffset`/`RotationOffset`/`RelativeScale3D`, and
+  it stops following after `DetachOnTimeElapsed`. Local-space emitters are drawn in the component's space. A run is
+  keyed by fighter, move, notify, timing and props, so a retime gives a fresh run.
+- Mesh renderers: meshes exported with fmcli (`<cache>/fx/<layer>/<name>.export`), particle transform
+  T(Position) R(MeshOrientation) R(entry) S(Scale * entry scale). Entries with scale 0 are skipped (Alt AFO's hidden
+  slashes). Only the first mesh of a renderer is used (no MeshIndex yet).
+- Materials are a stand-in until phase 3: the MI chain's main texture (`texture`, `Main Grayscale Texture`, ...) as
+  opacity, particle colour as emission (1 - exp(-c)), premultiplied blend; distortion/refraction materials skipped.
+  No UV scroll, tiling, masks or dynamic parameters, so the sweep's ring meshes draw whole where the game shows an arc.
+- `--fx <path> --assets` lists the meshes (bounds) and the texture picked per material. `MS_AUTOSHOT_CAM=yaw,pitch,
+  dist,z` sets the autoshot camera.
+
+Not yet: real materials (phase 3), sprite/ribbon renderers, Cascade, GPU emitters, the editor; no in-game side by side.
 
 ## 10. Phases
 

@@ -292,3 +292,15 @@ pub fn effect_json(fm: &Fmcli, game_path: &str) -> Result<PathBuf> {
     }
     find_files(&d, ".json").next().with_context(|| format!("{game_path}: no json (not in the paks?)"))
 }
+
+/// an effect's mesh or texture exported (`--mesh ueformat`, textures as png), lazily, cached per paks layer:
+/// <cache>/fx/<layer>/<name>.export/...
+pub fn effect_export(fm: &Fmcli, game_path: &str) -> Result<PathBuf> {
+    let layer = fm.paks.as_ref().and_then(|p| p.file_name()).map(|n| n.to_string_lossy().into_owned()).unwrap_or("vanilla".into());
+    let d = fm.cache.join("fx").join(layer).join(format!("{}.export", slug(game_path)));
+    if !has_files(&d) {
+        let ds = d.to_string_lossy().into_owned();
+        fm.run(&["export", &format!("{}.uasset", game_to_pak(game_path)), "-o", ds.as_str(), "--mesh", "ueformat"])?;
+    }
+    Ok(d)
+}

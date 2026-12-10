@@ -6,6 +6,7 @@ mod data;
 mod png;
 mod project;
 mod import;
+mod fx;
 mod niagara;
 mod niagara_sim;
 mod vvm;
@@ -16,10 +17,10 @@ mod ueformat;
 
 use data::{Attack, Montage, Notify, Segment};
 use egui::{Color32, Sense, Stroke};
-use glam::Vec4;
+use glam::{Mat4, Vec4};
 use import::Fmcli;
 use project::{Project, Seg, Terms};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::Arc;
@@ -72,7 +73,7 @@ enum Grab {
 
 enum Msg {
     Log(String),
-    Effect(String, Result<Arc<niagara::System>, String>),
+    Effect(String, Result<(Arc<niagara::System>, Arc<fx::FxAssets>), String>),
     Fighter(anyhow::Result<Fighter>),
     Move(anyhow::Result<Move>),
     Export(anyhow::Result<(PathBuf, String)>),
@@ -81,7 +82,7 @@ enum Msg {
 /// an effect system the Effects panel has loaded (or is loading)
 enum FxEntry {
     Loading,
-    Ready(Arc<niagara::System>),
+    Ready(Arc<niagara::System>, Arc<fx::FxAssets>),
     Failed(String),
 }
 
@@ -107,6 +108,9 @@ struct App {
     skinned: Vec<[f32; 6]>,
     mesh_for: String,
     show_hitboxes: bool,
+    show_effects: bool,
+    /// effect notifies' simulation runs, keyed by fighter, move, notify and its timing/props
+    fx_runs: HashMap<String, fx::FxRun>,
     project: Project,
     project_dir: String,
     dirty: bool,
@@ -372,6 +376,8 @@ impl App {
             skinned: Vec::new(),
             mesh_for: String::new(),
             show_hitboxes: true,
+            show_effects: true,
+            fx_runs: HashMap::new(),
             project_dir: default_project_dir().to_string_lossy().into_owned(),
             project: Project::open_or_new(&default_project_dir()).expect("project"),
             dirty: false,
@@ -449,7 +455,7 @@ impl App {
             match m {
                 Msg::Log(s) => self.status = s,
                 Msg::Effect(p, r) => {
-                    self.effects.insert(p, r.map(FxEntry::Ready).unwrap_or_else(FxEntry::Failed));
+                    self.effects.insert(p, r.map(|(s, a)| FxEntry::Ready(s, a)).unwrap_or_else(FxEntry::Failed));
                 }
                 Msg::Fighter(r) => {
                     self.busy = false;
@@ -903,6 +909,8 @@ impl App {
             }
             ui.add(egui::Slider::new(&mut self.rate, 0.05..=2.0).text("rate"));
             ui.checkbox(&mut self.show_hitboxes, "hitboxes");
+            ui.checkbox(&mut self.show_effects, "effects")
+                .on_hover_text("draw effect notifies' particles (Niagara CPU emitters, mesh renderers; materials approximate)");
             ui.checkbox(&mut self.tl_advanced, "Advanced")
                 .on_hover_text("show every notify as its own row, including engine bookkeeping (sections, anim end, camera)");
             ui.label(format!(
@@ -1140,15 +1148,11 @@ impl App {
         // pose
         let mut pose = f.skel.bind_global.clone();
         let mut spheres = Vec::new();
+        let mut fx_draws = Vec::new();
         if let Some(m) = &self.mv {
-            if let Some(ci) = m.clips.iter().position(|c| {
-                self.t >= c.seg.start_pos && self.t < c.seg.start_pos + c.seg.len()
-            }).or(if m.clips.is_empty() { None } else { Some(m.clips.len() - 1) }) {
-                let c = &m.clips[ci];
-                if let Some((a, map)) = &c.anim {
-                    let ct = c.seg.clip_time(self.t.min(c.seg.start_pos + c.seg.len()));
-                    pose = f.skel.pose(Some((a, map)), ct * a.fps);
-                }
+            pose = pose_at(&f, m, self.t);
+            if self.show_effects {
+                fx_draws = Self::effect_draws(&mut self.effects, &mut self.fx_runs, &self.fm, &self.tx, ui.ctx(), &f, m, self.t, vp, rs);
             }
             if self.show_hitboxes {
                 let open = m.montage.hit_open(self.t);
@@ -1166,7 +1170,7 @@ impl App {
         let ppp = ui.ctx().pixels_per_point();
         let px = [(size.x * ppp) as u32, (size.y * ppp) as u32];
         let vpm = self.cam.view_proj(size.x / size.y.max(1.0));
-        let id = vp.render(rs, px, vpm, &spheres);
+        let id = vp.render(rs, px, vpm, &spheres, &fx_draws);
         let resp = ui.add(egui::Image::new(egui::load::SizedTexture::new(id, size)).sense(Sense::click_and_drag()));
         if resp.dragged_by(egui::PointerButton::Primary) {
             let d = resp.drag_delta();
@@ -1218,6 +1222,16 @@ impl App {
             return;
         }
         self.t = t;
+        // MS_AUTOSHOT_CAM=yaw,pitch,dist,target z
+        if let Some(c) = std::env::var("MS_AUTOSHOT_CAM").ok() {
+            let v: Vec<f32> = c.split(',').filter_map(|x| x.trim().parse().ok()).collect();
+            if v.len() == 4 {
+                self.cam.yaw = v[0];
+                self.cam.pitch = v[1];
+                self.cam.dist = v[2];
+                self.cam.target.z = v[3];
+            }
+        }
         // MS_AUTOSHOT_NOTIFY=<n>: also select the move's notify n (as the timeline lists them), e.g. to show its effect
         if let Some(i) = std::env::var("MS_AUTOSHOT_NOTIFY").ok().and_then(|v| v.parse().ok()) {
             self.selected = Some(i);
@@ -1234,6 +1248,76 @@ impl App {
 }
 
 impl App {
+    /// the effect notifies playing at montage time t, simulated from their start and drawn as mesh instances
+    #[allow(clippy::too_many_arguments)]
+    fn effect_draws(
+        effects: &mut BTreeMap<String, FxEntry>,
+        runs: &mut HashMap<String, fx::FxRun>,
+        fm: &Fmcli,
+        tx: &Sender<Msg>,
+        ctx: &egui::Context,
+        f: &Fighter,
+        m: &Move,
+        t: f32,
+        vp: &mut render::Viewport,
+        rs: &egui_wgpu::RenderState,
+    ) -> Vec<render::FxDraw> {
+        let mut out = Vec::new();
+        let mut insts = Vec::new();
+        for (i, n) in m.notifies.iter().enumerate() {
+            if n.removed || t < n.t {
+                continue;
+            }
+            let Some(("Niagara", path)) = data::effect_of(&n.props) else { continue };
+            let (sys, assets) = match effects.get(&path) {
+                None => {
+                    Self::load_effect(effects, fm, tx, ctx, &path);
+                    continue;
+                }
+                Some(FxEntry::Ready(s, a)) => (s.clone(), a.clone()),
+                _ => continue,
+            };
+            let key = format!("{}|{}|{}|{i}|{}|{}", f.pl, m.attack, m.anim, n.t, n.props);
+            let run = runs.entry(key).or_insert_with(|| fx::FxRun::new(sys, fx::Attach::of(&n.props)));
+            let k = ((t - n.t) * fx::FPS).floor() as usize;
+            let attach = run.attach.clone();
+            run.advance(k, &|s| {
+                let pose = pose_at(f, m, n.t + s);
+                let socket = f.skel.locate(&pose, &attach.socket).unwrap_or(Mat4::IDENTITY);
+                attach.component(socket)
+            });
+            let from = insts.len();
+            run.draw(k, &assets, &mut insts);
+            // upload what this frame needs
+            for d in &insts[from..] {
+                if !vp.has_fx_mesh(&d.mesh) {
+                    if let Some(Some(me)) = assets.meshes.get(&d.mesh) {
+                        vp.add_fx_mesh(&rs.device, &d.mesh, &me.verts, &me.uvs, &me.indices);
+                    }
+                }
+            }
+            for d in insts.drain(from..) {
+                let Some(Some(me)) = assets.meshes.get(&d.mesh) else { continue };
+                let (first, count) = me.sections.get(d.section).map(|s| (s.0, s.1)).unwrap_or((0, me.indices.len() as u32));
+                let tex = assets.material_tex.get(&d.material).cloned().flatten().unwrap_or_default();
+                if !tex.is_empty() && !vp.has_fx_tex(&tex) {
+                    if let Some(img) = assets.textures.get(&tex) {
+                        vp.add_fx_tex(&rs.device, &rs.queue, &tex, img);
+                    }
+                }
+                out.push(render::FxDraw {
+                    mesh: d.mesh,
+                    first,
+                    count,
+                    tex,
+                    inst: render::Instance { model: d.model.to_cols_array_2d(), color: d.color },
+                });
+            }
+        }
+        // keep the effect's draw order but group equal batches of one emitter together
+        out
+    }
+
     fn load_effect(effects: &mut BTreeMap<String, FxEntry>, fm: &Fmcli, tx: &Sender<Msg>, ctx: &egui::Context, path: &str) {
         effects.insert(path.to_string(), FxEntry::Loading);
         let (fm, tx, ctx, path) = (fm.clone(), tx.clone(), ctx.clone(), path.to_string());
@@ -1243,7 +1327,8 @@ impl App {
                 .and_then(|s| {
                     // decode every script now, so a bad one shows up in the panel
                     niagara_sim::Sim::new(Arc::new(s.clone()), 1)?;
-                    Ok(Arc::new(s))
+                    let assets = fx::load_assets(&fm, &s);
+                    Ok((Arc::new(s), Arc::new(assets)))
                 })
                 .map_err(|e| format!("{e:#}"));
             let _ = tx.send(Msg::Effect(path, r));
@@ -1277,7 +1362,21 @@ impl App {
                     effects.remove(path);
                 }
             }
-            Some(FxEntry::Ready(sys)) => {
+            Some(FxEntry::Ready(sys, assets)) => {
+                let assets = assets.clone();
+                ui.label(
+                    egui::RichText::new(format!(
+                        "viewport: {} meshes, {} textures (approximate materials){}",
+                        assets.meshes.values().filter(|m| m.is_some()).count(),
+                        assets.textures.len(),
+                        if assets.skipped.is_empty() { String::new() } else { format!("; {} distortion materials not drawn", assets.skipped.len()) }
+                    ))
+                    .weak()
+                    .size(11.0),
+                );
+                for n in &assets.notes {
+                    ui.colored_label(Color32::YELLOW, egui::RichText::new(n).size(11.0));
+                }
                 let sys = sys.clone();
                 let cpu = sys.emitters.iter().filter(|e| e.cpu).count();
                 ui.label(format!("{} emitters: {cpu} CPU (game bytecode), {} GPU (approximated)", sys.emitters.len(), sys.emitters.len() - cpu));
@@ -1527,4 +1626,20 @@ fn timing_for(m: &Move, i: usize, to: Option<(f32, f32)>) -> Option<project::Tim
         new,
         removed: n.removed,
     })
+}
+
+/// the fighter's global bone transforms at montage time t of a move
+fn pose_at(f: &Fighter, m: &Move, t: f32) -> Vec<Mat4> {
+    let ci = m
+        .clips
+        .iter()
+        .position(|c| t >= c.seg.start_pos && t < c.seg.start_pos + c.seg.len())
+        .or(if m.clips.is_empty() { None } else { Some(m.clips.len() - 1) });
+    if let Some(c) = ci.map(|ci| &m.clips[ci]) {
+        if let Some((a, map)) = &c.anim {
+            let ct = c.seg.clip_time(t.min(c.seg.start_pos + c.seg.len()));
+            return f.skel.pose(Some((a, map)), ct * a.fps);
+        }
+    }
+    f.skel.bind_global.clone()
 }
