@@ -1,6 +1,7 @@
 //! Reads the user's own game through fmcli (FModel's headless CLI) into a local cache.
 //! Nothing is written to the game folder. The cache is per fighter: <cache>/<PlNN>/...
 
+use std::collections::HashMap;
 use anyhow::{bail, Context, Result};
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -24,7 +25,14 @@ impl Fmcli {
         let cache = std::env::var_os("MS_CACHE")
             .map(PathBuf::from)
             .unwrap_or_else(|| dirs::cache_dir().unwrap_or_else(|| ".".into()).join("moveset-studio"));
-        Fmcli { exe, game: "aj".into(), cache, mem_max: "6G".into(), paks: None }
+        // MS_LAYER: a Paks folder (vanilla + a mod's paks, hardlinked) to read instead of the game's
+        let paks = std::env::var_os("MS_LAYER").map(PathBuf::from).filter(|p| !p.as_os_str().is_empty());
+        Fmcli { exe, game: "aj".into(), cache, mem_max: "6G".into(), paks }
+    }
+
+    /// the Paks layer's name (its folder name), None for the game's own Paks
+    pub fn layer(&self) -> Option<String> {
+        self.paks.as_ref().and_then(|p| p.file_name()).map(|n| n.to_string_lossy().into_owned())
     }
 
     fn run(&self, args: &[&str]) -> Result<String> {
@@ -47,8 +55,12 @@ impl Fmcli {
         Ok(String::from_utf8_lossy(&out.stdout).into_owned())
     }
 
+    /// a fighter's cache: <cache>/<pl> for the game's Paks, <cache>/layer-<name>/<pl> for a layer
     pub fn dir(&self, pl: &str) -> PathBuf {
-        self.cache.join(pl)
+        match self.layer() {
+            Some(l) => self.cache.join(format!("layer-{l}")).join(pl),
+            None => self.cache.join(pl),
+        }
     }
 
     /// `kind` (raw/json/export) of `glob` into <cache>/<pl>/<sub>, skipped when already there
@@ -139,10 +151,34 @@ pub fn import_fighter(fm: &Fmcli, pl: &str, force: bool, log: &dyn Fn(String)) -
                 log(format!("{pl}: no body of its own, using {b}'s"));
                 body(b)
             })
+            .or_else(|| {
+                // a mod's clone (Alt AFO, Pl170) plays another fighter's animations: use the body of the fighter its
+                // anim table borrows most from (Pl00 is the shared set); MS_BODY=PlNN overrides
+                let b = std::env::var("MS_BODY").ok().or_else(|| borrowed_from(&fm.dir(pl).join("table"), pl))?;
+                log(format!("{pl}: no body of its own, using {b}'s (its anim table plays {b}'s animations)"));
+                body(&b)
+            })
             .context("no skeletal mesh found")?;
         fm.export(pl, "export", &path, "mesh", true)?;
     }
     Ok(())
+}
+
+/// the fighter (not Pl00, not `pl`) whose /PlNN/Animation/ paths an anim table names most
+fn borrowed_from(table: &Path, pl: &str) -> Option<String> {
+    let mut n: HashMap<String, usize> = HashMap::new();
+    for f in find_files(table, ".json") {
+        let s = std::fs::read_to_string(f).ok()?;
+        for (i, _) in s.match_indices("/Animation/") {
+            let head = &s[..i];
+            let Some(k) = head.rfind("/Pl") else { continue };
+            let who = &head[k + 1..];
+            if who.len() > 2 && who[2..].chars().all(|c| c.is_ascii_digit()) && who != "Pl00" && who != pl {
+                *n.entry(who.to_string()).or_default() += 1;
+            }
+        }
+    }
+    n.into_iter().max_by_key(|x| x.1).map(|x| x.0)
 }
 
 /// a montage's json (lazy, per montage)

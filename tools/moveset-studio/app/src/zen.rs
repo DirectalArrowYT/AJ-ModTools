@@ -68,7 +68,7 @@ impl ZenTools {
     }
 }
 
-fn run(cmd: &mut Command) -> Result<String> {
+pub(crate) fn run(cmd: &mut Command) -> Result<String> {
     let out = cmd.output().with_context(|| format!("run {cmd:?}"))?;
     let text = String::from_utf8_lossy(&out.stdout).into_owned() + &String::from_utf8_lossy(&out.stderr);
     if !out.status.success() {
@@ -78,15 +78,16 @@ fn run(cmd: &mut Command) -> Result<String> {
 }
 
 /// /Game/Character/X/AM_y -> (Character/X/AM_y, HeroGame/Content/Character/X/AM_y.uasset)
-fn rel(montage: &str) -> Result<(String, PathBuf)> {
+pub(crate) fn rel(montage: &str) -> Result<(String, PathBuf)> {
     let r = montage.strip_prefix("/Game/").with_context(|| format!("not a /Game path: {montage}"))?;
     Ok((r.to_string(), Path::new("HeroGame/Content").join(format!("{r}.uasset"))))
 }
 
 /// the game's montage as a legacy asset, cached under <cache>/legacy (extracted once)
-fn legacy(z: &ZenTools, cache: &Path, montage: &str) -> Result<PathBuf> {
+pub(crate) fn legacy(z: &ZenTools, cache: &Path, montage: &str) -> Result<PathBuf> {
     let (r, file) = rel(montage)?;
-    let root = cache.join("legacy");
+    // per Paks folder: a layer's packages differ from the game's
+    let root = cache.join("legacy").join(z.paks.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "paks".into()));
     let p = root.join(&file);
     if !p.is_file() {
         run(Command::new(&z.retoc)
@@ -101,19 +102,19 @@ fn legacy(z: &ZenTools, cache: &Path, montage: &str) -> Result<PathBuf> {
     Ok(p)
 }
 
-fn tojson(z: &ZenTools, asset: &Path, json: &Path) -> Result<Value> {
+pub(crate) fn tojson(z: &ZenTools, asset: &Path, json: &Path) -> Result<Value> {
     run(Command::new(&z.uatool).arg("tojson").arg(asset).arg(json)).context("uatool tojson")?;
     Ok(serde_json::from_str(&std::fs::read_to_string(json)?)?)
 }
 
 // UAssetAPI property lists: [{"Name": .., "Value": ..}, ..]
-fn prop<'a>(list: &'a Value, name: &str) -> Option<&'a Value> {
+pub(crate) fn prop<'a>(list: &'a Value, name: &str) -> Option<&'a Value> {
     list.as_array()?.iter().find(|p| p["Name"] == name)
 }
-fn prop_mut<'a>(list: &'a mut Value, name: &str) -> Option<&'a mut Value> {
+pub(crate) fn prop_mut<'a>(list: &'a mut Value, name: &str) -> Option<&'a mut Value> {
     list.as_array_mut()?.iter_mut().find(|p| p["Name"] == name)
 }
-fn num(v: &Value) -> f64 {
+pub(crate) fn num(v: &Value) -> f64 {
     match v {
         Value::Number(n) => n.as_f64().unwrap_or(0.0),
         Value::String(s) => s.trim_start_matches('+').parse().unwrap_or(0.0),
@@ -121,7 +122,7 @@ fn num(v: &Value) -> f64 {
     }
 }
 /// UAssetAPI writes zero floats as "+0"
-fn fl(x: f64) -> Value {
+pub(crate) fn fl(x: f64) -> Value {
     if x.abs() < 1e-7 {
         Value::String("+0".into())
     } else {
@@ -280,7 +281,7 @@ fn package_imports(j: &Value) -> Vec<String> {
         .collect()
 }
 
-fn write_asset(z: &ZenTools, work: &Path, content: &Path, pkg: &str, mut j: Value) -> Result<()> {
+pub(crate) fn write_asset(z: &ZenTools, work: &Path, content: &Path, pkg: &str, mut j: Value) -> Result<()> {
     // retoc to-zen drops names past this count
     j["NamesReferencedFromExportDataCount"] = serde_json::json!(j["NameMap"].as_array().map(|a| a.len()).unwrap_or(0));
     let short = pkg.rsplit('/').next().unwrap_or(pkg);
@@ -296,7 +297,7 @@ fn write_asset(z: &ZenTools, work: &Path, content: &Path, pkg: &str, mut j: Valu
 /// Montage notifies are edited in the montage. Clip notifies are edited in a copy of the clip under
 /// <montage dir>/MovesetStudio/<montage>/, and the montage is pointed at that copy, so the game's clip
 /// (which other montages and fighters may share) stays as it is.
-pub fn export(p: &Project, z: &ZenTools, cache: &Path, name: &str, log: &dyn Fn(String)) -> Result<(PathBuf, String)> {
+pub fn export(p: &Project, fm: &crate::import::Fmcli, z: &ZenTools, cache: &Path, name: &str, log: &dyn Fn(String)) -> Result<(PathBuf, String)> {
     let work = p.dir.join("zen");
     let _ = std::fs::remove_dir_all(&work);
     let content = work.join("content");
@@ -342,6 +343,11 @@ pub fn export(p: &Project, z: &ZenTools, cache: &Path, name: &str, log: &dyn Fn(
             }
         }
     }
+    // effect edits: systems patched in their cooked bytes, material instances through UAssetAPI (fxexport.rs)
+    let written = crate::fxexport::write(&p.fx, fm, z, cache, &work, &content, log)?;
+    for w in &written {
+        report.push_str(&w.report);
+    }
     let utoc = outd.join(format!("zzz_{name}_P.utoc"));
     for ext in ["utoc", "ucas", "pak"] {
         let _ = std::fs::remove_file(utoc.with_extension(ext));
@@ -384,7 +390,14 @@ pub fn export(p: &Project, z: &ZenTools, cache: &Path, name: &str, log: &dyn Fn(
             bail!("{short}: container lost the import {miss}");
         }
     }
-    report.push_str(&format!("checked {} package(s) read back exactly\n{} montage(s) in {}\n", expect.len(), by.len(), utoc.display()));
+    report.push_str(&crate::fxexport::check(&written, &back)?);
+    report.push_str(&format!(
+        "checked {} package(s) read back exactly\n{} montage(s), {} effect package(s) in {}\n",
+        expect.len() + written.len(),
+        by.len(),
+        written.len(),
+        utoc.display()
+    ));
     Ok((utoc, report))
 }
 

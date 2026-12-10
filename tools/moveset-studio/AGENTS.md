@@ -12,8 +12,10 @@ same files the app opens, so the user can open your project in the GUI and see e
 ```bash
 cd AJ-ModTools/tools/moveset-studio/app
 cargo build --release                      # binary: target/release/moveset-studio
-../uatool/build.sh                         # only for timing edits: tools/bin/uatool (needs .NET 10 SDK)
-cargo install --git https://github.com/trumank/retoc retoc_cli --root ../..   # only for timing edits: tools/bin/retoc
+../uatool/build.sh                         # only for timing/effect edits: tools/bin/uatool (needs .NET 10 SDK)
+cargo install --locked --git https://github.com/trumank/retoc retoc_cli --root ../..   # timing/effect edits: tools/bin/retoc
+                                           # (--locked: without it a newer jmap breaks the build)
+                                           # elsewhere: set RETOC and UATOOL to the binaries
 export FMCLI=/path/to/fmcli                # FModel's headless CLI; its games.json gives the AES key and Paks path
 export MS_CACHE=/somewhere/with/space      # export cache (Linux desktop: under /mnt/OneForAll/tmp, never /tmp)
 ```
@@ -67,6 +69,25 @@ $MS --revert $P all                        # or: <file> <path>   or: time <monta
   notifies: those fire in every montage that plays the clip, so check them before hunting in the montage.
 - Export checks every DB change against vanilla, reads the pak back, converts the montage container back and
   compares every value. A non-zero exit code means it failed; the message says why.
+
+### Effects
+
+```bash
+export MS_LAYER=/path/to/aj-layer-altafo   # optional: read a mod's paks (vanilla + the mod's, hardlinked) instead of
+                                           # the game's; Pl170 and its effects then open. Caches are kept per layer.
+$MS --fx-show /Game/Effect/AFOQ2/Effect/NS_ef_AFO_Q2swing_purple_arc   # what can be edited, with base values
+$MS --fx-set $P <system> mesh Slash02 0 0 = 0 0 0                 # hide an emitter's mesh (or scale it)
+$MS --fx-set $P <system> color Slash01_4.SpawnScript.NiagaraDataInterfaceColorCurve_0 = 150 1 1 1 1 1
+                                           # hue (degrees), saturation x, value x, tint r g b; give every copy
+                                           # (spawn and update scripts each hold one) the same edit, as the GUI does
+$MS --fx-set $P <system> literal Slash01_4.SpawnScript 17 = 3.5   # a float the compiled script uses
+$MS --fx-set $P <system> mi <material instance> "Base Color" = 0.1 0.6 0.9 1
+```
+
+- Edits go in `effects.txt` and show in the GUI viewport. `--export` patches the system's cooked bytes in place (a
+  Niagara system is never re-saved through UAssetAPI) and checks the container reads back byte for byte.
+- An edit changes that package for every move that plays it. Edit a mod's own copy (Alt AFO's `AFOQ2/...`), not a
+  vanilla system shared with other fighters, until copies are supported (DESIGN 9g).
 
 ## Rules
 

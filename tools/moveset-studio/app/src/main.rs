@@ -8,6 +8,8 @@ mod project;
 mod import;
 mod dxbc;
 mod fx;
+mod fxedit;
+mod fxexport;
 mod fxmat;
 mod matshader;
 mod wgsl;
@@ -94,6 +96,8 @@ struct App {
     fm: Fmcli,
     effects: BTreeMap<String, FxEntry>,
     fmcli_path: String,
+    /// Paks layer folder ("" = the game's Paks)
+    paks_path: String,
     pl: String,
     fighters: Vec<(String, String)>,
     fighter_q: String,
@@ -115,6 +119,8 @@ struct App {
     show_effects: bool,
     /// effect notifies' simulation runs, keyed by fighter, move, notify and its timing/props
     fx_runs: HashMap<String, fx::FxRun>,
+    /// system path -> (edits hash, edited system, its assets with edited materials)
+    fx_edited: HashMap<String, (u64, Arc<niagara::System>, Arc<fx::FxAssets>)>,
     project: Project,
     project_dir: String,
     dirty: bool,
@@ -360,6 +366,7 @@ impl App {
         let fm = Fmcli::from_env();
         App {
             fmcli_path: fm.exe.to_string_lossy().into_owned(),
+            paks_path: fm.paks.as_ref().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default(),
             fm,
             pl: std::env::args().nth(1).unwrap_or_else(|| "Pl02".into()),
             fighters: Vec::new(),
@@ -382,6 +389,7 @@ impl App {
             show_hitboxes: true,
             show_effects: true,
             fx_runs: HashMap::new(),
+            fx_edited: HashMap::new(),
             project_dir: default_project_dir().to_string_lossy().into_owned(),
             project: Project::open_or_new(&default_project_dir()).expect("project"),
             dirty: false,
@@ -398,6 +406,14 @@ impl App {
 
     fn open(&mut self, ctx: &egui::Context, force: bool) {
         self.fm.exe = self.fmcli_path.clone().into();
+        let paks = Some(self.paks_path.trim()).filter(|p| !p.is_empty()).map(std::path::PathBuf::from);
+        if paks != self.fm.paks {
+            // another layer: other fighters, other effects
+            self.fm.paks = paks;
+            self.fighters.clear();
+            self.effects.clear();
+            self.fx_runs.clear();
+        }
         let (fm, pl, tx, ctx) = (self.fm.clone(), self.pl.trim().to_string(), self.tx.clone(), ctx.clone());
         self.busy = true;
         self.mv = None;
@@ -550,7 +566,7 @@ impl App {
             ui.label("Fighter");
             let ctx = ui.ctx().clone();
             if self.fighters.is_empty() {
-                self.fighters = project::fighters(&self.fm.cache);
+                self.fighters = project::fighters(&self.fm.dir(""));
             }
             let cur = self.fighters.iter().find(|(k, _)| *k == self.pl).map(|(_, n)| n.as_str()).unwrap_or("");
             let label = if cur.is_empty() { self.pl.clone() } else { format!("{cur}  ({})", self.pl) };
@@ -595,6 +611,10 @@ impl App {
             ui.separator();
             ui.label("fmcli");
             ui.add(egui::TextEdit::singleline(&mut self.fmcli_path).desired_width(260.0));
+            ui.label("Paks");
+            ui.add(egui::TextEdit::singleline(&mut self.paks_path).hint_text("game's").desired_width(180.0)).on_hover_text(
+                "read this Paks folder instead of the game's: vanilla paks plus a mod's (hardlinked), e.g. D:/AJTools/aj-layer-altafo.                  Fighters and effects then come from the mod. Press Open.",
+            );
             ui.separator();
             ui.label("Project");
             ui.add(egui::TextEdit::singleline(&mut self.project_dir).desired_width(220.0));
@@ -741,7 +761,9 @@ impl App {
                         }
                     }
                     if let Some((kind, path)) = data::effect_of(&n.props) {
-                        Self::effect_panel(&mut self.effects, &self.fm, &self.tx, ui, kind, &path);
+                        if Self::effect_panel(&mut self.effects, &self.fm, &self.tx, ui, kind, &path, &mut self.project.fx) {
+                            self.dirty = true;
+                        }
                     }
                     if !n.props.is_null() {
                         ui.add(egui::Label::new(
@@ -879,6 +901,19 @@ impl App {
                 self.project.timing.remove(i);
                 self.dirty = true;
                 self.apply_timing();
+            }
+            let mut revert_fx = None;
+            for (i, e) in self.project.fx.iter().enumerate() {
+                ui.horizontal_wrapped(|ui| {
+                    if ui.small_button("revert").clicked() {
+                        revert_fx = Some(i);
+                    }
+                    ui.label(egui::RichText::new(format!("{}  {}", import::slug(&e.system), e.describe())).monospace().size(11.0)).on_hover_text(e.line());
+                });
+            }
+            if let Some(i) = revert_fx {
+                self.project.fx.remove(i);
+                self.dirty = true;
             }
             if n == 0 {
                 ui.label(egui::RichText::new("Edit a hitbox or damage value, or drag a notify on the timeline, to start.").weak());
@@ -1156,7 +1191,7 @@ impl App {
         if let Some(m) = &self.mv {
             pose = pose_at(&f, m, self.t);
             if self.show_effects {
-                fx_draws = Self::effect_draws(&mut self.effects, &mut self.fx_runs, &self.fm, &self.tx, ui.ctx(), &f, m, self.t, vp, rs);
+                fx_draws = Self::effect_draws(&mut self.effects, &mut self.fx_runs, &mut self.fx_edited, &self.project.fx, &self.fm, &self.tx, ui.ctx(), &f, m, self.t, vp, rs);
             }
             if self.show_hitboxes {
                 let open = m.montage.hit_open(self.t);
@@ -1237,8 +1272,11 @@ impl App {
             }
         }
         // MS_AUTOSHOT_NOTIFY=<n>: also select the move's notify n (as the timeline lists them), e.g. to show its effect
-        if let Some(i) = std::env::var("MS_AUTOSHOT_NOTIFY").ok().and_then(|v| v.parse().ok()) {
-            self.selected = Some(i);
+        if let Some(v) = std::env::var("MS_AUTOSHOT_NOTIFY").ok() {
+            // a number, or text in the notify's name or properties (e.g. the effect's name)
+            self.selected = v.parse().ok().or_else(|| {
+                self.mv.as_ref()?.notifies.iter().position(|n| n.name.contains(&v) || n.props.to_string().contains(&v))
+            });
         }
         if self.effects.values().any(|e| matches!(e, FxEntry::Loading)) {
             return;
@@ -1257,6 +1295,8 @@ impl App {
     fn effect_draws(
         effects: &mut BTreeMap<String, FxEntry>,
         runs: &mut HashMap<String, fx::FxRun>,
+        edited: &mut HashMap<String, (u64, Arc<niagara::System>, Arc<fx::FxAssets>)>,
+        fx_edits: &[fxedit::FxEdit],
         fm: &Fmcli,
         tx: &Sender<Msg>,
         ctx: &egui::Context,
@@ -1281,7 +1321,37 @@ impl App {
                 Some(FxEntry::Ready(s, a)) => (s.clone(), a.clone()),
                 _ => continue,
             };
-            let key = format!("{}|{}|{}|{i}|{}|{}", f.pl, m.attack, m.anim, n.t, n.props);
+            // the project's edits to this system: an edited copy, rebuilt when they change
+            let mine: Vec<&fxedit::FxEdit> = fx_edits.iter().filter(|e| e.system == path).collect();
+            let h = if mine.is_empty() { 0 } else { fxedit::hash(&mine) };
+            let (sys, assets) = if h == 0 {
+                (sys, assets)
+            } else {
+                match edited.get(&path).filter(|x| x.0 == h) {
+                    Some(x) => (x.1.clone(), x.2.clone()),
+                    None => {
+                        let (s2, notes) = fxedit::apply(&sys, &mine);
+                        let mut a2 = (*assets).clone();
+                        a2.notes.extend(notes);
+                        for (mp, m) in a2.materials.iter_mut() {
+                            let over: Vec<(String, Vec<f32>)> = mine
+                                .iter()
+                                .filter_map(|e| match &e.target {
+                                    fxedit::Target::Mi { mi, param } if mi == mp => Some((param.clone(), e.value.clone())),
+                                    _ => None,
+                                })
+                                .collect();
+                            if let (Ok(fm), false) = (m.as_ref(), over.is_empty()) {
+                                *m = Ok(Arc::new(fm.with_params(&over)));
+                            }
+                        }
+                        let x = (h, Arc::new(s2), Arc::new(a2));
+                        edited.insert(path.clone(), x.clone());
+                        (x.1, x.2)
+                    }
+                }
+            };
+            let key = format!("{}|{}|{}|{i}|{}|{}|{h:x}", f.pl, m.attack, m.anim, n.t, n.props);
             let run = runs.entry(key).or_insert_with(|| fx::FxRun::new(sys, fx::Attach::of(&n.props)));
             let k = ((t - n.t) * fx::FPS).floor() as usize;
             let attach = run.attach.clone();
@@ -1313,11 +1383,13 @@ impl App {
                 // MS_FX_STANDIN=1: draw every material with the stand-in (to compare)
                 let standin = std::env::var_os("MS_FX_STANDIN").is_some();
                 if let (Some(Ok(fm)), false) = (assets.materials.get(&d.material), standin) {
-                    if !vp.has_fx_mat(&d.material) {
-                        vp.add_fx_mat(&rs.device, &rs.queue, &d.material, fm);
+                    let own: Vec<&&fxedit::FxEdit> = mine.iter().filter(|e| matches!(&e.target, fxedit::Target::Mi { mi, .. } if *mi == d.material)).collect();
+                    let mkey = if own.is_empty() { d.material.clone() } else { format!("{}#{:x}", d.material, fxedit::hash(&own.into_iter().copied().collect::<Vec<_>>())) };
+                    if !vp.has_fx_mat(&mkey) {
+                        vp.add_fx_mat(&rs.device, &rs.queue, &mkey, fm);
                     }
-                    if matches!(vp.fx_mat_status(&d.material), Some(Ok(()))) {
-                        mat = d.material.clone();
+                    if matches!(vp.fx_mat_status(&mkey), Some(Ok(()))) {
+                        mat = mkey;
                     }
                 }
                 out.push(render::FxDraw {
@@ -1354,13 +1426,24 @@ impl App {
     }
 
     /// what an effect notify plays: emitters (CPU/GPU), renderers, materials, the data interfaces its scripts call
-    fn effect_panel(effects: &mut BTreeMap<String, FxEntry>, fm: &Fmcli, tx: &Sender<Msg>, ui: &mut egui::Ui, kind: &str, path: &str) {
+    /// the notify's effect; true when an edit changed
+    #[allow(clippy::too_many_arguments)]
+    fn effect_panel(
+        effects: &mut BTreeMap<String, FxEntry>,
+        fm: &Fmcli,
+        tx: &Sender<Msg>,
+        ui: &mut egui::Ui,
+        kind: &str,
+        path: &str,
+        fx_edits: &mut Vec<fxedit::FxEdit>,
+    ) -> bool {
+        let mut changed = false;
         ui.separator();
         ui.strong(format!("Effect ({kind})"));
         ui.label(egui::RichText::new(path).monospace().size(11.0));
         if kind != "Niagara" {
             ui.colored_label(Color32::YELLOW, "Cascade systems are listed in a later phase");
-            return;
+            return false;
         }
         match effects.get(path) {
             None => {
@@ -1402,47 +1485,173 @@ impl App {
                 let sys = sys.clone();
                 let cpu = sys.emitters.iter().filter(|e| e.cpu).count();
                 ui.label(format!("{} emitters: {cpu} CPU (game bytecode), {} GPU (approximated)", sys.emitters.len(), sys.emitters.len() - cpu));
+                let mine = fx_edits.iter().filter(|e| e.system == path).count();
+                ui.horizontal(|ui| {
+                    ui.label(egui::RichText::new("edits show in the viewport and save with the project").weak().size(11.0));
+                    if mine > 0 && ui.button(format!("Revert {mine} edits")).clicked() {
+                        fx_edits.retain(|e| e.system != path);
+                        changed = true;
+                    }
+                });
                 for (i, e) in sys.emitters.iter().enumerate() {
                     let tag = if e.cpu { "CPU" } else { "GPU" };
                     let title = format!("{} [{tag}{}]{}", e.name, if e.local_space { ", local" } else { ", world" }, if e.enabled { "" } else { " (disabled)" });
-                    egui::CollapsingHeader::new(title).id_salt(("fx", path, i)).show(ui, |ui| {
-                        for r in &e.renderers {
+                    egui::CollapsingHeader::new(title).id_salt(("fx", path, i)).default_open(std::env::var_os("MS_FX_OPEN").is_some_and(|v| v.to_string_lossy() == e.name)).show(ui, |ui| {
+                        let mut mats: Vec<String> = Vec::new();
+                        for (ri, r) in e.renderers.iter().enumerate() {
                             ui.label(format!("{} renderer{}", r.kind, if r.enabled { "" } else { " (off)" }));
-                            for m in &r.meshes {
-                                ui.label(
-                                    egui::RichText::new(format!(
-                                        "  mesh {}  scale {:.2} {:.2} {:.2}",
-                                        import::slug(&m.mesh),
-                                        m.scale[0],
-                                        m.scale[1],
-                                        m.scale[2]
-                                    ))
-                                    .size(11.0),
-                                );
-                            }
-                            for m in &r.materials {
-                                ui.label(egui::RichText::new(format!("  material {}", import::slug(m))).size(11.0));
+                            for (mi, me) in r.meshes.iter().enumerate() {
+                                let t = fxedit::Target::Mesh { emitter: e.name.clone(), renderer: ri, entry: mi };
+                                let base = me.scale.to_vec();
+                                let mut v = fxedit::get(fx_edits, path, &t).map(|x| x.to_vec()).unwrap_or_else(|| base.clone());
+                                ui.horizontal(|ui| {
+                                    let was = v.iter().any(|x| *x != 0.0);
+                                    let mut show = was;
+                                    ui.checkbox(&mut show, "").on_hover_text("show this mesh (hidden is scale 0, which the game reads as not drawn)");
+                                    ui.label(egui::RichText::new(import::slug(&me.mesh)).size(11.0));
+                                    let mut ch = false;
+                                    if show != was {
+                                        v = if !show { vec![0.0; 3] } else if base.iter().any(|x| *x != 0.0) { base.clone() } else { vec![1.0; 3] };
+                                        ch = true;
+                                    }
+                                    ui.label(egui::RichText::new("scale").weak().size(11.0));
+                                    for x in v.iter_mut() {
+                                        ch |= ui.add(egui::DragValue::new(x).speed(0.01).max_decimals(3)).changed();
+                                    }
+                                    if ch {
+                                        fxedit::set(fx_edits, fxedit::FxEdit { system: path.to_string(), target: t.clone(), value: v.clone() }, &base);
+                                        changed = true;
+                                    }
+                                });
+                                if let Some(Some(mesh)) = assets.meshes.get(&me.mesh) {
+                                    for sct in 0..mesh.sections.len().max(1) {
+                                        let m = fx::section_material(r, mesh, sct);
+                                        if !m.is_empty() && !mats.contains(&m) {
+                                            mats.push(m);
+                                        }
+                                    }
+                                }
                             }
                         }
+                        for mp in &mats {
+                            match assets.materials.get(mp) {
+                                Some(Ok(mat)) => {
+                                    egui::CollapsingHeader::new(format!("material {}", import::slug(mp))).id_salt(("fxm", path, i, mp.as_str())).show(ui, |ui| {
+                                        for (name, base) in &mat.params {
+                                            let t = fxedit::Target::Mi { mi: mp.clone(), param: name.clone() };
+                                            let mut v = fxedit::get(fx_edits, path, &t).map(|x| x.to_vec()).unwrap_or_else(|| base.clone());
+                                            ui.horizontal(|ui| {
+                                                let edited = v != *base;
+                                                ui.label(egui::RichText::new(name).size(11.0).color(if edited { Color32::from_rgb(240, 200, 90) } else { ui.visuals().text_color() }));
+                                                let mut ch = false;
+                                                if v.len() == 4 {
+                                                    let (rect, _) = ui.allocate_exact_size(egui::vec2(14.0, 14.0), egui::Sense::hover());
+                                                    ui.painter().rect_filled(rect, 2.0, Color32::from(egui::Rgba::from_rgb(v[0].clamp(0.0, 1.0), v[1].clamp(0.0, 1.0), v[2].clamp(0.0, 1.0))));
+                                                }
+                                                for x in v.iter_mut() {
+                                                    ch |= ui.add(egui::DragValue::new(x).speed(0.01).max_decimals(3)).changed();
+                                                }
+                                                if ch {
+                                                    fxedit::set(fx_edits, fxedit::FxEdit { system: path.to_string(), target: t.clone(), value: v.clone() }, base);
+                                                    changed = true;
+                                                }
+                                            });
+                                        }
+                                    });
+                                }
+                                _ => {
+                                    ui.label(egui::RichText::new(format!("material {} (stand-in: not editable here)", import::slug(mp))).weak().size(11.0));
+                                }
+                            }
+                        }
+                        // colour curves the emitter's scripts call: their LUT is the colour the game reads
+                        let mut curves: Vec<usize> = Vec::new();
                         for s in [&e.spawn, &e.update].into_iter().flatten() {
-                            let dis: Vec<String> = s
-                                .ext
-                                .iter()
-                                .map(|f| {
-                                    let c = f.di.and_then(|i| sys.dis.get(&i)).map(|d| d.class().trim_start_matches("NiagaraDataInterface")).unwrap_or("?");
-                                    format!("{}({c})", f.name)
-                                })
-                                .collect();
-                            ui.label(
-                                egui::RichText::new(format!("{}: {} B bytecode{}", s.usage, s.bytecode.len(), if dis.is_empty() { String::new() } else { format!(", calls {}", dis.join(" ")) }))
-                                    .weak()
-                                    .size(11.0),
-                            );
+                            for f in &s.ext {
+                                if let Some(d) = f.di {
+                                    if !curves.contains(&d) && sys.dis.get(&d).is_some_and(|x| x.class() == "NiagaraDataInterfaceColorCurve") {
+                                        curves.push(d);
+                                    }
+                                }
+                            }
+                        }
+                        // spawn and update scripts each hold a copy of the same curve: one row per distinct curve, edited together
+                        let mut groups: Vec<(Vec<String>, Vec<f32>)> = Vec::new();
+                        for d in curves {
+                            let Some(niagara::Di::Curve { lut, .. }) = sys.dis.get(&d) else { continue };
+                            let name = fxedit::export_name(&sys, d);
+                            match groups.iter_mut().find(|g| g.1 == *lut) {
+                                Some(g) => g.0.push(name),
+                                None => groups.push((vec![name], lut.clone())),
+                            }
+                        }
+                        for (names, lut) in groups {
+                            let t = fxedit::Target::Color { curve: names[0].clone() };
+                            let base = fxedit::COLOR_IDENTITY.to_vec();
+                            let mut v = fxedit::get(fx_edits, path, &t).map(|x| x.to_vec()).unwrap_or_else(|| base.clone());
+                            let short = names[0].rsplit('.').next().unwrap_or("");
+                            ui.label(egui::RichText::new(format!("colour curve {short}{}", if names.len() > 1 { format!(" ({} copies)", names.len()) } else { String::new() })).size(11.0))
+                                .on_hover_text(names.join("
+"));
+                            let (rect, _) = ui.allocate_exact_size(egui::vec2(ui.available_width().min(260.0), 12.0), egui::Sense::hover());
+                            let n = lut.len() / 4;
+                            for k in 0..n {
+                                let c = fxedit::recolor([lut[k * 4], lut[k * 4 + 1], lut[k * 4 + 2]], &v);
+                                let x0 = rect.left() + rect.width() * k as f32 / n as f32;
+                                let x1 = rect.left() + rect.width() * (k + 1) as f32 / n as f32;
+                                let r = egui::Rect::from_min_max(egui::pos2(x0, rect.top()), egui::pos2(x1 + 0.5, rect.bottom()));
+                                // HDR: show the hue at full brightness when over 1
+                                let m = c[0].max(c[1]).max(c[2]).max(1.0);
+                                ui.painter().rect_filled(r, 0.0, Color32::from(egui::Rgba::from_rgb(c[0].max(0.0) / m, c[1].max(0.0) / m, c[2].max(0.0) / m)));
+                            }
+                            let mut ch = false;
+                            ui.horizontal(|ui| {
+                                ch |= ui.add(egui::DragValue::new(&mut v[0]).range(-180.0..=180.0).speed(1.0).prefix("hue ")).changed();
+                                ch |= ui.add(egui::DragValue::new(&mut v[1]).range(0.0..=4.0).speed(0.01).prefix("sat x")).changed();
+                                ch |= ui.add(egui::DragValue::new(&mut v[2]).range(0.0..=20.0).speed(0.01).prefix("val x")).changed();
+                            });
+                            ui.horizontal(|ui| {
+                                ui.label(egui::RichText::new("tint").size(11.0));
+                                for x in v[3..6].iter_mut() {
+                                    ch |= ui.add(egui::DragValue::new(x).range(0.0..=20.0).speed(0.01)).changed();
+                                }
+                            });
+                            if ch {
+                                for nm in &names {
+                                    fxedit::set(fx_edits, fxedit::FxEdit { system: path.to_string(), target: fxedit::Target::Color { curve: nm.clone() }, value: v.clone() }, &base);
+                                }
+                                changed = true;
+                            }
+                        }
+                        // script constants: the literal floats the game's bytecode reads (colours, speeds, sizes baked in)
+                        for s in [&e.spawn, &e.update].into_iter().flatten() {
+                            let lits: Vec<(usize, f32)> = (0..s.literals.len() / 4).filter_map(|k| fxedit::literal(s, k).map(|x| (k, x))).filter(|(_, x)| fxedit::plausible(*x)).collect();
+                            if lits.is_empty() {
+                                continue;
+                            }
+                            egui::CollapsingHeader::new(format!("{} constants ({})", s.usage, lits.len())).id_salt(("fxl", path, i, s.name.as_str())).show(ui, |ui| {
+                                ui.label(egui::RichText::new("numbers the compiled script uses; what each one means isn't named in the cooked asset").weak().size(11.0));
+                                egui::Grid::new(("fxlg", path, i, s.name.as_str())).show(ui, |ui| {
+                                    for (k, (idx, base)) in lits.iter().enumerate() {
+                                        let t = fxedit::Target::Literal { script: fxedit::script_id(&sys, s), index: *idx };
+                                        let mut v = fxedit::get(fx_edits, path, &t).and_then(|x| x.first().copied()).unwrap_or(*base);
+                                        ui.label(egui::RichText::new(format!("#{idx}")).weak().size(11.0));
+                                        if ui.add(egui::DragValue::new(&mut v).speed((base.abs() * 0.01).max(0.001)).max_decimals(4)).changed() {
+                                            fxedit::set(fx_edits, fxedit::FxEdit { system: path.to_string(), target: t, value: vec![v] }, &[*base]);
+                                            changed = true;
+                                        }
+                                        if k % 4 == 3 {
+                                            ui.end_row();
+                                        }
+                                    }
+                                });
+                            });
                         }
                     });
                 }
             }
         }
+        changed
     }
 }
 

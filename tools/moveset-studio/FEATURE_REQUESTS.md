@@ -53,12 +53,17 @@ When an entry is done, move it to **Done** with the commit hash.
   Wanted: effects rendered as close to the game as possible, and edited in the app; first Alt AFO's Q2 sweep.
   Done so far: system loader, VectorVM interpreter, CPU Niagara simulation, Effects panel, mesh particles drawn in
   the viewport on the notify's socket and scrubbable (DESIGN 9d), materials running their own compiled pixel shaders
-  translated to WGSL and checked against a CPU reference (DESIGN 9f).
-  Missing: HDR blending, the game's vertex shaders, sprites/ribbons, Cascade, GPU emitters, the edit/export side, an
-  in-game side by side.
+  translated to WGSL and checked against a CPU reference (DESIGN 9f), and an editor (DESIGN 9g): show/hide and
+  scale meshes, recolour colour curves, material instance parameters and script constants, live in the viewport,
+  exported by patching the cooked system in place.
+  Missing: copying a vanilla system to a new path (so an edit doesn't change every fighter that plays it), the
+  notify's placement in the editor, HDR blending, the game's vertex shaders, sprites/ribbons, Cascade, GPU
+  emitters, an in-game check of an exported edit.
 - [ ] Read mod paks in the GUI (maintainer, 2026-12-10)
-  `--fx --paks <dir>` reads a vanilla+mod folder headless; the GUI and `--list/--show` still read vanilla only
-  (see "Edit DB rows that only exist in a mod"). Pl170 (Alt AFO) needs it.
+  Done: a Paks field in the GUI and `MS_LAYER` for the CLI read a vanilla+mod folder; caches are per layer; a clone
+  without a body (Pl170) uses the body of the fighter its anim table borrows from. Pl170 opens and its moves play.
+  Missing: DB edits to rows that only exist in the mod still export against vanilla (see "Edit DB rows that only
+  exist in a mod").
 
 ## Done
 

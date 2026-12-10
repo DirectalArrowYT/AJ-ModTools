@@ -358,6 +358,69 @@ Not yet:
   still draw nearly whole from the camera's spot. Whether the game cuts them to an arc through inputs we don't feed
   yet (dynamic parameters, time) needs a capture from the Aj Deluxe session.
 
+## 9g. Effect editor plan (phase 4, 2026-12-10)
+
+Goal: edit an effect in the app, see it change in the viewport, and export it into the project's pak the way the game
+will load it. First target: Alt AFO's Q2 sweep. What `AltAFO/tools/fx_swing.py` + `kit.py` do by hand today is the
+first feature list:
+- copy the system (and any shared material instance it recolours) to a new package path of the same length, so
+  vanilla and other fighters are untouched, and point the notify at the copy;
+- recolour colour curves (their cooked `ShaderLUT` samples are the colour; the curve keys are editor-only);
+- hide an emitter (mesh entry Scale 0) or scale its meshes;
+- material instance colours/scalars (`Base/Mid/Highlight Color`) in the copied MI;
+- the notify's placement (LocationOffset, RotationOffset, RelativeScale3D) in the montage/clip.
+Plus what the script could not do: particle colours baked into the VM bytecode as literals ("no readable constant")
+are readable here (vvm.rs knows each script's literal table), so they become editable numbers.
+
+Rules (from the game, not taste):
+- Only parameters change. No new materials or shader code (AJ's modified 5.4 crashes or draws black on new shaders);
+  material instances stay parented to AJ's masters.
+- A cooked Niagara system is never re-saved through UAssetAPI: its scripts' native data would be dropped and the
+  effect silently never spawns. The system is patched in its cooked bytes: same-length renames in the header, and in
+  the uexp only the bytes of the edited values (byte length unchanged). Material instances and montages are plain
+  UAssetAPI assets and go through uatool as montages already do.
+
+Pieces:
+1. Mod layers in the GUI: a Paks folder setting (vanilla + a mod's paks, hardlinked, e.g. `D:/AJTools/aj-layer-altafo`)
+   that fmcli reads; caches keyed per layer. Pl170 then opens, and its sweep is `NS_ef_AFO_Q2swing_purple_arc`.
+2. Edit model: `effects.txt` in the project, one edit per line against the base asset (vanilla or the layer's):
+   `copy`, `mesh` (scale/hide), `lut` (hue/saturation/value/tint over a curve's samples), `literal` (a script
+   constant), `mi` (an instance's vector/scalar). The same edits apply to the loaded system and materials in memory,
+   so the viewport re-simulates and re-shades on every change.
+3. Editor UI in the Effects panel: per emitter show/hide and mesh scale; per colour curve a gradient preview with
+   hue/saturation/value/tint; per material its instance parameters (colour pickers); per script its float literals
+   (advanced); the notify's placement. Each value shows its base value; edits list in `--changes`.
+4. Export (with the montage export, one container): `retoc to-legacy` the base system; locate each edited value's
+   bytes from a UAssetAPI read (read only: an edited save and a plain save are diffed to find the changed bytes,
+   which are moved into the original by anchored search, as fx_swing.bincopy does) or, for script literals, the
+   literal table's bytes in the script export; patch; same-length renames; `retoc to-zen`. Check: read the container
+   back and compare every edited value and every export's size and bytes outside the edits with the base.
+5. Headless: `--fx-edit <project> ...` and `--fx-show <project> <system>` for agents, as for DB edits.
+
+Checks: the vanilla sweep exported with no edits is byte-identical to the base; Alt AFO's purple arc rebuilt from
+vanilla with the editor matches fx_swing.py's output bytes; then an in-game check through the install coordinator
+(Ajbot folder git sync) with the Aj Deluxe session's capture.
+
+Status (2026-12-10): pieces 1, 2, 3, 4 (without copies) and 5 are built.
+- Layers: `MS_LAYER` / the GUI's Paks field; caches at `<cache>/layer-<name>/<Pl>` and `<cache>/legacy/<name>`.
+  Pl170 has no body of its own: the body of the fighter its anim table borrows from (Pl16; `MS_BODY` overrides).
+- `fxedit.rs` holds the edits and applies them to a copy of the loaded system. Targets are named by export id (outer
+  names + name, e.g. `Slash01_4.SpawnScript.NiagaraDataInterfaceColorCurve_0`), because names alone repeat per
+  emitter and script. Material instance edits re-run the material's preshaders (`FxMaterial::with_params`).
+- Panel: per emitter, show/scale each mesh, its materials' parameters, one gradient per distinct colour curve (the
+  copies in the spawn and update scripts are edited together), and the scripts' float literals.
+- `fxexport.rs` writes systems by patching (two UAssetAPI saves diffed, runs put into the cooked export by anchor;
+  literals by finding the literal table in the script export) and material instances through UAssetAPI.
+- Checks run: Alt AFO's arc with 8 colour-curve edits, a hidden mesh, a script literal and an MI colour exported
+  through `retoc to-zen`. The container reads back byte for byte. An independent uatool read of the patched package
+  shows each edited curve equal to the recolour recomputed in Python, the other 8 curves and meshes unchanged, and
+  only Slash02 at scale 0. The MI reads back with Base Color changed and the other colours untouched.
+- Not yet: copies (piece 1's "copy and repoint"), so an edit applies to every move that plays the package. The
+  notify's placement isn't edited from the panel yet. A mesh entry whose Scale is the default (not cooked) can't be
+  patched in place. A material parameter the instance inherits can't be added. And no exported edit has been seen
+  in game: that needs an install through Ajbot folder git sync and a capture. The container's priority over the
+  mod's own `zzz_AltAFO_P` hasn't been checked either.
+
 ## 10. Phases
 
 | Phase | Scope |

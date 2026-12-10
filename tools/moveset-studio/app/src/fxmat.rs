@@ -39,6 +39,7 @@ pub struct SamplerState {
     pub clamp_v: bool,
 }
 
+#[derive(Clone)]
 pub struct FxMaterial {
     pub path: String,
     pub map_from: String,
@@ -56,6 +57,41 @@ pub struct FxMaterial {
     pub sig: Vec<(u32, u8, String, u32)>,
     /// what was stood in or guessed
     pub notes: Vec<String>,
+    es: Value,
+    sv: HashMap<String, f32>,
+    vv: HashMap<String, [f32; 4]>,
+    sizes: HashMap<i32, [f32; 3]>,
+    material_slot: u32,
+    /// the instance's numeric parameters with their values (scalars 1 float, vectors 4), as the shader reads them
+    pub params: Vec<(String, Vec<f32>)>,
+}
+
+impl FxMaterial {
+    /// the same material with some parameters changed: the material buffer re-evaluated from its preshaders
+    pub fn with_params(&self, over: &[(String, Vec<f32>)]) -> FxMaterial {
+        let mut m = self.clone();
+        for (n, v) in over {
+            if v.len() == 1 {
+                m.sv.insert(n.clone(), v[0]);
+            } else if v.len() == 4 {
+                m.vv.insert(n.clone(), [v[0], v[1], v[2], v[3]]);
+            }
+            if let Some(p) = m.params.iter_mut().find(|p| &p.0 == n) {
+                p.1 = v.clone();
+            }
+        }
+        let sizes = m.sizes.clone();
+        let tex_size = |i: i32| sizes.get(&i).copied().unwrap_or([0.0; 3]);
+        let mut notes = Vec::new();
+        if let Ok(buf) = preshaders(&m.es, &m.sv, &m.vv, &tex_size, &mut notes) {
+            if let Some(cb) = m.cbs.get_mut(&m.material_slot) {
+                for (k, x) in buf.iter().enumerate().take(cb.len()) {
+                    cb[k] = x.to_bits();
+                }
+            }
+        }
+        m
+    }
 }
 
 pub const VIEW_SLOT: u32 = 0;
@@ -91,10 +127,9 @@ fn chain_values(mc: &MaterialChain) -> (HashMap<String, f32>, HashMap<String, [f
 }
 
 /// evaluate the material uniform buffer's preshaders (UE 5.4 EPreshaderOpcode; AJ uses the stock encoding)
-fn preshaders(es: &Value, mc: &MaterialChain, tex_size: &dyn Fn(i32) -> [f32; 3], notes: &mut Vec<String>) -> Result<Vec<f32>> {
+fn preshaders(es: &Value, sv: &HashMap<String, f32>, vv: &HashMap<String, [f32; 4]>, tex_size: &dyn Fn(i32) -> [f32; 3], notes: &mut Vec<String>) -> Result<Vec<f32>> {
     let code = matshader::base64(es["UniformPreshaderData"]["Data"].as_str().unwrap_or(""))?;
     let defaults = matshader::base64(es["DefaultValues"].as_str().unwrap_or(""))?;
-    let (sv, vv, _) = chain_values(mc);
     let params: Vec<Vec<f32>> = es["UniformNumericParameters"]
         .as_array()
         .into_iter()
@@ -560,7 +595,25 @@ pub fn load(fm: &Fmcli, path: &str) -> Result<FxMaterial> {
 
     let mut cbs = BTreeMap::new();
     let tex_size = |i: i32| sizes.get(&i).copied().unwrap_or([0.0; 3]);
-    let material = preshaders(&es, &mc, &tex_size, &mut notes)?;
+    let (sv, vv, _) = chain_values(&mc);
+    let material = preshaders(&es, &sv, &vv, &tex_size, &mut notes)?;
+    let defaults = matshader::base64(es["DefaultValues"].as_str().unwrap_or("")).unwrap_or_default();
+    let params: Vec<(String, Vec<f32>)> = es["UniformNumericParameters"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|p| {
+            let name = p["ParameterInfo"]["Name"].as_str()?.to_string();
+            let at = p["DefaultValueOffset"].as_u64().unwrap_or(0) as usize;
+            let f = |o: usize| defaults.get(o..o + 4).map(|b| f32::from_le_bytes(b.try_into().unwrap())).unwrap_or(0.0);
+            let v = match p["ParameterType"].as_str().unwrap_or("Scalar") {
+                "Vector" | "DoubleVector" => vv.get(&name).map(|v| v.to_vec()).unwrap_or_else(|| (0..4).map(|k| f(at + 4 * k)).collect()),
+                "Scalar" => vec![sv.get(&name).copied().unwrap_or_else(|| f(at))],
+                _ => return None,
+            };
+            Some((name, v))
+        })
+        .collect();
     let colls: Vec<String> = es["ParameterCollections"].as_array().into_iter().flatten().filter_map(|v| v.as_str().map(|s| s.to_string())).collect();
     for (slot, rows) in &t.cbs {
         let n = *rows as usize * 4;
@@ -604,6 +657,12 @@ pub fn load(fm: &Fmcli, path: &str) -> Result<FxMaterial> {
         tex_sampler,
         sig,
         notes,
+        es,
+        sv,
+        vv,
+        sizes,
+        material_slot,
+        params,
     })
 }
 

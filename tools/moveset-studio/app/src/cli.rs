@@ -28,6 +28,12 @@ moveset-studio --revert <project> all|<file> <path>|time <montage> <id>
 moveset-studio --changes <project>                list the project's edits
 moveset-studio --export <project>                 build out/zzz_<Name>loose_P.pak and/or out/zzz_<Name>_P.utoc
 moveset-studio --check <PlNN> [<Attack>]          smoke test
+moveset-studio --fx-show <system>                 what can be edited in an effect (MS_LAYER for a mod's paks)
+moveset-studio --fx-set <project> <system> mesh <emitter> <renderer#> <entry#> = sx sy sz
+               --fx-set <project> <system> color <curve> = hue sat val r g b
+               --fx-set <project> <system> literal <script> <float#> = v
+               --fx-set <project> <system> mi <material instance> <param> = v [v v v]
+                                                  record an effect edit (a value back at base drops it)
 moveset-studio --fx <game path> [--paks <dir>] [--disasm] [--sim <frames>]
                                                   an effect system: emitters (CPU/GPU), renderers, materials, scripts;
                                                   decodes every VectorVM script. --paks reads another Paks folder
@@ -54,6 +60,8 @@ pub fn run(args: &[String]) -> Option<i32> {
         "--changes" if a.len() == 1 => changes(a[0]),
         "--export" => export(a.first().copied().unwrap_or(".")),
         "--fx" if !a.is_empty() => fx(&a),
+        "--fx-set" if a.len() >= 5 => fx_set(&a),
+        "--fx-show" if !a.is_empty() => fx_show(a[0]),
         "--shader" if !a.is_empty() => shader(&a),
         "--check" => crate::check(a.first().copied().unwrap_or("Pl02"), a.get(1).copied()),
         c if c.starts_with("--") => {
@@ -369,6 +377,9 @@ fn changes(proj: &str) -> Result<()> {
     let p = Project::open_or_new(Path::new(proj))?;
     print!("{}", project::edits_text(&p.edits, None));
     print!("{}", project::timing_text(&p.timing));
+    for e in &p.fx {
+        println!("{}", e.line());
+    }
     println!("{} change(s)", p.change_count());
     Ok(())
 }
@@ -630,6 +641,87 @@ fn probe_material(fm: &Fmcli, path: &str, dir: &std::path::Path) -> Result<()> {
     println!("probe: {} pixels -> {}", out.len(), dir.display());
     for o in out.iter().take(4) {
         println!("  {:?}", o);
+    }
+    Ok(())
+}
+
+fn load_system(fm: &Fmcli, path: &str) -> Result<(crate::niagara::System, crate::fx::FxAssets)> {
+    let j = import::effect_json(fm, path)?;
+    let sys = crate::niagara::load_system(&j, path)?;
+    let assets = crate::fx::load_assets(fm, &sys);
+    Ok((sys, assets))
+}
+
+/// --fx-set <project> <system> <kind> <ids...> = <values>
+fn fx_set(a: &[&str]) -> Result<()> {
+    let eq = a.iter().position(|x| *x == "=").context("missing = before the values")?;
+    let line = format!("{}	= {}", a[1..eq].join("	"), a[eq + 1..].join(" "));
+    let e = crate::fxedit::FxEdit::parse(&line).context("could not read the edit (see --help)")?;
+    let fm = Fmcli::from_env();
+    let (sys, assets) = load_system(&fm, &e.system)?;
+    use crate::fxedit::Target;
+    // the base value, and a check the target exists
+    let base: Vec<f32> = match &e.target {
+        Target::Mesh { emitter, renderer, entry } => sys
+            .emitters
+            .iter()
+            .find(|x| &x.name == emitter)
+            .and_then(|x| x.renderers.get(*renderer))
+            .and_then(|r| r.meshes.get(*entry))
+            .map(|m| m.scale.to_vec())
+            .context("no such emitter/renderer/mesh entry")?,
+        Target::Color { curve } => {
+            crate::fxedit::color_curves(&sys).iter().find(|c| &c.1 == curve).context("no such colour curve")?;
+            crate::fxedit::COLOR_IDENTITY.to_vec()
+        }
+        Target::Literal { script, index } => {
+            let s = crate::fxedit::scripts(&sys).into_iter().find(|s| &crate::fxedit::script_id(&sys, s) == script).context("no such script")?;
+            vec![crate::fxedit::literal(s, *index).context("literal index out of range")?]
+        }
+        Target::Mi { mi, param } => {
+            let m = assets.materials.get(mi).context("the system doesn't draw with that material")?.as_ref().map_err(|e| anyhow::anyhow!("{e}"))?;
+            m.params.iter().find(|p| &p.0 == param).map(|p| p.1.clone()).context("no such parameter")?
+        }
+    };
+    if e.value.len() != base.len() {
+        bail!("{} value(s) expected, base is {:?}", base.len(), base);
+    }
+    let mut p = Project::open_or_new(Path::new(a[0]))?;
+    println!("{}  (base {:?})", e.describe(), base);
+    crate::fxedit::set(&mut p.fx, e, &base);
+    p.save()?;
+    println!("{} change(s)", p.change_count());
+    Ok(())
+}
+
+/// --fx-show <system>: the editable values
+fn fx_show(path: &str) -> Result<()> {
+    let fm = Fmcli::from_env();
+    let (sys, assets) = load_system(&fm, path)?;
+    for e in &sys.emitters {
+        println!("emitter {}", e.name);
+        for (ri, r) in e.renderers.iter().enumerate() {
+            for (mi, m) in r.meshes.iter().enumerate() {
+                println!("  mesh {} {ri} {mi} = {} {} {}   ({})", e.name, m.scale[0], m.scale[1], m.scale[2], import::slug(&m.mesh));
+            }
+        }
+        for s in [&e.spawn, &e.update].into_iter().flatten() {
+            let n = (0..s.literals.len() / 4).filter(|k| crate::fxedit::literal(s, *k).is_some_and(crate::fxedit::plausible)).count();
+            let v: Vec<String> = (0..s.literals.len() / 4)
+                .filter_map(|k| crate::fxedit::literal(s, k).filter(|x| crate::fxedit::plausible(*x)).map(|x| format!("#{k}={x}")))
+                .collect();
+            println!("  literal {} ({}): {n} floats  {}", crate::fxedit::script_id(&sys, s), s.usage, v.join(" "));
+        }
+    }
+    for (_, name, lut) in crate::fxedit::color_curves(&sys) {
+        println!("color {name}: {} samples, first {:?}", lut.len() / 4, &lut[..4.min(lut.len())]);
+    }
+    for (mp, m) in &assets.materials {
+        if let Ok(m) = m {
+            for (n, v) in &m.params {
+                println!("mi {mp} {n} = {:?}", v);
+            }
+        }
     }
     Ok(())
 }

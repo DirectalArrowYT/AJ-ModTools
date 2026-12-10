@@ -16,6 +16,7 @@ pub const FPS: f32 = 60.0;
 /// longest run kept per notify
 const MAX_FRAMES: usize = 600;
 
+#[derive(Clone)]
 pub struct FxMesh {
     pub verts: Vec<[f32; 6]>,
     pub uvs: Vec<[f32; 2]>,
@@ -24,7 +25,7 @@ pub struct FxMesh {
     pub sections: Vec<(u32, u32, String)>,
 }
 
-#[derive(Default)]
+#[derive(Default, Clone)]
 pub struct FxAssets {
     /// static mesh path -> mesh (None: export failed)
     pub meshes: HashMap<String, Option<FxMesh>>,
