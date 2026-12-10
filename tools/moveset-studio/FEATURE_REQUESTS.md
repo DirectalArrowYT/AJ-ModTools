@@ -49,8 +49,19 @@ When an entry is done, move it to **Done** with the commit hash.
   Wanted: one `zzz_<Name>loose_P.pak` holding the DB edits plus the fighter's edited `ActionAttack*.lua`.
   Missing: export only packs DB JSON. Proposed: a project `lua/` folder (paths under Script/) packed into the same pak.
   Stopgap: Aizawa/tools/build.sh copies the export's build tree, adds the Lua, and packs with pakv11.py.
+- [ ] Effects in the viewport and an effect editor (user, 2026-12-10)
+  Wanted: effects rendered as close to the game as possible, and edited in the app; first Alt AFO's Q2 sweep.
+  Done so far: system loader, VectorVM interpreter, CPU Niagara simulation, Effects panel (DESIGN 9d).
+  Missing: particle drawing, material translation, Cascade, GPU emitters, the edit/export side.
+- [ ] Read mod paks in the GUI (maintainer, 2026-12-10)
+  `--fx --paks <dir>` reads a vanilla+mod folder headless; the GUI and `--list/--show` still read vanilla only
+  (see "Edit DB rows that only exist in a mod"). Pl170 (Alt AFO) needs it.
 
 ## Done
+
+- [x] Variant fighters without a body of their own (maintainer, 2026-12-10)
+  Pl216 ships only skeleton carriers and a physics asset, so `--list Pl216` failed with "no .uemodel". The importer
+  now skips physics/ragdoll assets and falls back to the base fighter's body (Pl216 -> Pl16).
 
 - [x] Retime clip notifies (effects, sounds, face changes) (maintainer, 2026-12-05)
   Missing: they live in the AnimSequence. It needs the same retoc/uatool round trip as montages.

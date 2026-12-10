@@ -28,6 +28,11 @@ moveset-studio --revert <project> all|<file> <path>|time <montage> <id>
 moveset-studio --changes <project>                list the project's edits
 moveset-studio --export <project>                 build out/zzz_<Name>loose_P.pak and/or out/zzz_<Name>_P.utoc
 moveset-studio --check <PlNN> [<Attack>]          smoke test
+moveset-studio --fx <game path> [--paks <dir>] [--disasm] [--sim <frames>]
+                                                  an effect system: emitters (CPU/GPU), renderers, materials, scripts;
+                                                  decodes every VectorVM script. --paks reads another Paks folder
+                                                  (e.g. vanilla plus a mod's paks); --sim runs it at 60 fps and
+                                                  prints particle counts and the first particle per emitter
 ";
 
 /// Some(exit code) when args are a headless command
@@ -48,6 +53,7 @@ pub fn run(args: &[String]) -> Option<i32> {
         "--revert" if a.len() >= 2 => revert(a[0], &a[1..]),
         "--changes" if a.len() == 1 => changes(a[0]),
         "--export" => export(a.first().copied().unwrap_or(".")),
+        "--fx" if !a.is_empty() => fx(&a),
         "--check" => crate::check(a.first().copied().unwrap_or("Pl02"), a.get(1).copied()),
         c if c.starts_with("--") => {
             eprint!("{USAGE}");
@@ -370,5 +376,72 @@ fn export(proj: &str) -> Result<()> {
     let p = Project::open_or_new(Path::new(proj))?;
     let (out, report) = project::export(&p, &Fmcli::from_env(), &log)?;
     println!("{report}\nwrote {}", out.display());
+    Ok(())
+}
+
+fn fx(a: &[&str]) -> Result<()> {
+    let mut fm = Fmcli::from_env();
+    let mut path = None;
+    let mut dis = false;
+    let mut sim_frames = 0usize;
+    let mut it = a.iter();
+    while let Some(x) = it.next() {
+        match *x {
+            "--paks" => fm.paks = Some(PathBuf::from(it.next().context("--paks <dir>")?)),
+            "--disasm" => dis = true,
+            "--sim" => sim_frames = it.next().context("--sim <frames>")?.parse()?,
+            p => path = Some(p.trim_end_matches(".uasset").to_string()),
+        }
+    }
+    let path = path.context("--fx <game path>")?;
+    let j = import::effect_json(&fm, &path)?;
+    let sys = crate::niagara::load_system(&j, &path)?;
+    print!("{}", sys.summary());
+    let mut bad = 0;
+    let scripts = [&sys.sys_spawn, &sys.sys_update]
+        .into_iter()
+        .flatten()
+        .map(|s| ("system".to_string(), s))
+        .chain(sys.emitters.iter().flat_map(|e| [&e.spawn, &e.update].into_iter().flatten().map(move |s| (e.name.clone(), s))));
+    for (who, s) in scripts {
+        let ext: Vec<usize> = s.ext.iter().map(|f| f.n_in + f.n_out).collect();
+        match crate::vvm::decode(&s.bytecode, &ext) {
+            Ok(code) => {
+                println!("decoded {who} {}: {} instructions", s.usage, code.len());
+                if dis {
+                    print!("{}", crate::vvm::disasm(&code));
+                }
+            }
+            Err(e) => {
+                bad += 1;
+                println!("FAILED {who} {}: {e:#}", s.usage);
+            }
+        }
+    }
+    if bad > 0 {
+        bail!("{bad} scripts did not decode");
+    }
+    if sim_frames > 0 {
+        let sys = std::sync::Arc::new(sys);
+        let mut sim = crate::niagara_sim::Sim::new(sys.clone(), 1)?;
+        for f in 0..sim_frames {
+            sim.step(1.0 / 60.0)?;
+            let counts: Vec<String> = (0..sim.emitter_count())
+                .map(|i| format!("{}:{}{}", sys.emitters[i].name, sim.emitters[i].particles.n, ["", "i", "c", "C", "d"].get(sim.emitters[i].state as usize).unwrap_or(&"?")))
+                .collect();
+            println!("f{:>3} t={:.3} {}", f + 1, sim.time, counts.join(" "));
+            for i in 0..sim.emitter_count() {
+                if let Some(p) = sim.particles(i).first() {
+                    println!(
+                        "      {} pos {:.1},{:.1},{:.1} scale {:.2},{:.2},{:.2} col {:.2},{:.2},{:.2},{:.2} age {:.2}",
+                        sys.emitters[i].name, p.pos.x, p.pos.y, p.pos.z, p.scale.x, p.scale.y, p.scale.z, p.color[0], p.color[1], p.color[2], p.color[3], p.age01
+                    );
+                }
+            }
+        }
+        for w in &sim.warnings {
+            println!("warning: {w}");
+        }
+    }
     Ok(())
 }

@@ -6,6 +6,9 @@ mod data;
 mod png;
 mod project;
 mod import;
+mod niagara;
+mod niagara_sim;
+mod vvm;
 mod render;
 mod skel;
 mod zen;
@@ -69,13 +72,22 @@ enum Grab {
 
 enum Msg {
     Log(String),
+    Effect(String, Result<Arc<niagara::System>, String>),
     Fighter(anyhow::Result<Fighter>),
     Move(anyhow::Result<Move>),
     Export(anyhow::Result<(PathBuf, String)>),
 }
 
+/// an effect system the Effects panel has loaded (or is loading)
+enum FxEntry {
+    Loading,
+    Ready(Arc<niagara::System>),
+    Failed(String),
+}
+
 struct App {
     fm: Fmcli,
+    effects: BTreeMap<String, FxEntry>,
     fmcli_path: String,
     pl: String,
     fighters: Vec<(String, String)>,
@@ -354,6 +366,7 @@ impl App {
             playing: false,
             rate: 1.0,
             selected: None,
+            effects: BTreeMap::new(),
             cam: Default::default(),
             viewport: None,
             skinned: Vec::new(),
@@ -435,6 +448,9 @@ impl App {
         while let Ok(m) = self.rx.try_recv() {
             match m {
                 Msg::Log(s) => self.status = s,
+                Msg::Effect(p, r) => {
+                    self.effects.insert(p, r.map(FxEntry::Ready).unwrap_or_else(FxEntry::Failed));
+                }
                 Msg::Fighter(r) => {
                     self.busy = false;
                     match r {
@@ -713,6 +729,9 @@ impl App {
                                 egui::RichText::new("clip notify: edits go into a copy of the clip that only this montage plays").weak().size(11.0),
                             );
                         }
+                    }
+                    if let Some((kind, path)) = data::effect_of(&n.props) {
+                        Self::effect_panel(&mut self.effects, &self.fm, &self.tx, ui, kind, &path);
                     }
                     if !n.props.is_null() {
                         ui.add(egui::Label::new(
@@ -1199,10 +1218,109 @@ impl App {
             return;
         }
         self.t = t;
+        // MS_AUTOSHOT_NOTIFY=<n>: also select the move's notify n (as the timeline lists them), e.g. to show its effect
+        if let Some(i) = std::env::var("MS_AUTOSHOT_NOTIFY").ok().and_then(|v| v.parse().ok()) {
+            self.selected = Some(i);
+        }
+        if self.effects.values().any(|e| matches!(e, FxEntry::Loading)) {
+            return;
+        }
         let a = self.autoshot.as_mut().unwrap();
         a.4 += 1;
         if a.4 == 8 {
             ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(Default::default()));
+        }
+    }
+}
+
+impl App {
+    fn load_effect(effects: &mut BTreeMap<String, FxEntry>, fm: &Fmcli, tx: &Sender<Msg>, ctx: &egui::Context, path: &str) {
+        effects.insert(path.to_string(), FxEntry::Loading);
+        let (fm, tx, ctx, path) = (fm.clone(), tx.clone(), ctx.clone(), path.to_string());
+        std::thread::spawn(move || {
+            let r = import::effect_json(&fm, &path)
+                .and_then(|j| niagara::load_system(&j, &path))
+                .and_then(|s| {
+                    // decode every script now, so a bad one shows up in the panel
+                    niagara_sim::Sim::new(Arc::new(s.clone()), 1)?;
+                    Ok(Arc::new(s))
+                })
+                .map_err(|e| format!("{e:#}"));
+            let _ = tx.send(Msg::Effect(path, r));
+            ctx.request_repaint();
+        });
+    }
+
+    /// what an effect notify plays: emitters (CPU/GPU), renderers, materials, the data interfaces its scripts call
+    fn effect_panel(effects: &mut BTreeMap<String, FxEntry>, fm: &Fmcli, tx: &Sender<Msg>, ui: &mut egui::Ui, kind: &str, path: &str) {
+        ui.separator();
+        ui.strong(format!("Effect ({kind})"));
+        ui.label(egui::RichText::new(path).monospace().size(11.0));
+        if kind != "Niagara" {
+            ui.colored_label(Color32::YELLOW, "Cascade systems are listed in a later phase");
+            return;
+        }
+        match effects.get(path) {
+            None => {
+                let ctx = ui.ctx().clone();
+                Self::load_effect(effects, fm, tx, &ctx, path);
+            }
+            Some(FxEntry::Loading) => {
+                ui.horizontal(|ui| {
+                    ui.spinner();
+                    ui.label("loading effect");
+                });
+            }
+            Some(FxEntry::Failed(e)) => {
+                ui.colored_label(Color32::from_rgb(230, 120, 90), e);
+                if ui.button("Retry").clicked() {
+                    effects.remove(path);
+                }
+            }
+            Some(FxEntry::Ready(sys)) => {
+                let sys = sys.clone();
+                let cpu = sys.emitters.iter().filter(|e| e.cpu).count();
+                ui.label(format!("{} emitters: {cpu} CPU (game bytecode), {} GPU (approximated)", sys.emitters.len(), sys.emitters.len() - cpu));
+                for (i, e) in sys.emitters.iter().enumerate() {
+                    let tag = if e.cpu { "CPU" } else { "GPU" };
+                    let title = format!("{} [{tag}{}]{}", e.name, if e.local_space { ", local" } else { ", world" }, if e.enabled { "" } else { " (disabled)" });
+                    egui::CollapsingHeader::new(title).id_salt(("fx", path, i)).show(ui, |ui| {
+                        for r in &e.renderers {
+                            ui.label(format!("{} renderer{}", r.kind, if r.enabled { "" } else { " (off)" }));
+                            for m in &r.meshes {
+                                ui.label(
+                                    egui::RichText::new(format!(
+                                        "  mesh {}  scale {:.2} {:.2} {:.2}",
+                                        import::slug(&m.mesh),
+                                        m.scale[0],
+                                        m.scale[1],
+                                        m.scale[2]
+                                    ))
+                                    .size(11.0),
+                                );
+                            }
+                            for m in &r.materials {
+                                ui.label(egui::RichText::new(format!("  material {}", import::slug(m))).size(11.0));
+                            }
+                        }
+                        for s in [&e.spawn, &e.update].into_iter().flatten() {
+                            let dis: Vec<String> = s
+                                .ext
+                                .iter()
+                                .map(|f| {
+                                    let c = f.di.and_then(|i| sys.dis.get(&i)).map(|d| d.class().trim_start_matches("NiagaraDataInterface")).unwrap_or("?");
+                                    format!("{}({c})", f.name)
+                                })
+                                .collect();
+                            ui.label(
+                                egui::RichText::new(format!("{}: {} B bytecode{}", s.usage, s.bytecode.len(), if dis.is_empty() { String::new() } else { format!(", calls {}", dis.join(" ")) }))
+                                    .weak()
+                                    .size(11.0),
+                            );
+                        }
+                    });
+                }
+            }
         }
     }
 }

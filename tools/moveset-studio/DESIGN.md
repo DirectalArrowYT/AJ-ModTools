@@ -240,6 +240,25 @@ Still to do in phase 2:
 - ActionAttackParam / CustomizeAttackParam panels.
 - Port dbedit/pakbuild into the app so export needs no Python.
 
+## 9d. Effects status (2026-12-10)
+
+First target: Alt AFO's Q2 sweep (vanilla `NS_ef_Pl216_Unique03_swing02`, Alt AFO's copy `NS_ef_AFO_Q2swing_purple_arc`).
+Both are 9 emitters, **all CPU**, all mesh renderers. So the sweep runs on the game's own bytecode.
+
+- `niagara.rs` reads a cooked system from fmcli json: emitters, renderers, meshes/materials, scripts (bytecode,
+  literals, attributes, parameter store), data interfaces (curves keep only their cooked `ShaderLUT`).
+- `vvm.rs` is the VectorVM: encoding and kernels follow UE 5.4's `Runtime/VectorVM` (legacy bytecode format, which
+  is what cooked assets hold). All 20 scripts of the sweep decode exactly to `done`.
+- `niagara_sim.rs` runs a system as `NiagaraSystemSimulation`/`NiagaraEmitterInstanceImpl` do: system spawn/update
+  on the system data set, execution state and spawn infos to the emitters, system values bound by name into the
+  particle parameter stores (PREV_ half for interpolated spawn), particle update then spawn. Constant tables as the
+  game binds them: particle scripts [global, system, owner, emitter, store, (previous frame's five), literals];
+  system scripts [global, store, literals]. Curve DIs sample the LUT as `SampleCurveInternal<UseLUT>`.
+- `--fx <path> [--paks <dir>] [--disasm] [--sim N]` headless; the Effects panel lists a notify's system.
+- Mod effects: `--paks` takes a folder of vanilla paks plus the mod's (hardlinks); e.g. `D:/AJTools/aj-layer-altafo`.
+
+Not yet: drawing the particles in the viewport (meshes + materials), Cascade, GPU emitters, the editor.
+
 ## 10. Phases
 
 | Phase | Scope |

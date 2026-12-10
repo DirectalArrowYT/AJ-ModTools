@@ -14,6 +14,8 @@ pub struct Fmcli {
     pub cache: PathBuf,
     /// cgroup memory cap on Linux (wide fmcli globs can eat the desktop)
     pub mem_max: String,
+    /// read this Paks folder instead of games.json's (e.g. vanilla paks plus a mod's paks, hardlinked)
+    pub paks: Option<PathBuf>,
 }
 
 impl Fmcli {
@@ -22,7 +24,7 @@ impl Fmcli {
         let cache = std::env::var_os("MS_CACHE")
             .map(PathBuf::from)
             .unwrap_or_else(|| dirs::cache_dir().unwrap_or_else(|| ".".into()).join("moveset-studio"));
-        Fmcli { exe, game: "aj".into(), cache, mem_max: "6G".into() }
+        Fmcli { exe, game: "aj".into(), cache, mem_max: "6G".into(), paks: None }
     }
 
     fn run(&self, args: &[&str]) -> Result<String> {
@@ -34,6 +36,9 @@ impl Fmcli {
             cmd = Command::new(&self.exe);
         }
         cmd.arg(&self.game).args(args);
+        if let Some(p) = &self.paks {
+            cmd.arg("--dir").arg(p);
+        }
         let out = cmd.output().with_context(|| format!("run {}", self.exe.display()))?;
         if !out.status.success() {
             let e = String::from_utf8_lossy(&out.stderr);
@@ -114,17 +119,27 @@ pub fn import_fighter(fm: &Fmcli, pl: &str, force: bool, log: &dyn Fn(String)) -
     log(format!("{pl}: model"));
     let mesh_dir = fm.dir(pl).join("mesh");
     if force || find_files(&mesh_dir, ".uemodel").next().is_none() {
-        let low = pl.to_lowercase();
-        let main = format!("{C}/Character/Player/{pl}/Model/{pl}_100/Mesh/SK_{low}_100.uasset");
-        let path = if fm.ls(&main).map(|v| !v.is_empty()).unwrap_or(false) {
-            main
-        } else {
-            // _000/_001 are skeleton carriers (a 24-vertex cube): take another costume
-            fm.ls(&format!("{C}/Character/Player/{pl}/Model/**/Mesh/SK_*.uasset"))?
-                .into_iter()
-                .find(|p| !p.ends_with("_000.uasset") && !p.ends_with("_001.uasset"))
-                .context("no skeletal mesh found")?
+        let body = |pl: &str| -> Option<String> {
+            let low = pl.to_lowercase();
+            let main = format!("{C}/Character/Player/{pl}/Model/{pl}_100/Mesh/SK_{low}_100.uasset");
+            if fm.ls(&main).map(|v| !v.is_empty()).unwrap_or(false) {
+                return Some(main);
+            }
+            // _000/_001 are skeleton carriers (a 24-vertex cube), and physics/ragdoll assets aren't meshes
+            fm.ls(&format!("{C}/Character/Player/{pl}/Model/**/Mesh/SK_*.uasset")).ok()?.into_iter().find(|p| {
+                let l = p.to_lowercase();
+                !l.ends_with("_000.uasset") && !l.ends_with("_001.uasset") && !l.contains("physics") && !l.contains("ragdoll")
+            })
         };
+        // variants like Pl216 (AFO Rewind) ship only skeleton carriers and play on their base fighter's body (Pl16)
+        let base = pl.get(2..).and_then(|n| n.parse::<u32>().ok()).filter(|n| *n >= 100).map(|n| format!("Pl{}", n % 100));
+        let path = body(pl)
+            .or_else(|| {
+                let b = base.as_deref()?;
+                log(format!("{pl}: no body of its own, using {b}'s"));
+                body(b)
+            })
+            .context("no skeletal mesh found")?;
         fm.export(pl, "export", &path, "mesh", true)?;
     }
     Ok(())
@@ -265,4 +280,15 @@ fn material_diffuse(jsons: &std::collections::HashMap<String, PathBuf>, n: &str)
         Some(path.rsplit_once('.').map(|x| x.0).unwrap_or(path).to_string())
     })();
     Some((tex, blend))
+}
+
+/// a Niagara/Cascade system's json (lazy, cached per paks layer): <cache>/fx/<layer>/<name>/...
+pub fn effect_json(fm: &Fmcli, game_path: &str) -> Result<PathBuf> {
+    let layer = fm.paks.as_ref().and_then(|p| p.file_name()).map(|n| n.to_string_lossy().into_owned()).unwrap_or("vanilla".into());
+    let d = fm.cache.join("fx").join(layer).join(slug(game_path));
+    if !has_files(&d) {
+        let ds = d.to_string_lossy().into_owned();
+        fm.run(&["json", &format!("{}.uasset", game_to_pak(game_path)), "-o", ds.as_str()])?;
+    }
+    find_files(&d, ".json").next().with_context(|| format!("{game_path}: no json (not in the paks?)"))
 }

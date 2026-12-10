@@ -436,3 +436,14 @@ pub fn short_props(v: &Value) -> String {
         s
     }
 }
+
+/// an effect notify's system: ("Niagara" | "Cascade", /Game/... package path)
+pub fn effect_of(props: &Value) -> Option<(&'static str, String)> {
+    for (k, kind) in [("NiagaraTemplate", "Niagara"), ("NiagaraSystem", "Niagara"), ("PSTemplate", "Cascade"), ("Template", "Cascade")] {
+        if let Some(p) = props.get(k).and_then(|r| r.get("ObjectPath")).and_then(|v| v.as_str()) {
+            let p = p.rsplit_once('.').map(|(a, _)| a).unwrap_or(p);
+            return Some((kind, p.to_string()));
+        }
+    }
+    None
+}
