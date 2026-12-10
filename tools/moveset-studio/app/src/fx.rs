@@ -31,6 +31,8 @@ pub struct FxAssets {
     /// material path -> main texture path (None: none found, or a material that is not drawn)
     pub material_tex: HashMap<String, Option<String>>,
     pub textures: HashMap<String, Image>,
+    /// material path -> the material with its own translated shader, or why it falls back to the stand-in
+    pub materials: HashMap<String, Result<std::sync::Arc<crate::fxmat::FxMaterial>, String>>,
     /// materials skipped as distortion/refraction
     pub skipped: Vec<String>,
     pub notes: Vec<String>,
@@ -171,6 +173,13 @@ pub fn load_assets(fm: &Fmcli, sys: &System) -> FxAssets {
                         }
                     }
                 }
+                if !a.skipped.contains(&mat) {
+                    let m = crate::fxmat::load(fm, &mat).map(std::sync::Arc::new).map_err(|e| format!("{e:#}"));
+                    if let Err(e) = &m {
+                        a.notes.push(format!("{}: stand-in material ({e})", crate::import::slug(&mat)));
+                    }
+                    a.materials.insert(mat.clone(), m);
+                }
                 a.material_tex.insert(mat, t);
             }
         }
@@ -185,6 +194,9 @@ pub struct FxInst {
     pub material: String,
     pub model: Mat4,
     pub color: [f32; 4],
+    pub dyn0: [f32; 4],
+    /// which DynamicMaterialParameter sets the emitter writes (bit 0: the first)
+    pub dyn_mask: u32,
 }
 
 /// the notify's attachment: socket, offset, rotation, scale, detach time
@@ -303,7 +315,7 @@ impl FxRun {
                         if assets.skipped.contains(&material) {
                             continue;
                         }
-                        out.push(FxInst { mesh: me.mesh.clone(), section: s, material, model, color: p.color });
+                        out.push(FxInst { mesh: me.mesh.clone(), section: s, material, model, color: p.color, dyn0: p.dyn0, dyn_mask: p.dyn_mask });
                     }
                 }
             }

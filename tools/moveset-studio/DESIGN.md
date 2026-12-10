@@ -265,13 +265,98 @@ Both are 9 emitters, **all CPU**, all mesh renderers. So the sweep runs on the g
 - Mesh renderers: meshes exported with fmcli (`<cache>/fx/<layer>/<name>.export`), particle transform
   T(Position) R(MeshOrientation) R(entry) S(Scale * entry scale). Entries with scale 0 are skipped (Alt AFO's hidden
   slashes). Only the first mesh of a renderer is used (no MeshIndex yet).
-- Materials are a stand-in until phase 3: the MI chain's main texture (`texture`, `Main Grayscale Texture`, ...) as
-  opacity, particle colour as emission (1 - exp(-c)), premultiplied blend; distortion/refraction materials skipped.
-  No UV scroll, tiling, masks or dynamic parameters, so the sweep's ring meshes draw whole where the game shows an arc.
+- Materials run their own compiled pixel shaders (9f). The phase 2 stand-in is the fallback for a material that
+  doesn't translate: the MI chain's main texture as opacity, particle colour as emission (1 - exp(-c)), premultiplied
+  blend. Distortion/refraction materials are skipped. `MS_FX_STANDIN=1` draws everything with the stand-in.
 - `--fx <path> --assets` lists the meshes (bounds) and the texture picked per material. `MS_AUTOSHOT_CAM=yaw,pitch,
   dist,z` sets the autoshot camera.
 
-Not yet: real materials (phase 3), sprite/ribbon renderers, Cascade, GPU emitters, the editor; no in-game side by side.
+Not yet: sprite/ribbon renderers, Cascade, GPU emitters, the editor; no in-game side by side.
+
+## 9e. Materials plan (phase 3, 2026-12-10)
+
+The game's effect materials are compiled code: a slash is a ring mesh that a scrolling, masked, dissolving pixel shader
+cuts down to an arc. So the viewport runs the game's own pixel shader, translated to WGSL, not a reconstruction.
+
+Where the code is: AJ cooks each material's shader map into the asset (fmcli json: `LoadedMaterialResources[0].
+LoadedShaderMap`, `Code.ShaderEntries` Oodle-compressed DXBC). The map to use is the nearest one up the parent chain
+(an MI with static switches has its own: the sweep's slashes use `MI_ef_C1_uvscrollparam_tr` and
+`MI_ef_toneMapDissolve_2SdAF`, not their masters). `Content.OrderedMeshShaderMaps[VF = FNiagaraMeshVertexFactory]`
+names the pair: `TBasePassPSFNoLightMapPolicy` / `TBasePassVSFNoLightMapPolicy` by `ResourceIndex` (uvscroll: PS 26,
+VS 9; toneMapDissolve: PS 23, VS 4). Pick by vertex factory and type, never "the largest" (a masked material's
+largest PS is an editor pass).
+
+Steps:
+1. Rust: Oodle-decompress (the oodle dll fmcli uses), cut out DXBC, parse SHEX tokens directly (no d3dcompiler, so it
+   also works on the box). Check the parser against `ue_shader_extract.py` disassembly of the same shaders.
+2. Translate the pixel shader to WGSL: registers as `vec4<u32>` bits with bitcasts per instruction (integer and bit
+   tricks survive), `discard`, sample/sample_l/sample_b/ld, derivatives; branches and loops structured as SM5 has them.
+   Flush denormals where `exp` expects it (trap from the bake tool).
+3. Inputs from our vertex shader, laid out as the Niagara mesh VF interpolants (UE 5.4
+   `NiagaraMeshVertexFactory.ush`): TEXCOORD10/11 tangent basis, TEXCOORD0 UVs, COLOR0 vertex colour, COLOR1 particle
+   colour, COLOR2.. dynamic parameters, PARTICLE_POSITION, PRIMITIVE_ID; base-pass extras (TEXCOORD7/9, SV_Position)
+   computed the way the base pass VS does. The game's VS is not translated at first.
+4. Constant buffers: the material buffer (last bound) from the uniform expression set's preshaders over the MI
+   chain's parameters (port `ue_material_bake.preshaders`); parameter collections; View rows the shader reads (time at
+   [150].yz, pre-exposure [143].z, [146]=(0,0,0,1), [149].w=1, camera rows) and Primitive [25].z = 3 when the emitter
+   writes dynamic parameters. Unknown rows read as zero and get listed.
+5. Textures: `UniformTextureParameters` slot -> TextureIndex -> the MI chain's values; the colour-curve atlas slot
+   (`None`) is the referenced `CA_` texture. Engine resources (fog volume, structured light data) get neutral stand-ins.
+6. Output: SV_Target0 is the translucent colour (premultiplied per the blend mode in the material's
+   `BasePropertyOverrides`); HDR into an Rgba16Float target, then a simple tonemap for display.
+7. Per material, the Effects panel says exact (every instruction and binding translated) or approximate (what was
+   stubbed), and falls back to the phase 2 stand-in if translation fails.
+
+Checks: per material, render a quad grid with both the WGSL and `ue_shader_run.py` (CPU, same constants) and diff;
+then the sweep in the viewport against an in-game capture when the Aj Deluxe session is running.
+
+## 9f. Materials status (phase 3, 2026-12-10)
+
+Built as planned in 9e, with these differences: the target is sRGB 8-bit, not Rgba16Float with a tonemap (see "Not
+yet"), and Primitive [25].z is the NiagaraMeshVF buffer (cb2), set per draw from the DynamicMaterialParameter sets
+the emitter writes.
+
+- `dxbc.rs`: Oodle (the dll beside fmcli, or `MS_OODLE`) or LZ4, then the DXBC container, signatures and SHEX
+  tokens. Its disassembly matches d3dcompiler's op for op on the sweep's shaders.
+- `matshader.rs`: the material chain, the shader map to use, the shader by vertex factory and type, and UE's
+  `FShaderResourceTable` (which uniform buffer resource lands in which t/s register).
+- `wgsl.rs`: DXBC to WGSL. Registers are `vec4<u32>` bits with bitcasts per instruction. cbN is binding N, tN 16+N,
+  sN 48+N, and structured buffers are storage `array<u32>`. Inputs are locations by register, plus 15 for UE's clip
+  z/w (SV_Position z is UE's reversed-Z depth, not ours). naga validates the output.
+- `fxmat.rs`: everything else a material needs.
+  - Preshaders: stock 5.4 opcodes over the MI chain's values.
+  - Parameter collections: found by StateId. An index is cached at `<cache>/fx/mpc_index.json`. The stage light
+    colour is white.
+  - Textures: chosen by the resource table (sRGB as the texture says) and given mips. Samplers follow the
+    material's SamplerSource or the texture's address mode.
+  - Blend mode and two-sided come from the material.
+  - The vertex shader writes the Niagara mesh VF interpolants by semantic.
+  - The View buffer is built in AJ's layout (stock 5.4 to row 147, then 3 more floats: time [150].yz, mip bias
+    [151].x). Its matrices come from our camera with a reversed infinite projection, near 10.
+  - Engine resources are neutral: fog volume clear, scene depth far (depth fade full), primitive data zero.
+- `render.rs`: one pipeline per material (auto layout). Bind group 0 is made per dynamic-parameter mask, group 1
+  holds the VS camera. Errors are caught in an error scope, and that material falls back to the stand-in.
+- The Effects panel lists each material: where its shader map came from, blend, textures, and notes on what was
+  stood in (hover for them).
+- Checks:
+  - `--shader <mat> [--wgsl f] [--material] [--probe dir]` prints the chain and disassembly, writes and validates
+    the WGSL, dumps constants, textures and notes, or renders 64 random-input pixels on the GPU and dumps everything
+    the CPU interpreter needs.
+  - Probes of `MI_ef_C1_uvscrollparam_tr` (PS 26) and `MI_ef_toneMapDissolve_2SdAF` (PS 23), 6 seeds each, against
+    `ue_shader_run.py` over the same disassembly, inputs, constants and textures: same discards, largest difference
+    under 0.001, which is bilinear filtering precision.
+  - All 10 materials of the vanilla sweep translate and build.
+  - The comparison script is kept on this PC only (D:/ClaudeScratch/effects/probe/compare.py).
+
+Not yet:
+- HDR: the material output clamps at 1 per draw, where the game blends in HDR and tonemaps.
+- The game's vertex shader isn't translated (WPO and custom UVs are ignored). COLOR3-5 (dynamic parameter sets
+  1-3) read zero.
+- There are no fog, scene colour or depth: depth fade is always full, so soft edges against the floor don't fade.
+- Engine textures beyond the stand-ins, and cube textures (a material that samples one falls back).
+- An in-game side by side. The viewport now shows the sweep's materials soft, textured and scrolling, but the rings
+  still draw nearly whole from the camera's spot. Whether the game cuts them to an arc through inputs we don't feed
+  yet (dynamic parameters, time) needs a capture from the Aj Deluxe session.
 
 ## 10. Phases
 

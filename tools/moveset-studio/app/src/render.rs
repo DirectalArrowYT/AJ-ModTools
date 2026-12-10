@@ -5,7 +5,9 @@ use glam::{Mat4, Vec3, Vec4};
 use std::f32::consts::PI;
 use wgpu::util::DeviceExt;
 
-const COLOR: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
+/// the viewport renders into sRGB (shaders write linear, blending happens in linear) and egui reads the same texture
+/// through a plain Rgba8Unorm view, so it gets display values
+const COLOR: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
 const DEPTH: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 
 const SHADER: &str = r#"
@@ -13,6 +15,13 @@ struct U { view_proj: mat4x4<f32>, color: vec4<f32>, params: vec4<f32> };
 @group(0) @binding(0) var<uniform> u: U;
 
 struct VO { @builtin(position) clip: vec4<f32>, @location(0) world: vec3<f32>, @location(1) n: vec3<f32>, @location(2) color: vec4<f32> };
+
+// display value -> linear (the target encodes back to sRGB)
+fn lin(c: vec4<f32>) -> vec4<f32> {
+    let x = clamp(c.rgb, vec3<f32>(0.0), vec3<f32>(1.0));
+    let l = select(pow((x + 0.055) / 1.055, vec3<f32>(2.4)), x / 12.92, x <= vec3<f32>(0.04045));
+    return vec4<f32>(l, c.a);
+}
 
 @vertex fn vs_solid(@location(0) p: vec3<f32>, @location(1) n: vec3<f32>) -> VO {
     var o: VO;
@@ -39,15 +48,15 @@ struct VO { @builtin(position) clip: vec4<f32>, @location(0) world: vec3<f32>, @
         let c = floor(i.world.x / 50.0) + floor(i.world.y / 50.0);
         let k = select(0.20, 0.25, (c - 2.0 * floor(c / 2.0)) > 0.5);
         let fade = clamp(1.0 - length(i.world.xy) / 600.0, 0.0, 1.0);
-        return vec4<f32>(vec3<f32>(k) * (0.4 + 0.6 * fade), 1.0);
+        return lin(vec4<f32>(vec3<f32>(k) * (0.4 + 0.6 * fade), 1.0));
     }
     let l = normalize(vec3<f32>(0.4, -0.5, 0.75));
     let d = max(dot(n, l), 0.0);
     let rim = pow(1.0 - abs(n.z * 0.3 + 0.7 * dot(n, l)), 2.0);
     if (u.params.y > 0.5) {           // translucent volume
-        return vec4<f32>(i.color.rgb * (0.6 + 0.4 * d), i.color.a);
+        return lin(vec4<f32>(i.color.rgb * (0.6 + 0.4 * d), i.color.a));
     }
-    return vec4<f32>(i.color.rgb * (0.25 + 0.75 * d) + vec3<f32>(0.04) * rim, 1.0);
+    return lin(vec4<f32>(i.color.rgb * (0.25 + 0.75 * d) + vec3<f32>(0.04) * rim, 1.0));
 }
 
 // textured character: diffuse texture with a soft two-tone (toon-ish) light
@@ -70,7 +79,7 @@ struct TO { @builtin(position) clip: vec4<f32>, @location(0) n: vec3<f32>, @loca
     let l = normalize(vec3<f32>(0.4, -0.5, 0.75));
     let d = dot(n, l);
     let shade = mix(0.62, 1.0, smoothstep(0.0, 0.12, d));
-    return vec4<f32>(c.rgb * shade, 1.0);
+    return lin(vec4<f32>(c.rgb * shade, 1.0));
 }
 
 // effect mesh particles (approximate until materials are translated): the main texture's brightness is the
@@ -92,17 +101,52 @@ struct FO { @builtin(position) clip: vec4<f32>, @location(0) uv: vec2<f32>, @loc
     let lum = max(t.r, max(t.g, t.b));
     let op = clamp(clamp(i.color.a, 0.0, 1.0) * lum * t.a, 0.0, 1.0);
     let e = vec3<f32>(1.0) - exp(-max(i.color.rgb, vec3<f32>(0.0)));
-    return vec4<f32>(e * op, op);
+    return vec4<f32>(lin(vec4<f32>(e, 1.0)).rgb * op, op);
 }
 "#;
 
-/// one batch of effect mesh instances: mesh key, index range, texture key ("" = white)
+/// one effect mesh instance: mesh key, index range, its material (key of `add_fx_mat`, drawn with its own
+/// translated shader) or else the stand-in texture key ("" = white)
 pub struct FxDraw {
     pub mesh: String,
     pub first: u32,
     pub count: u32,
+    pub mat: String,
     pub tex: String,
-    pub inst: Instance,
+    pub dyn_mask: u32,
+    pub inst: FxInstance,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
+pub struct FxInstance {
+    pub model: [[f32; 4]; 4],
+    pub color: [f32; 4],
+    pub dyn0: [f32; 4],
+}
+
+/// a material's pipeline and its resources; bind group 0 per dynamic-parameter mask (cb2 differs)
+struct FxMatGpu {
+    pipeline: wgpu::RenderPipeline,
+    layout0: wgpu::BindGroupLayout,
+    cbs: std::collections::BTreeMap<u32, wgpu::Buffer>,
+    views: std::collections::BTreeMap<u32, wgpu::TextureView>,
+    storage: std::collections::BTreeMap<u32, wgpu::Buffer>,
+    samplers: std::collections::BTreeMap<u32, wgpu::Sampler>,
+    groups: std::collections::HashMap<u32, wgpu::BindGroup>,
+    vf_keep: Vec<wgpu::Buffer>,
+    vf_rows: usize,
+    view_rows: usize,
+    vsu: wgpu::Buffer,
+    vsu_bind: wgpu::BindGroup,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
+struct Vsu {
+    raster: [[f32; 4]; 4],
+    ue_clip: [[f32; 4]; 4],
+    pvt: [f32; 4],
 }
 
 #[repr(C)]
@@ -153,6 +197,7 @@ pub struct Viewport {
     fx_tex: std::collections::HashMap<String, wgpu::BindGroup>,
     fx_white: Option<wgpu::BindGroup>,
     fx_buf: Option<(wgpu::Buffer, usize)>,
+    fx_mats: std::collections::HashMap<String, Result<FxMatGpu, String>>,
     target: Option<(wgpu::Texture, wgpu::TextureView, wgpu::TextureView, [u32; 2])>,
     pub tex_id: Option<egui::TextureId>,
 }
@@ -205,9 +250,9 @@ const UV: wgpu::VertexBufferLayout<'static> = wgpu::VertexBufferLayout {
     attributes: &wgpu::vertex_attr_array![2 => Float32x2],
 };
 const FXINST: wgpu::VertexBufferLayout<'static> = wgpu::VertexBufferLayout {
-    array_stride: 80,
+    array_stride: 96,
     step_mode: wgpu::VertexStepMode::Instance,
-    attributes: &wgpu::vertex_attr_array![3 => Float32x4, 4 => Float32x4, 5 => Float32x4, 6 => Float32x4, 7 => Float32x4],
+    attributes: &wgpu::vertex_attr_array![3 => Float32x4, 4 => Float32x4, 5 => Float32x4, 6 => Float32x4, 7 => Float32x4, 8 => Float32x4],
 };
 const INST: wgpu::VertexBufferLayout<'static> = wgpu::VertexBufferLayout {
     array_stride: 80,
@@ -380,6 +425,7 @@ impl Viewport {
             fx_tex: Default::default(),
             fx_white: None,
             fx_buf: None,
+            fx_mats: Default::default(),
             bgl,
             floor,
             sphere,
@@ -482,6 +528,31 @@ impl Viewport {
         self.fx_tex.insert(key.to_string(), b);
     }
 
+    pub fn has_fx_mat(&self, key: &str) -> bool {
+        self.fx_mats.contains_key(key)
+    }
+
+    /// the material's own pipeline; Err (kept, so it isn't retried) when wgpu rejects it, and the stand-in draws
+    pub fn fx_mat_status(&self, key: &str) -> Option<Result<(), String>> {
+        self.fx_mats.get(key).map(|r| r.as_ref().map(|_| ()).map_err(|e| e.clone()))
+    }
+
+    pub fn add_fx_mat(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, key: &str, m: &crate::fxmat::FxMaterial) {
+        let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
+        let r = fx_material(device, queue, m);
+        let err = pollster::block_on(scope.pop());
+        let r = match (r, err) {
+            (Ok(g), None) => Ok(g),
+            (_, Some(e)) => Err(format!("{e}")),
+            (Err(e), None) => Err(e),
+        };
+        match &r {
+            Ok(_) => eprintln!("fx material {key}: own shader"),
+            Err(e) => eprintln!("fx material {key}: stand-in ({e})"),
+        }
+        self.fx_mats.insert(key.to_string(), r);
+    }
+
     pub fn update_mesh(&self, queue: &wgpu::Queue, verts: &[[f32; 6]]) {
         if let Some((vb, _, _, n)) = &self.mesh {
             if *n == verts.len() {
@@ -498,6 +569,7 @@ impl Viewport {
         view_proj: Mat4,
         spheres: &[Instance],
         fx: &[FxDraw],
+        fx_time: f32,
     ) -> egui::TextureId {
         let (device, queue) = (&rs.device, &rs.queue);
         let size = [size[0].max(16), size[1].max(16)];
@@ -514,14 +586,24 @@ impl Viewport {
                     view_formats: &[],
                 })
             };
-            let color = mk(COLOR, wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING);
+            let color = device.create_texture(&wgpu::TextureDescriptor {
+                label: Some("viewport"),
+                size: wgpu::Extent3d { width: size[0], height: size[1], depth_or_array_layers: 1 },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: COLOR,
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+                view_formats: &[wgpu::TextureFormat::Rgba8Unorm],
+            });
             let depth = mk(DEPTH, wgpu::TextureUsages::RENDER_ATTACHMENT);
             let cv = color.create_view(&Default::default());
+            let ev = color.create_view(&wgpu::TextureViewDescriptor { format: Some(wgpu::TextureFormat::Rgba8Unorm), ..Default::default() });
             let dv = depth.create_view(&Default::default());
             let mut r = rs.renderer.write();
             match self.tex_id {
-                Some(id) => r.update_egui_texture_from_wgpu_texture(device, &cv, wgpu::FilterMode::Linear, id),
-                None => self.tex_id = Some(r.register_native_texture(device, &cv, wgpu::FilterMode::Linear)),
+                Some(id) => r.update_egui_texture_from_wgpu_texture(device, &ev, wgpu::FilterMode::Linear, id),
+                None => self.tex_id = Some(r.register_native_texture(device, &ev, wgpu::FilterMode::Linear)),
             }
             drop(r);
             self.target = Some((color, cv, dv, size));
@@ -558,15 +640,39 @@ impl Viewport {
                 self.fx_buf = Some((
                     device.create_buffer(&wgpu::BufferDescriptor {
                         label: Some("fx instances"),
-                        size: (need.next_power_of_two().max(64) * std::mem::size_of::<Instance>()) as u64,
+                        size: (need.next_power_of_two().max(64) * std::mem::size_of::<FxInstance>()) as u64,
                         usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
                         mapped_at_creation: false,
                     }),
                     need.next_power_of_two().max(64),
                 ));
             }
-            let inst: Vec<Instance> = fx.iter().map(|d| d.inst).collect();
+            let inst: Vec<FxInstance> = fx.iter().map(|d| d.inst).collect();
             queue.write_buffer(&self.fx_buf.as_ref().unwrap().0, 0, bytemuck::cast_slice(&inst));
+            // per-frame material state: the View buffer, the VS camera, a bind group per dynamic-parameter mask
+            let vparams = crate::fxmat::ViewParams { raster: view_proj, size: [size[0] as f32, size[1] as f32], time: fx_time };
+            let mut masks: std::collections::HashMap<&str, Vec<u32>> = Default::default();
+            for d in fx {
+                let e = masks.entry(d.mat.as_str()).or_default();
+                if !e.contains(&d.dyn_mask) {
+                    e.push(d.dyn_mask);
+                }
+            }
+            for (key, ms) in masks {
+                let Some(Ok(g)) = self.fx_mats.get_mut(key) else { continue };
+                let (view, ue_clip, eye) = crate::fxmat::view_buffer(&vparams, g.view_rows);
+                if let Some(b) = g.cbs.get(&crate::fxmat::VIEW_SLOT) {
+                    queue.write_buffer(b, 0, bytemuck::cast_slice(&view));
+                }
+                let vsu = Vsu { raster: vp, ue_clip: ue_clip.to_cols_array_2d(), pvt: [-eye.x, -eye.y, -eye.z, 0.0] };
+                queue.write_buffer(&g.vsu, 0, bytemuck::bytes_of(&vsu));
+                for m in ms {
+                    if !g.groups.contains_key(&m) {
+                        let b = fx_group(device, queue, g, m);
+                        g.groups.insert(m, b);
+                    }
+                }
+            }
         }
         let (_, cv, dv, _) = self.target.as_ref().unwrap();
         let mut enc = device.create_command_encoder(&Default::default());
@@ -578,7 +684,7 @@ impl Viewport {
                     depth_slice: None,
                     resolve_target: None,
                     ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(wgpu::Color { r: 0.11, g: 0.12, b: 0.14, a: 1.0 }),
+                        load: wgpu::LoadOp::Clear(wgpu::Color { r: 0.0116, g: 0.0137, b: 0.0185, a: 1.0 }), // linear for sRGB 0.11, 0.12, 0.14
                         store: wgpu::StoreOp::Store,
                     },
                 })],
@@ -618,20 +724,36 @@ impl Viewport {
                 pass.draw_indexed(0..self.sphere.2, 0, 0..spheres.len() as u32);
             }
             if !fx.is_empty() {
-                pass.set_pipeline(&self.fx);
-                pass.set_bind_group(0, &self.u_inst.bind, &[]);
                 pass.set_vertex_buffer(2, self.fx_buf.as_ref().unwrap().0.slice(..));
-                // consecutive draws of the same mesh range and texture go in one instanced call
+                // consecutive draws of the same mesh range and material go in one instanced call
                 let mut i = 0;
                 while i < fx.len() {
                     let d = &fx[i];
                     let mut j = i + 1;
-                    while j < fx.len() && fx[j].mesh == d.mesh && fx[j].first == d.first && fx[j].count == d.count && fx[j].tex == d.tex {
+                    while j < fx.len()
+                        && fx[j].mesh == d.mesh
+                        && fx[j].first == d.first
+                        && fx[j].count == d.count
+                        && fx[j].mat == d.mat
+                        && fx[j].tex == d.tex
+                        && fx[j].dyn_mask == d.dyn_mask
+                    {
                         j += 1;
                     }
                     if let Some((vb, uvb, ib)) = self.fx_meshes.get(&d.mesh) {
-                        let bind = self.fx_tex.get(&d.tex).or(self.fx_white.as_ref()).unwrap();
-                        pass.set_bind_group(1, bind, &[]);
+                        match self.fx_mats.get(&d.mat) {
+                            Some(Ok(g)) if g.groups.contains_key(&d.dyn_mask) => {
+                                pass.set_pipeline(&g.pipeline);
+                                pass.set_bind_group(0, &g.groups[&d.dyn_mask], &[]);
+                                pass.set_bind_group(1, &g.vsu_bind, &[]);
+                            }
+                            _ => {
+                                pass.set_pipeline(&self.fx);
+                                pass.set_bind_group(0, &self.u_inst.bind, &[]);
+                                let bind = self.fx_tex.get(&d.tex).or(self.fx_white.as_ref()).unwrap();
+                                pass.set_bind_group(1, bind, &[]);
+                            }
+                        }
                         pass.set_vertex_buffer(0, vb.slice(..));
                         pass.set_vertex_buffer(1, uvb.slice(..));
                         pass.set_index_buffer(ib.slice(..), wgpu::IndexFormat::Uint32);
@@ -645,6 +767,312 @@ impl Viewport {
         let _ = &self.bgl;
         self.tex_id.unwrap()
     }
+}
+
+fn mipmapped(device: &wgpu::Device, queue: &wgpu::Queue, img: &crate::import::Image, format: wgpu::TextureFormat) -> wgpu::Texture {
+    // box-filtered mips on the CPU (in the stored encoding; close enough for effect masks)
+    let mut levels = vec![(img.w, img.h, img.rgba.clone())];
+    while let Some(&(w, h, ref px)) = levels.last() {
+        if w == 1 && h == 1 {
+            break;
+        }
+        let (nw, nh) = ((w / 2).max(1), (h / 2).max(1));
+        let mut out = vec![0u8; (nw * nh * 4) as usize];
+        for y in 0..nh {
+            for x in 0..nw {
+                for c in 0..4 {
+                    let mut sum = 0u32;
+                    for (dx, dy) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
+                        let (sx, sy) = ((x * 2 + dx).min(w - 1), (y * 2 + dy).min(h - 1));
+                        sum += px[((sy * w + sx) * 4 + c) as usize] as u32;
+                    }
+                    out[((y * nw + x) * 4 + c) as usize] = ((sum + 2) / 4) as u8;
+                }
+            }
+        }
+        levels.push((nw, nh, out));
+    }
+    let t = device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("fx material"),
+        size: wgpu::Extent3d { width: img.w, height: img.h, depth_or_array_layers: 1 },
+        mip_level_count: levels.len() as u32,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format,
+        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+        view_formats: &[],
+    });
+    for (i, (w, h, px)) in levels.iter().enumerate() {
+        queue.write_texture(
+            wgpu::TexelCopyTextureInfo { texture: &t, mip_level: i as u32, origin: wgpu::Origin3d::ZERO, aspect: wgpu::TextureAspect::All },
+            px,
+            wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(w * 4), rows_per_image: None },
+            wgpu::Extent3d { width: *w, height: *h, depth_or_array_layers: 1 },
+        );
+    }
+    t
+}
+
+fn fx_material(device: &wgpu::Device, queue: &wgpu::Queue, m: &crate::fxmat::FxMaterial) -> Result<FxMatGpu, String> {
+    fx_material_with(device, queue, m, &m.vs, COLOR, true, &[VERT, UV, FXINST], std::mem::size_of::<Vsu>())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn fx_material_with(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    m: &crate::fxmat::FxMaterial,
+    vs_src: &str,
+    format: wgpu::TextureFormat,
+    blended: bool,
+    buffers: &[wgpu::VertexBufferLayout],
+    vsu_size: usize,
+) -> Result<FxMatGpu, String> {
+    use crate::fxmat::Blend;
+    use crate::wgsl::ResKind;
+    let fs = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("fx material ps"), source: wgpu::ShaderSource::Wgsl(m.t.wgsl.as_str().into()) });
+    let vs = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("fx material vs"), source: wgpu::ShaderSource::Wgsl(vs_src.into()) });
+    let c = |src, dst| wgpu::BlendComponent { src_factor: src, dst_factor: dst, operation: wgpu::BlendOperation::Add };
+    use wgpu::BlendFactor as F;
+    let blend = match m.blend {
+        Blend::Translucent => wgpu::BlendState { color: c(F::SrcAlpha, F::OneMinusSrcAlpha), alpha: c(F::Zero, F::OneMinusSrcAlpha) },
+        Blend::Additive => wgpu::BlendState { color: c(F::One, F::One), alpha: c(F::Zero, F::One) },
+        Blend::Modulate => wgpu::BlendState { color: c(F::Dst, F::Zero), alpha: c(F::Zero, F::One) },
+        Blend::AlphaComposite => wgpu::BlendState { color: c(F::One, F::OneMinusSrcAlpha), alpha: c(F::Zero, F::OneMinusSrcAlpha) },
+    };
+    let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some("fx material"),
+        layout: None,
+        vertex: wgpu::VertexState { module: &vs, entry_point: Some("vs_main"), compilation_options: Default::default(), buffers },
+        primitive: wgpu::PrimitiveState { cull_mode: None, ..Default::default() },
+        depth_stencil: blended.then(|| wgpu::DepthStencilState {
+            format: DEPTH,
+            depth_write_enabled: Some(false),
+            depth_compare: Some(wgpu::CompareFunction::Less),
+            stencil: Default::default(),
+            bias: Default::default(),
+        }),
+        multisample: Default::default(),
+        fragment: Some(wgpu::FragmentState {
+            module: &fs,
+            entry_point: Some("fs_main"),
+            compilation_options: Default::default(),
+            targets: &[Some(wgpu::ColorTargetState { format, blend: blended.then_some(blend), write_mask: wgpu::ColorWrites::ALL })],
+        }),
+        multiview_mask: None,
+        cache: None,
+    });
+    let mut cbs = std::collections::BTreeMap::new();
+    for (slot, rows) in &m.cbs {
+        let b = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("fx cb"),
+            size: (rows.len().max(4) * 4) as u64,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        queue.write_buffer(&b, 0, bytemuck::cast_slice(rows));
+        cbs.insert(*slot, b);
+    }
+    let (mut views, mut storage) = (std::collections::BTreeMap::new(), std::collections::BTreeMap::new());
+    for (reg, kind) in &m.t.resources {
+        let tb = m.textures.get(reg);
+        let fill = tb.map(|t| t.fill).unwrap_or([0.0; 4]);
+        let px: Vec<u8> = fill.iter().map(|v| (v.clamp(0.0, 1.0) * 255.0).round() as u8).collect();
+        let one = |dim, vdim| {
+            let t = device.create_texture(&wgpu::TextureDescriptor {
+                label: Some("fx engine stand-in"),
+                size: wgpu::Extent3d { width: 1, height: 1, depth_or_array_layers: 1 },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: dim,
+                format: wgpu::TextureFormat::Rgba8Unorm,
+                usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+                view_formats: &[],
+            });
+            queue.write_texture(
+                t.as_image_copy(),
+                &px,
+                wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(4), rows_per_image: Some(1) },
+                wgpu::Extent3d { width: 1, height: 1, depth_or_array_layers: 1 },
+            );
+            t.create_view(&wgpu::TextureViewDescriptor { dimension: Some(vdim), ..Default::default() })
+        };
+        match kind {
+            ResKind::Structured(_) | ResKind::Raw => {
+                let b = device.create_buffer(&wgpu::BufferDescriptor {
+                    label: Some("fx structured stand-in"),
+                    size: 16 * 64 * 4,
+                    usage: wgpu::BufferUsages::STORAGE,
+                    mapped_at_creation: true,
+                });
+                drop(b.slice(..).get_mapped_range_mut());
+                b.unmap();
+                storage.insert(*reg, b);
+            }
+            ResKind::Tex3d => {
+                views.insert(*reg, one(wgpu::TextureDimension::D3, wgpu::TextureViewDimension::D3));
+            }
+            ResKind::Tex2dArray => {
+                views.insert(*reg, one(wgpu::TextureDimension::D2, wgpu::TextureViewDimension::D2Array));
+            }
+            ResKind::Cube => return Err(format!("t{reg}: cube textures not supported yet")),
+            _ => {
+                let v = match tb.and_then(|t| t.image.as_ref().map(|i| (i, t.srgb))) {
+                    Some((img, srgb)) => {
+                        let f = if srgb { wgpu::TextureFormat::Rgba8UnormSrgb } else { wgpu::TextureFormat::Rgba8Unorm };
+                        mipmapped(device, queue, img, f).create_view(&Default::default())
+                    }
+                    None => one(wgpu::TextureDimension::D2, wgpu::TextureViewDimension::D2),
+                };
+                views.insert(*reg, v);
+            }
+        }
+    }
+    let mut samplers = std::collections::BTreeMap::new();
+    for (s, st) in &m.samplers {
+        let am = |clamp: bool| if clamp { wgpu::AddressMode::ClampToEdge } else { wgpu::AddressMode::Repeat };
+        samplers.insert(
+            *s,
+            device.create_sampler(&wgpu::SamplerDescriptor {
+                label: Some("fx material"),
+                address_mode_u: am(st.clamp_u),
+                address_mode_v: am(st.clamp_v),
+                address_mode_w: am(st.clamp_u),
+                mag_filter: wgpu::FilterMode::Linear,
+                min_filter: wgpu::FilterMode::Linear,
+                mipmap_filter: wgpu::MipmapFilterMode::Linear,
+                anisotropy_clamp: 8,
+                ..Default::default()
+            }),
+        );
+    }
+    let vsu = device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("fx vsu"),
+        size: vsu_size as u64,
+        usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+        mapped_at_creation: false,
+    });
+    let vsu_bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: None,
+        layout: &pipeline.get_bind_group_layout(1),
+        entries: &[wgpu::BindGroupEntry { binding: 0, resource: vsu.as_entire_binding() }],
+    });
+    let vf_rows = m.t.cbs.get(&crate::fxmat::VF_SLOT).copied().unwrap_or(0) as usize;
+    let view_rows = m.t.cbs.get(&crate::fxmat::VIEW_SLOT).copied().unwrap_or(0) as usize;
+    Ok(FxMatGpu { layout0: pipeline.get_bind_group_layout(0), pipeline, cbs, views, storage, samplers, groups: Default::default(), vf_keep: Vec::new(), vf_rows, view_rows, vsu, vsu_bind })
+}
+
+/// bind group 0 with the NiagaraMeshVF buffer for one dynamic-parameter mask
+fn fx_group(device: &wgpu::Device, queue: &wgpu::Queue, g: &mut FxMatGpu, mask: u32) -> wgpu::BindGroup {
+    let vf = device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("fx vf"),
+        size: (g.vf_rows.max(1) * 16) as u64,
+        usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+        mapped_at_creation: false,
+    });
+    queue.write_buffer(&vf, 0, bytemuck::cast_slice(&crate::fxmat::vf_buffer(g.vf_rows.max(1), mask)));
+    let mut entries = Vec::new();
+    for (slot, b) in &g.cbs {
+        let b = if *slot == crate::fxmat::VF_SLOT { &vf } else { b };
+        entries.push(wgpu::BindGroupEntry { binding: *slot, resource: b.as_entire_binding() });
+    }
+    for (reg, v) in &g.views {
+        entries.push(wgpu::BindGroupEntry { binding: crate::wgsl::TEX_BASE + reg, resource: wgpu::BindingResource::TextureView(v) });
+    }
+    for (reg, b) in &g.storage {
+        entries.push(wgpu::BindGroupEntry { binding: crate::wgsl::TEX_BASE + reg, resource: b.as_entire_binding() });
+    }
+    for (s, smp) in &g.samplers {
+        entries.push(wgpu::BindGroupEntry { binding: crate::wgsl::SAMPLER_BASE + s, resource: wgpu::BindingResource::Sampler(smp) });
+    }
+    let bg = device.create_bind_group(&wgpu::BindGroupDescriptor { label: Some("fx material"), layout: &g.layout0, entries: &entries });
+    // keep the VF buffer alive with the group
+    g.vf_keep.push(vf);
+    bg
+}
+
+/// Render a material's translated pixel shader for `n` (<= 64) pixels of an 8x8 target, each with its own input
+/// registers (`inputs[i]`: 15 registers + ue_zw), unblended into Rgba32Float; returns o0 per pixel. For checking
+/// the translation against a reference.
+pub fn probe(device: &wgpu::Device, queue: &wgpu::Queue, m: &crate::fxmat::FxMaterial, inputs: &[[[f32; 4]; 16]], view: &[u32], dyn_mask: u32) -> Result<Vec<[f32; 4]>, String> {
+    let n = inputs.len().min(64);
+    let mut vs = String::new();
+    vs += "struct P { d: array<vec4<f32>, 1024> };\n@group(1) @binding(0) var<uniform> pu: P;\n";
+    vs += "struct VsOut {\n    @builtin(position) clip: vec4<f32>,\n";
+    for (r, flat) in &m.t.inputs {
+        vs += &format!("    @location({r}){} o{r}: vec4<f32>,\n", if *flat { " @interpolate(flat)" } else { "" });
+    }
+    vs += "    @location(15) ue_zw: vec4<f32>,\n};\n";
+    vs += "@vertex fn vs_main(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> VsOut {\n";
+    vs += "    let px = f32(ii % 8u); let py = f32(ii / 8u);\n";
+    vs += "    var c = vec2<f32>(px, py); if (vi == 1u) { c.x += 1.8; } if (vi == 2u) { c.y += 1.8; }\n";
+    vs += "    var o: VsOut;\n    o.clip = vec4<f32>(c.x / 4.0 - 1.0, 1.0 - c.y / 4.0, 0.5, 1.0);\n";
+    for r in m.t.inputs.keys() {
+        vs += &format!("    o.o{r} = pu.d[ii * 16u + {r}u];\n");
+    }
+    vs += "    o.ue_zw = pu.d[ii * 16u + 15u];\n    return o;\n}\n";
+    let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
+    let g = fx_material_with(device, queue, m, &vs, wgpu::TextureFormat::Rgba32Float, false, &[], 1024 * 16);
+    let mut g = match g {
+        Ok(g) => g,
+        Err(e) => return Err(e),
+    };
+    if let Some(b) = g.cbs.get(&crate::fxmat::VIEW_SLOT) {
+        queue.write_buffer(b, 0, bytemuck::cast_slice(view));
+    }
+    let mut flat: Vec<[f32; 4]> = vec![[0.0; 4]; 1024];
+    for (i, regs) in inputs.iter().take(n).enumerate() {
+        flat[i * 16..i * 16 + 16].copy_from_slice(regs);
+    }
+    queue.write_buffer(&g.vsu, 0, bytemuck::cast_slice(&flat));
+    let bg = fx_group(device, queue, &mut g, dyn_mask);
+    let target = device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("probe"),
+        size: wgpu::Extent3d { width: 8, height: 8, depth_or_array_layers: 1 },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: wgpu::TextureFormat::Rgba32Float,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+        view_formats: &[],
+    });
+    let tv = target.create_view(&Default::default());
+    let read = device.create_buffer(&wgpu::BufferDescriptor { label: Some("probe read"), size: 256 * 8, usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
+    let mut enc = device.create_command_encoder(&Default::default());
+    {
+        let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("probe"),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: &tv,
+                depth_slice: None,
+                resolve_target: None,
+                ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT), store: wgpu::StoreOp::Store },
+            })],
+            ..Default::default()
+        });
+        pass.set_pipeline(&g.pipeline);
+        pass.set_bind_group(0, &bg, &[]);
+        pass.set_bind_group(1, &g.vsu_bind, &[]);
+        pass.draw(0..3, 0..n as u32);
+    }
+    enc.copy_texture_to_buffer(
+        target.as_image_copy(),
+        wgpu::TexelCopyBufferInfo { buffer: &read, layout: wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(256), rows_per_image: Some(8) } },
+        wgpu::Extent3d { width: 8, height: 8, depth_or_array_layers: 1 },
+    );
+    queue.submit([enc.finish()]);
+    read.slice(..).map_async(wgpu::MapMode::Read, |_| {});
+    let _ = device.poll(wgpu::PollType::wait_indefinitely());
+    if let Some(e) = pollster::block_on(scope.pop()) {
+        return Err(format!("{e}"));
+    }
+    let data = read.slice(..).get_mapped_range();
+    let px: &[f32] = bytemuck::cast_slice(&data);
+    Ok((0..n).map(|i| {
+        let (x, y) = (i % 8, i / 8);
+        let o = y * 64 + x * 4;
+        [px[o], px[o + 1], px[o + 2], px[o + 3]]
+    }).collect())
 }
 
 pub fn sphere_instance(center: Vec3, radius: f32, color: Vec4) -> Instance {

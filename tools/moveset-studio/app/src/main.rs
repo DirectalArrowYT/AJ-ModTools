@@ -6,7 +6,11 @@ mod data;
 mod png;
 mod project;
 mod import;
+mod dxbc;
 mod fx;
+mod fxmat;
+mod matshader;
+mod wgsl;
 mod niagara;
 mod niagara_sim;
 mod vvm;
@@ -1170,7 +1174,7 @@ impl App {
         let ppp = ui.ctx().pixels_per_point();
         let px = [(size.x * ppp) as u32, (size.y * ppp) as u32];
         let vpm = self.cam.view_proj(size.x / size.y.max(1.0));
-        let id = vp.render(rs, px, vpm, &spheres, &fx_draws);
+        let id = vp.render(rs, px, vpm, &spheres, &fx_draws, self.t);
         let resp = ui.add(egui::Image::new(egui::load::SizedTexture::new(id, size)).sense(Sense::click_and_drag()));
         if resp.dragged_by(egui::PointerButton::Primary) {
             let d = resp.drag_delta();
@@ -1305,12 +1309,25 @@ impl App {
                         vp.add_fx_tex(&rs.device, &rs.queue, &tex, img);
                     }
                 }
+                let mut mat = String::new();
+                // MS_FX_STANDIN=1: draw every material with the stand-in (to compare)
+                let standin = std::env::var_os("MS_FX_STANDIN").is_some();
+                if let (Some(Ok(fm)), false) = (assets.materials.get(&d.material), standin) {
+                    if !vp.has_fx_mat(&d.material) {
+                        vp.add_fx_mat(&rs.device, &rs.queue, &d.material, fm);
+                    }
+                    if matches!(vp.fx_mat_status(&d.material), Some(Ok(()))) {
+                        mat = d.material.clone();
+                    }
+                }
                 out.push(render::FxDraw {
                     mesh: d.mesh,
                     first,
                     count,
+                    mat,
                     tex,
-                    inst: render::Instance { model: d.model.to_cols_array_2d(), color: d.color },
+                    dyn_mask: d.dyn_mask,
+                    inst: render::FxInstance { model: d.model.to_cols_array_2d(), color: d.color, dyn0: d.dyn0 },
                 });
             }
         }
@@ -1366,9 +1383,10 @@ impl App {
                 let assets = assets.clone();
                 ui.label(
                     egui::RichText::new(format!(
-                        "viewport: {} meshes, {} textures (approximate materials){}",
+                        "viewport: {} meshes, {} of {} materials with their own shader{}",
                         assets.meshes.values().filter(|m| m.is_some()).count(),
-                        assets.textures.len(),
+                        assets.materials.values().filter(|m| m.is_ok()).count(),
+                        assets.materials.len(),
                         if assets.skipped.is_empty() { String::new() } else { format!("; {} distortion materials not drawn", assets.skipped.len()) }
                     ))
                     .weak()
@@ -1376,6 +1394,10 @@ impl App {
                 );
                 for n in &assets.notes {
                     ui.colored_label(Color32::YELLOW, egui::RichText::new(n).size(11.0));
+                }
+                for m in assets.materials.values().flatten() {
+                    ui.label(egui::RichText::new(crate::fxmat::summary(m)).weak().size(11.0)).on_hover_text(m.notes.join("
+"));
                 }
                 let sys = sys.clone();
                 let cpu = sys.emitters.iter().filter(|e| e.cpu).count();

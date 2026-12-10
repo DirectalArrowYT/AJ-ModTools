@@ -19,6 +19,9 @@ dirs = "5"
 unicode-normalization = "0.1"
 sha1_smol = "1"
 png = "0.17"
+libloading = "0.8"
+pollster = "0.4"
+naga = { version = "=29.0.4", features = ["wgsl-in"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 eframe = { version = "0.34.3", default-features = false, features = ["wayland", "x11", "wgpu", "default_fonts"] }

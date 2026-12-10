@@ -164,6 +164,7 @@ pub fn clip_files(fm: &Fmcli, pl: &str, game_path: &str) -> Result<(PathBuf, Pat
 }
 
 /// RGBA8 image
+#[derive(Clone)]
 pub struct Image {
     pub w: u32,
     pub h: u32,

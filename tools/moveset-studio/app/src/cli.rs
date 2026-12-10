@@ -54,6 +54,7 @@ pub fn run(args: &[String]) -> Option<i32> {
         "--changes" if a.len() == 1 => changes(a[0]),
         "--export" => export(a.first().copied().unwrap_or(".")),
         "--fx" if !a.is_empty() => fx(&a),
+        "--shader" if !a.is_empty() => shader(&a),
         "--check" => crate::check(a.first().copied().unwrap_or("Pl02"), a.get(1).copied()),
         c if c.starts_with("--") => {
             eprint!("{USAGE}");
@@ -379,6 +380,80 @@ fn export(proj: &str) -> Result<()> {
     Ok(())
 }
 
+/// --shader <material> [--paks dir] [--vf FNiagaraMeshVertexFactory] [--type TBasePassPSFNoLightMapPolicy] [--index N]
+fn shader(a: &[&str]) -> Result<()> {
+    let mut fm = Fmcli::from_env();
+    let mut wgsl_out: Option<PathBuf> = None;
+    let mut material = false;
+    let mut probe: Option<PathBuf> = None;
+    let (mut path, mut vf, mut ty, mut index) = (None, "FNiagaraMeshVertexFactory".to_string(), "TBasePassPSFNoLightMapPolicy".to_string(), None);
+    let mut it = a.iter();
+    while let Some(x) = it.next() {
+        match *x {
+            "--paks" => fm.paks = Some(PathBuf::from(it.next().context("--paks <dir>")?)),
+            "--vf" => vf = it.next().context("--vf")?.to_string(),
+            "--type" => ty = it.next().context("--type")?.to_string(),
+            "--index" => index = Some(it.next().context("--index")?.parse::<usize>()?),
+            "--material" => material = true,
+            "--probe" => probe = Some(PathBuf::from(it.next().context("--probe <dir>")?)),
+            "--wgsl" => wgsl_out = Some(PathBuf::from(it.next().context("--wgsl <file>")?)),
+            p => path = Some(p.trim_end_matches(".uasset").to_string()),
+        }
+    }
+    let path = path.context("--shader <material>")?;
+    if let Some(dir) = probe {
+        return probe_material(&fm, &path, &dir);
+    }
+    if material {
+        let m = crate::fxmat::load(&fm, &path)?;
+        println!("{}", crate::fxmat::summary(&m));
+        for (s, v) in &m.cbs {
+            let f: Vec<String> = v.chunks(4).take(20).map(|c| format!("({})", c.iter().map(|u| format!("{:.3}", f32::from_bits(*u))).collect::<Vec<_>>().join(","))).collect();
+            if v.iter().any(|&u| u != 0) {
+                println!("cb{s}: {}", f.join(" "));
+            }
+        }
+        for (r, t) in &m.textures {
+            println!("t{r}: {} srgb {} {}", if t.path.is_empty() { "(engine stand-in)" } else { &t.path }, t.srgb, t.image.as_ref().map(|i| format!("{}x{}", i.w, i.h)).unwrap_or_default());
+        }
+        for (s, st) in &m.samplers {
+            println!("s{s}: {st:?}");
+        }
+        for n in &m.notes {
+            println!("note: {n}");
+        }
+        return Ok(());
+    }
+    let mc = crate::matshader::material_chain(&fm, &path)?;
+    println!("chain: {}", mc.chain.iter().map(|c| c.0.as_str()).collect::<Vec<_>>().join(" -> "));
+    println!("shader map from {}", mc.chain[mc.map_at].0);
+    let i = match index {
+        Some(i) => i,
+        None => mc.resource_index(&vf, &ty).with_context(|| format!("no {ty} for {vf}"))?,
+    };
+    let (sh, rt) = mc.shader(i, crate::matshader::oodle_path(&fm).as_deref())?;
+    println!("resource table: bits {:#x} textures {:?} samplers {:?} srvs {:?} uavs {:?} hashes {:x?}", rt.bits, rt.textures, rt.samplers, rt.srvs, rt.uavs, rt.layout_hashes);
+    println!("shader {i}: kind {} sm{}.{}, {} instructions", sh.kind, sh.major, sh.minor, sh.ins.len());
+    for e in &sh.inputs {
+        println!("  in  {}{} v{} mask {:04b} used {:04b} sys {} type {}", e.name, e.index, e.register, e.mask, e.used, e.sysval, e.comp_type);
+    }
+    for e in &sh.outputs {
+        println!("  out {}{} o{} mask {:04b}", e.name, e.index, e.register, e.mask);
+    }
+    if let Some(out) = wgsl_out {
+        let t = crate::wgsl::translate(&sh)?;
+        std::fs::write(&out, &t.wgsl)?;
+        let module = naga::front::wgsl::parse_str(&t.wgsl).map_err(|e| anyhow::anyhow!("{}", e.emit_to_string(&t.wgsl)))?;
+        naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all())
+            .validate(&module)
+            .map_err(|e| anyhow::anyhow!("{}", e.emit_to_string(&t.wgsl)))?;
+        println!("wgsl: {} lines, valid; cbs {:?} resources {:?} samplers {:?} inputs {:?} notes {:?}", t.wgsl.lines().count(), t.cbs, t.resources, t.samplers, t.inputs, t.notes);
+        return Ok(());
+    }
+    print!("{}", crate::dxbc::disasm(&sh));
+    Ok(())
+}
+
 fn fx(a: &[&str]) -> Result<()> {
     let mut fm = Fmcli::from_env();
     let mut path = None;
@@ -471,6 +546,90 @@ fn fx(a: &[&str]) -> Result<()> {
         for w in &sim.warnings {
             println!("warning: {w}");
         }
+    }
+    Ok(())
+}
+
+/// render 64 pixels of a material's translated shader with random inputs and dump everything a reference
+/// interpreter needs to run the same pixels: probe.json (inputs, constant buffers, GPU result) and t<N>.rgba textures
+fn probe_material(fm: &Fmcli, path: &str, dir: &std::path::Path) -> Result<()> {
+    use serde_json::json;
+    let m = crate::fxmat::load(fm, path)?;
+    std::fs::create_dir_all(dir)?;
+    let instance = wgpu::Instance::default();
+    let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default())).map_err(|e| anyhow::anyhow!("{e}"))?;
+    let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default())).map_err(|e| anyhow::anyhow!("{e}"))?;
+    let mut seed = std::env::var("MS_PROBE_SEED").ok().and_then(|s| s.parse().ok()).unwrap_or(0x1234_5678u64);
+    let mut rnd = || {
+        seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        ((seed >> 40) as f32) / (1u64 << 24) as f32
+    };
+    let n = 64;
+    let mut inputs = vec![[[0f32; 4]; 16]; n];
+    let mut sv = Vec::new();
+    for (i, regs) in inputs.iter_mut().enumerate() {
+        for r in m.t.inputs.keys() {
+            for c in 0..4 {
+                regs[*r as usize][c] = rnd();
+            }
+            for (reg, mask, name, _) in &m.sig {
+                if reg == r && name == "PRIMITIVE_ID" {
+                    for c in 0..4 {
+                        if mask >> c & 1 != 0 {
+                            regs[*r as usize][c] = 0.0;
+                        }
+                    }
+                }
+            }
+        }
+        let w = 200.0 + 800.0 * rnd();
+        regs[15] = [10.0, w, 0.0, 0.0];
+        sv.push([(i % 8) as f32 + 0.5, (i / 8) as f32 + 0.5, 10.0 / w, w]);
+    }
+    let cam = crate::render::Camera::default();
+    let vp = crate::fxmat::ViewParams { raster: cam.view_proj(1.0), size: [8.0, 8.0], time: 1.0 };
+    let rows = m.t.cbs.get(&crate::fxmat::VIEW_SLOT).copied().unwrap_or(0) as usize;
+    let (view, _, _) = crate::fxmat::view_buffer(&vp, rows);
+    let mask = 1;
+    let out = crate::render::probe(&device, &queue, &m, &inputs, &view, mask).map_err(|e| anyhow::anyhow!("{e}"))?;
+    let mut cbs = serde_json::Map::new();
+    for (slot, v) in &m.cbs {
+        let v: Vec<u32> = match *slot {
+            crate::fxmat::VIEW_SLOT => view.clone(),
+            crate::fxmat::VF_SLOT => crate::fxmat::vf_buffer(v.len() / 4, mask),
+            _ => v.clone(),
+        };
+        cbs.insert(slot.to_string(), json!(v));
+    }
+    let mut tex = serde_json::Map::new();
+    for (reg, t) in &m.textures {
+        let st = m.tex_sampler.get(reg).and_then(|s| m.samplers.get(s));
+        let file = t.image.as_ref().map(|img| {
+            let f = dir.join(format!("t{reg}.rgba"));
+            let _ = std::fs::write(&f, &img.rgba);
+            (f, img.w, img.h)
+        });
+        tex.insert(
+            reg.to_string(),
+            json!({
+                "file": file.as_ref().map(|f| f.0.to_string_lossy().into_owned()),
+                "w": file.as_ref().map(|f| f.1), "h": file.as_ref().map(|f| f.2),
+                "srgb": t.srgb, "fill": t.fill,
+                "clamp": st.map(|s| [s.clamp_u, s.clamp_v]).unwrap_or([false, false]),
+                "path": t.path,
+            }),
+        );
+    }
+    let inp: serde_json::Map<String, serde_json::Value> =
+        m.t.inputs.keys().map(|r| (r.to_string(), json!(inputs.iter().map(|x| x[*r as usize]).collect::<Vec<_>>()))).collect();
+    let j = json!({
+        "material": path, "inputs": inp, "position_reg": m.t.position_reg, "sv_position": sv,
+        "cbs": cbs, "textures": tex, "gpu": out,
+    });
+    std::fs::write(dir.join("probe.json"), serde_json::to_string(&j)?)?;
+    println!("probe: {} pixels -> {}", out.len(), dir.display());
+    for o in out.iter().take(4) {
+        println!("  {:?}", o);
     }
     Ok(())
 }

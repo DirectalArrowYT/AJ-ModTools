@@ -52,9 +52,10 @@ When an entry is done, move it to **Done** with the commit hash.
 - [ ] Effects in the viewport and an effect editor (user, 2026-12-10)
   Wanted: effects rendered as close to the game as possible, and edited in the app; first Alt AFO's Q2 sweep.
   Done so far: system loader, VectorVM interpreter, CPU Niagara simulation, Effects panel, mesh particles drawn in
-  the viewport on the notify's socket and scrubbable (DESIGN 9d).
-  Missing: material translation (the stand-in draws whole ring meshes), sprites/ribbons, Cascade, GPU emitters, the
-  edit/export side, an in-game side by side.
+  the viewport on the notify's socket and scrubbable (DESIGN 9d), materials running their own compiled pixel shaders
+  translated to WGSL and checked against a CPU reference (DESIGN 9f).
+  Missing: HDR blending, the game's vertex shaders, sprites/ribbons, Cascade, GPU emitters, the edit/export side, an
+  in-game side by side.
 - [ ] Read mod paks in the GUI (maintainer, 2026-12-10)
   `--fx --paks <dir>` reads a vanilla+mod folder headless; the GUI and `--list/--show` still read vanilla only
   (see "Edit DB rows that only exist in a mod"). Pl170 (Alt AFO) needs it.

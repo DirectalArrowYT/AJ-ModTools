@@ -520,6 +520,8 @@ pub struct Particle {
     pub scale: Vec3,
     pub color: [f32; 4],
     pub dyn0: [f32; 4],
+    /// bit k: the emitter writes DynamicMaterialParameter set k
+    pub dyn_mask: u32,
     pub age01: f32,
 }
 
@@ -539,6 +541,12 @@ impl Sim {
         let col = self.attr(ei, "Color");
         let dynp = self.attr(ei, "DynamicMaterialParameter");
         let age = self.attr(ei, "NormalizedAge");
+        let mut dyn_mask = dynp.is_some() as u32;
+        for (k, n) in ["DynamicMaterialParameter1", "DynamicMaterialParameter2", "DynamicMaterialParameter3"].iter().enumerate() {
+            if self.attr(ei, n).is_some() {
+                dyn_mask |= 2 << k;
+            }
+        }
         (0..n)
             .map(|k| {
                 let g = |a: &Option<Vec<&[f32]>>, c: usize, d: f32| a.as_ref().and_then(|v| v.get(c)).map(|v| v[k]).unwrap_or(d);
@@ -552,6 +560,7 @@ impl Sim {
                     },
                     color: [g(&col, 0, 1.0), g(&col, 1, 1.0), g(&col, 2, 1.0), g(&col, 3, 1.0)],
                     dyn0: [g(&dynp, 0, 0.0), g(&dynp, 1, 0.0), g(&dynp, 2, 0.0), g(&dynp, 3, 0.0)],
+                    dyn_mask,
                     age01: g(&age, 0, 0.0),
                 }
             })
