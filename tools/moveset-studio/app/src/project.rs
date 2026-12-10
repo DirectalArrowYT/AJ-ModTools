@@ -574,12 +574,22 @@ mod tests {
     }
 }
 
-/// Fighter list for the picker: `locale/fighters.tsv` (Pl folder, name) plus any other `Pl*` folder already in the
-/// cache (mod fighters, unnamed ones), sorted by number.
-pub fn fighters(cache: &Path) -> Vec<(String, String)> {
+/// Fighter list for the picker: `locale/fighters.tsv` (Pl folder, name), every fighter the read Paks folder's mods
+/// add (named after the mods; mods that only change a game fighter don't rename it), and any other `Pl*` folder
+/// already in the cache, sorted by number.
+pub fn fighters(fm: &crate::import::Fmcli) -> Vec<(String, String)> {
+    let cache = fm.dir("");
     let dir = std::env::var_os("MS_LOCALE").map(PathBuf::from).or_else(|| tools_dir().map(|t| t.join("../locale")));
-    let mut m = dir.map(|d| load_tsv(&d.join("fighters.tsv"), |k| k.to_string())).unwrap_or_default();
-    if let Ok(rd) = std::fs::read_dir(cache) {
+    let mut m: BTreeMap<String, String> = dir.map(|d| load_tsv(&d.join("fighters.tsv"), |k| k.to_string())).unwrap_or_default().into_iter().collect();
+    for (pl, mods) in crate::import::mod_fighters(fm) {
+        let e = m.entry(pl).or_default();
+        if e.is_empty() {
+            let mut v = mods.clone();
+            v.dedup();
+            *e = if v.len() > 3 { format!("{} (mod) +{}", v[..3].join(" / "), v.len() - 3) } else { format!("{} (mod)", v.join(" / ")) };
+        }
+    }
+    if let Ok(rd) = std::fs::read_dir(&cache) {
         for e in rd.flatten() {
             let n = e.file_name().to_string_lossy().into_owned();
             if n.starts_with("Pl") && n[2..].chars().all(|c| c.is_ascii_digit()) && n.len() > 2 {

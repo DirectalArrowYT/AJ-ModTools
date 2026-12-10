@@ -73,8 +73,11 @@ $MS --revert $P all                        # or: <file> <path>   or: time <monta
 ### Effects
 
 ```bash
-export MS_LAYER=/path/to/aj-layer-altafo   # optional: read a mod's paks (vanilla + the mod's, hardlinked) instead of
-                                           # the game's; Pl170 and its effects then open. Caches are kept per layer.
+export MS_LAYER=/path/to/game/HeroGame/Content/Paks   # optional: read the game as installed: its Paks folder's
+                                           # ~mods/~deluxe_mods are hardlinked with vanilla into <cache>/paks-installed
+                                           # (the game folder is only read; the cache must be on the game's drive).
+                                           # Or a flat folder (vanilla + a mod's paks). Caches are kept per layer, and
+                                           # the fighter list names the fighters mods add (from retoc list).
 $MS --fx-show /Game/Effect/AFOQ2/Effect/NS_ef_AFO_Q2swing_purple_arc   # what can be edited, with base values
 $MS --fx-set $P <system> mesh Slash02 0 0 = 0 0 0                 # hide an emitter's mesh (or scale it)
 $MS --fx-set $P <system> color Slash01_4.SpawnScript.NiagaraDataInterfaceColorCurve_0 = 150 1 1 1 1 1

@@ -61,7 +61,9 @@ When an entry is done, move it to **Done** with the commit hash.
   Missing: the notify's placement in the editor, putting a copy on another fighter's move, HDR blending, the game's vertex shaders, sprites/ribbons, Cascade, GPU
   emitters, an in-game check of an exported edit.
 - [ ] Read mod paks in the GUI (maintainer, 2026-12-10)
-  Done: a Paks field in the GUI and `MS_LAYER` for the CLI read a vanilla+mod folder; caches are per layer; a clone
+  Done: a Paks field in the GUI and `MS_LAYER` for the CLI read a vanilla+mod folder, or the game's own Paks folder
+  with every installed mod (linked into the cache); the fighter list shows the fighters mods add, by mod name
+  (maintainer's PC: Pl160-171); caches are per layer; a clone
   without a body (Pl170) uses the body of the fighter its anim table borrows from. Pl170 opens and its moves play.
   Missing: DB edits to rows that only exist in the mod still export against vanilla (see "Edit DB rows that only
   exist in a mod").

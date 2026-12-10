@@ -406,7 +406,7 @@ impl App {
 
     fn open(&mut self, ctx: &egui::Context, force: bool) {
         self.fm.exe = self.fmcli_path.clone().into();
-        let paks = Some(self.paks_path.trim()).filter(|p| !p.is_empty()).map(std::path::PathBuf::from);
+        let paks = Some(self.paks_path.trim()).filter(|p| !p.is_empty()).map(|p| self.fm.resolve_paks(std::path::Path::new(p)));
         if paks != self.fm.paks {
             // another layer: other fighters, other effects
             self.fm.paks = paks;
@@ -566,7 +566,7 @@ impl App {
             ui.label("Fighter");
             let ctx = ui.ctx().clone();
             if self.fighters.is_empty() {
-                self.fighters = project::fighters(&self.fm.dir(""));
+                self.fighters = project::fighters(&self.fm);
             }
             let cur = self.fighters.iter().find(|(k, _)| *k == self.pl).map(|(_, n)| n.as_str()).unwrap_or("");
             let label = if cur.is_empty() { self.pl.clone() } else { format!("{cur}  ({})", self.pl) };

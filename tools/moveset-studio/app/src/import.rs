@@ -1,7 +1,7 @@
 //! Reads the user's own game through fmcli (FModel's headless CLI) into a local cache.
 //! Nothing is written to the game folder. The cache is per fighter: <cache>/<PlNN>/...
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use anyhow::{bail, Context, Result};
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -25,9 +25,26 @@ impl Fmcli {
         let cache = std::env::var_os("MS_CACHE")
             .map(PathBuf::from)
             .unwrap_or_else(|| dirs::cache_dir().unwrap_or_else(|| ".".into()).join("moveset-studio"));
-        // MS_LAYER: a Paks folder (vanilla + a mod's paks, hardlinked) to read instead of the game's
-        let paks = std::env::var_os("MS_LAYER").map(PathBuf::from).filter(|p| !p.as_os_str().is_empty());
-        Fmcli { exe, game: "aj".into(), cache, mem_max: "6G".into(), paks }
+        // MS_LAYER: a Paks folder to read instead of fmcli's (vanilla + a mod's paks, hardlinked; or the game's own
+        // Paks folder, whose mod subfolders are then read too, see resolve_paks)
+        let paks = std::env::var_os("MS_LAYER").filter(|p| !p.to_string_lossy().trim().is_empty()).map(PathBuf::from);
+        let mut f = Fmcli { exe, game: "aj".into(), cache, mem_max: "6G".into(), paks: None };
+        f.paks = paks.map(|p| f.resolve_paks(&p));
+        f
+    }
+
+    /// a game Paks folder with mod subfolders (~mods, ~deluxe_mods, ...) as the game loads it: vanilla and every mod
+    /// hardlinked flat into `<cache>/paks-installed` (fmcli and retoc read one folder; the game folder is only read).
+    /// Relinked on every call, so mods installed or removed since show up. Other folders are used as they are.
+    pub fn resolve_paks(&self, p: &Path) -> PathBuf {
+        match mirror_installed(p, &self.cache.join("paks-installed")) {
+            Ok(Some(dst)) => dst,
+            Ok(None) => p.to_path_buf(),
+            Err(e) => {
+                eprintln!("reading {} with its mods failed ({e:#}); reading it without them", p.display());
+                p.to_path_buf()
+            }
+        }
     }
 
     /// the Paks layer's name (its folder name), None for the game's own Paks
@@ -340,4 +357,101 @@ pub fn effect_export(fm: &Fmcli, game_path: &str) -> Result<PathBuf> {
         fm.run(&["export", &format!("{}.uasset", game_to_pak(game_path)), "-o", ds.as_str(), "--mesh", "ueformat"])?;
     }
     Ok(d)
+}
+
+/// see Fmcli::resolve_paks; None when `src` has no mod subfolders
+fn mirror_installed(src: &Path, dst: &Path) -> Result<Option<PathBuf>> {
+    let pak = |p: &Path| p.extension().and_then(|e| e.to_str()).is_some_and(|e| matches!(e, "utoc" | "ucas" | "pak" | "sig"));
+    let mut subs: Vec<PathBuf> = std::fs::read_dir(src)?
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.is_dir() && p.file_name().is_some_and(|n| n.to_string_lossy().starts_with('~')))
+        .collect();
+    if subs.is_empty() || std::fs::canonicalize(src).ok() == std::fs::canonicalize(dst).ok() {
+        return Ok(None);
+    }
+    subs.sort();
+    // name -> file; mod folders after the game's own files (a later folder wins a name clash)
+    let mut want: BTreeMap<String, PathBuf> = BTreeMap::new();
+    for d in std::iter::once(src.to_path_buf()).chain(subs) {
+        for e in std::fs::read_dir(&d)?.flatten() {
+            let p = e.path();
+            if p.is_file() && pak(&p) {
+                want.insert(e.file_name().to_string_lossy().into_owned(), p);
+            }
+        }
+    }
+    std::fs::create_dir_all(dst)?;
+    for e in std::fs::read_dir(dst)?.flatten() {
+        let n = e.file_name().to_string_lossy().into_owned();
+        if pak(&e.path()) && !want.contains_key(&n) {
+            std::fs::remove_file(e.path())?;
+        }
+    }
+    let same = |a: &Path, b: &Path| match (std::fs::metadata(a), std::fs::metadata(b)) {
+        (Ok(x), Ok(y)) => x.len() == y.len() && x.modified().ok() == y.modified().ok(),
+        _ => false,
+    };
+    for (n, from) in &want {
+        let to = dst.join(n);
+        if same(from, &to) {
+            continue;
+        }
+        let _ = std::fs::remove_file(&to);
+        std::fs::hard_link(from, &to).with_context(|| format!("hardlink {} (the cache must be on the game's drive)", from.display()))?;
+    }
+    Ok(Some(dst.to_path_buf()))
+}
+
+/// fighters the mods in a Paks folder add or change: PlNN -> the mods' names (zzz_AltAFO_P -> AltAFO), from each
+/// mod container's directory index (retoc list). Cached in `<cache>/mods.tsv` per container and modification time.
+pub fn mod_fighters(fm: &Fmcli) -> BTreeMap<String, Vec<String>> {
+    let mut out: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    let Some(paks) = fm.paks.clone() else { return out };
+    let Ok(z) = crate::zen::ZenTools::find(&fm.exe, crate::project::tools_dir().as_deref()) else { return out };
+    let cache_f = fm.dir("").join("mods.tsv");
+    let old: HashMap<String, String> = std::fs::read_to_string(&cache_f)
+        .unwrap_or_default()
+        .lines()
+        .filter_map(|l| l.split_once('\t').map(|(a, b)| (a.to_string(), b.to_string())))
+        .collect();
+    let mut new = String::new();
+    let Ok(rd) = std::fs::read_dir(&paks) else { return out };
+    let mut files: Vec<PathBuf> = rd
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.extension().is_some_and(|e| e == "utoc") && p.file_name().is_some_and(|n| !n.to_string_lossy().starts_with("HeroGame") && n != "global.utoc"))
+        .collect();
+    files.sort();
+    for f in files {
+        let n = f.file_stem().unwrap_or_default().to_string_lossy().into_owned();
+        let stamp = std::fs::metadata(&f).and_then(|m| m.modified()).map(|t| format!("{t:?}")).unwrap_or_default();
+        let key = format!("{n}|{stamp}");
+        let pls = match old.get(&key) {
+            Some(v) => v.clone(),
+            None => {
+                let o = Command::new(&z.retoc).arg("-a").arg(&z.aes).args(["list", "--path"]).arg(&f).output();
+                let txt = o.map(|o| String::from_utf8_lossy(&o.stdout).into_owned()).unwrap_or_default();
+                let mut v: Vec<String> = txt
+                    .split("Character/Player/")
+                    .skip(1)
+                    .filter_map(|r| r.split('/').next())
+                    .filter(|p| p.starts_with("Pl") && p.len() > 2 && p[2..].chars().all(|c| c.is_ascii_digit()))
+                    .map(String::from)
+                    .collect();
+                v.sort();
+                v.dedup();
+                v.join(" ")
+            }
+        };
+        new += &format!("{key}\t{pls}\n");
+        let name = n.trim_start_matches("zzz_").trim_end_matches("_P");
+        let name = name.rsplit_once('_').filter(|(_, d)| d.chars().all(|c| c.is_ascii_digit())).map(|(a, _)| a).unwrap_or(name).to_string();
+        for p in pls.split_whitespace() {
+            out.entry(p.to_string()).or_default().push(name.clone());
+        }
+    }
+    let _ = std::fs::create_dir_all(fm.dir(""));
+    let _ = std::fs::write(&cache_f, new);
+    out
 }
