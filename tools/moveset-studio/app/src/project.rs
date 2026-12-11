@@ -359,12 +359,12 @@ pub fn tools_dir() -> Option<PathBuf> {
     cands.into_iter().find(|p| ok(p))
 }
 
-fn python() -> &'static str {
-    if cfg!(windows) {
-        "python"
-    } else {
-        "python3"
-    }
+/// Python for dbedit/pakbuild. UTF-8 mode: the DB paths are Japanese, and Windows Python otherwise prints (and
+/// opens files) in the ANSI code page, which can't encode them.
+fn python() -> Command {
+    let mut c = Command::new(if cfg!(windows) { "python" } else { "python3" });
+    c.env("PYTHONUTF8", "1").env("PYTHONIOENCODING", "utf-8");
+    c
 }
 
 fn run(cmd: &mut Command) -> Result<String> {
@@ -407,7 +407,7 @@ pub fn export(p: &Project, fm: &crate::import::Fmcli, log: &dyn Fn(String)) -> R
             log(format!("dbedit {pl}"));
             let ef = outd.join(format!("edits_{pl}.txt"));
             std::fs::write(&ef, edits_text(&p.edits, Some(pl)))?;
-            let out = run(Command::new(python())
+            let out = run(python()
                 .arg(tools.join("dbedit/dbedit.py"))
                 .arg("apply")
                 .arg(&ef)
@@ -421,9 +421,9 @@ pub fn export(p: &Project, fm: &crate::import::Fmcli, log: &dyn Fn(String)) -> R
             report.push_str(&out);
         }
         log("pakbuild".into());
-        report.push_str(&run(Command::new(python()).arg(tools.join("pakbuild/pakbuild.py")).arg("build").arg(&build).arg(&pak))?);
+        report.push_str(&run(python().arg(tools.join("pakbuild/pakbuild.py")).arg("build").arg(&build).arg(&pak))?);
         log("checking pak".into());
-        report.push_str(&run(Command::new(python()).arg(tools.join("pakbuild/pakbuild.py")).arg("list").arg(&pak))?);
+        report.push_str(&run(python().arg(tools.join("pakbuild/pakbuild.py")).arg("list").arg(&pak))?);
     }
     let utoc = outd.join(format!("zzz_{name}_P.utoc"));
     if p.timing.is_empty() {
