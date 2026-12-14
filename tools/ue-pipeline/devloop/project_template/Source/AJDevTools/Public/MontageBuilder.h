@@ -31,4 +31,15 @@ public:
 	// Saves the asset. Returns "" or "ERROR ...".
 	UFUNCTION(BlueprintCallable, Category = "AJDev")
 	static FString SetPreviewMesh(const FString& AnimAssetPath, const FString& MeshPath);
+
+	// The skeleton's raw reference bones, one "index\tname\tparent index\n" line each, or "ERROR ...".
+	// ajdev_skeleton_sync.py compares it with the shared-skeleton bone registry.
+	UFUNCTION(BlueprintCallable, Category = "AJDev")
+	static FString GetSkeletonBones(const FString& SkeletonPath);
+
+	// Append the bones in SpecFile (lines "name\tparent name\ttx ty tz qx qy qz qw sx sy sz", registry order) that the
+	// skeleton lacks, at the end, in file order, and save the skeleton. A bone that is already there must have the same
+	// parent. Returns "ok added=N" or "ERROR ...".
+	UFUNCTION(BlueprintCallable, Category = "AJDev")
+	static FString AppendSkeletonBones(const FString& SkeletonPath, const FString& SpecFile);
 };

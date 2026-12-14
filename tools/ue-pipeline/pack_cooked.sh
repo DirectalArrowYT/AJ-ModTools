@@ -45,6 +45,10 @@ for d in "$@"; do
 done
 # sidecar JSON from tools must not go into the container
 find "$STAGE" -name '*.json' -delete
+# the shared skeleton ships only in zzz_DeluxeSkeleton_9_P, built from the bone registry (DeluxeEdition/skeleton);
+# a cooked stand-in copy would override the game's skeleton for every character
+skel=$(find "$STAGE" -iname 'SK_pl00_001_Skeleton.*' | head -1)
+[[ -z $skel ]] || die "refusing to pack the shared skeleton (${skel#$STAGE/}): new bones go through the bone registry"
 
 "$RETOC" to-zen --version UE5_4 "$STAGE" "$OUT"
 if [[ -n $SIG ]]; then cp "$SIG" "${OUT%.utoc}.sig"; fi

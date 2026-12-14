@@ -381,6 +381,25 @@ def skel_guids():
     return C.get('AJDEV_SKEL_FROM') or g.get('editor'), C.get('AJDEV_SKEL_TO') or g.get('game')
 
 
+def registry_env(w, man):
+    """The shared-skeleton registry (AJDEV_SKELETON_REGISTRY, see skeleton_registry.py): refuse files with
+    unregistered bones before the editor starts, and give the editor the files it syncs the stand-in skeleton to."""
+    if not C.get('AJDEV_SKELETON_REGISTRY'):
+        log('WARNING AJDEV_SKELETON_REGISTRY is not set: the stand-in skeleton is not synced and bones are not checked')
+        return {}
+    os.environ['AJDEV_SKELETON_REGISTRY'] = C['AJDEV_SKELETON_REGISTRY']
+    import skeleton_registry as sr
+    m = json.loads(man.read_text())
+    files = [it['file'] for it in m.get('anims', [])] + [x['file'] for x in (m.get('mesh'), m.get('skeleton_mesh')) if x]
+    bad = sr.unregistered([f for f in files if str(f).endswith(('.ueanim', '.uemodel')) and Path(f).exists()])
+    if bad:
+        sys.exit('ajdev: refusing the import; these bones are neither vanilla nor in the skeleton registry:\n' +
+                 '\n'.join('  unregistered bone %s in %s: request it in the registry' % (n, p) for p, ns in bad.items() for n in ns))
+    exp, add, hdr = sr.write_spec(w / 'skeleton_registry')
+    log('skeleton registry v%s: %d files checked, stand-in sync files in %s' % (hdr['registry_version'], len(files), exp.parent))
+    return {'AJDEV_SKELETON_EXPECTED': str(exp), 'AJDEV_SKELETON_ADD': str(add)}
+
+
 def cmd_import(a):
     w = work() / a.fighter
     man = w / 'manifest.json'
@@ -388,12 +407,16 @@ def cmd_import(a):
         sys.exit('ajdev: run fetch first (%s missing)' % man)
     res = w / 'import_result.txt'
     res.unlink(missing_ok=True)
-    rc, lg = run_editor(HERE / 'ue' / 'ajdev_import.py', {'AJDEV_MANIFEST': str(man), 'AJDEV_RESULT': str(res)},
-                        'import_%s.log' % a.fighter)
+    env = {'AJDEV_MANIFEST': str(man), 'AJDEV_RESULT': str(res)}
+    env.update(registry_env(w, man))
+    rc, lg = run_editor(HERE / 'ue' / 'ajdev_import.py', env, 'import_%s.log' % a.fighter)
     txt = res.read_text() if res.exists() else ''
     print('\n'.join(l for l in txt.splitlines() if not l.startswith('  ')) if not a.verbose else txt)
     if 'DONE' not in txt:
         sys.exit('ajdev: import did not finish (editor rc %d, see %s)' % (rc, lg))
+    if any(l.startswith('FAIL skeleton') for l in txt.splitlines()):
+        sys.exit('ajdev: the stand-in skeleton is not vanilla + registry (see the FAIL skeleton lines); fix it before '
+                 'shipping anything')
     ph = [l.split(' ', 1)[1] for l in txt.splitlines() if l.startswith('placeholder ')]
     eg = next((l.split()[1] for l in txt.splitlines() if l.startswith('skeleton_guid ')), None)
     if eg:
@@ -431,8 +454,9 @@ def cmd_look(a):
     man.write_text(json.dumps(m, indent=1))
     res = w / 'look_result.txt'
     res.unlink(missing_ok=True)
-    rc, lg = run_editor(HERE / 'ue' / 'ajdev_import.py', {'AJDEV_MANIFEST': str(man), 'AJDEV_RESULT': str(res),
-                                                         'AJDEV_LOOK_ONLY': '1'}, 'look_%s.log' % a.fighter)
+    env = {'AJDEV_MANIFEST': str(man), 'AJDEV_RESULT': str(res), 'AJDEV_LOOK_ONLY': '1'}
+    env.update(registry_env(w, man))
+    rc, lg = run_editor(HERE / 'ue' / 'ajdev_import.py', env, 'look_%s.log' % a.fighter)
     txt = res.read_text() if res.exists() else ''
     print('\n'.join(l for l in txt.splitlines() if not l.startswith(('placeholder', '  '))))
     if 'DONE' not in txt:
@@ -611,6 +635,11 @@ def cmd_ship(a):
     pk = [x for _, x in ch]
     if a.only:
         pk = [x for x in pk if any(x.startswith(o.rstrip('/')) for o in a.only)]
+    # the shared skeleton is never shipped by a mod: one patched copy (zzz_DeluxeSkeleton_9_P) serves everyone
+    sk = [x for x in pk if x.lower() == C['AJDEV_SKELETON'].lower() or x.rsplit('/', 1)[-1].lower() == 'sk_pl00_001_skeleton']
+    if sk:
+        sys.exit('ajdev: refusing to ship the shared skeleton (%s). Bones go through the skeleton registry; revert '
+                 'the skeleton or leave it out with --only' % ', '.join(sk))
     bad = [x for x in pk if x in bl['placeholders']]
     if bad:
         sys.exit('ajdev: these are stand-ins for game assets; shipping them would replace the real ones:\n  ' + '\n  '.join(bad)

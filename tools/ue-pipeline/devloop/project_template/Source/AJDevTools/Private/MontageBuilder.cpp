@@ -3,6 +3,7 @@
 #include "Animation/AnimSequence.h"
 #include "Animation/Skeleton.h"
 #include "Engine/SkeletalMesh.h"
+#include "ReferenceSkeleton.h"
 #include "Animation/AnimNotifies/AnimNotify.h"
 #include "Animation/AnimNotifies/AnimNotifyState.h"
 #include "Dom/JsonObject.h"
@@ -331,4 +332,72 @@ FString UMontageBuilder::SetPreviewMesh(const FString& AnimAssetPath, const FStr
 	Args.TopLevelFlags = RF_Public | RF_Standalone;
 	const FString File = FPackageName::LongPackageNameToFilename(Pkg->GetName(), FPackageName::GetAssetPackageExtension());
 	return UPackage::SavePackage(Pkg, A, *File, Args) ? FString() : FString::Printf(TEXT("ERROR save failed %s"), *AnimAssetPath);
+}
+
+FString UMontageBuilder::GetSkeletonBones(const FString& SkeletonPath)
+{
+	USkeleton* Skel = LoadObject<USkeleton>(nullptr, *SkeletonPath);
+	if (!Skel) return TEXT("ERROR cannot load ") + SkeletonPath;
+	const TArray<FMeshBoneInfo>& Info = Skel->GetReferenceSkeleton().GetRawRefBoneInfo();
+	FString Out;
+	for (int32 i = 0; i < Info.Num(); ++i)
+		Out += FString::Printf(TEXT("%d\t%s\t%d\n"), i, *Info[i].Name.ToString(), Info[i].ParentIndex);
+	return Out;
+}
+
+FString UMontageBuilder::AppendSkeletonBones(const FString& SkeletonPath, const FString& SpecFile)
+{
+	USkeleton* Skel = LoadObject<USkeleton>(nullptr, *SkeletonPath);
+	if (!Skel) return TEXT("ERROR cannot load ") + SkeletonPath;
+	TArray<FString> Lines;
+	if (!FFileHelper::LoadFileToStringArray(Lines, *SpecFile)) return TEXT("ERROR cannot read ") + SpecFile;
+
+	const FReferenceSkeleton& Have = Skel->GetReferenceSkeleton();
+	// A transient mesh carries the skeleton's bones plus the missing registry bones; MergeAllBonesToBoneTree then adds
+	// the mesh bones the skeleton lacks, in mesh order (= registry order), the same path a mesh import takes.
+	USkeletalMesh* Carrier = NewObject<USkeletalMesh>(GetTransientPackage(), NAME_None, RF_Transient);
+	Carrier->SetSkeleton(Skel);
+	Carrier->SetRefSkeleton(Have);
+	int32 Added = 0;
+	{
+		FReferenceSkeletonModifier Mod(Carrier->GetRefSkeleton(), Skel);
+		for (const FString& L : Lines)
+		{
+			if (L.TrimStartAndEnd().IsEmpty()) continue;
+			TArray<FString> Col;
+			L.ParseIntoArray(Col, TEXT("\t"), false);
+			TArray<FString> V;
+			if (Col.Num() == 3) Col[2].ParseIntoArrayWS(V);
+			if (Col.Num() != 3 || V.Num() != 10) return TEXT("ERROR bad spec line: ") + L;
+			const FName Name(*Col[0]), Parent(*Col[1]);
+			const int32 ParentIdx = Mod.FindBoneIndex(Parent);
+			if (ParentIdx == INDEX_NONE) return FString::Printf(TEXT("ERROR %s: parent %s not found"), *Col[0], *Col[1]);
+			const int32 Existing = Have.FindRawBoneIndex(Name);
+			if (Existing != INDEX_NONE)
+			{
+				const int32 P = Have.GetRawParentIndex(Existing);
+				if (P == INDEX_NONE || Have.GetBoneName(P) != Parent)
+					return FString::Printf(TEXT("ERROR %s is already in the skeleton with another parent"), *Col[0]);
+				continue;
+			}
+			double F[10];
+			for (int32 k = 0; k < 10; ++k) F[k] = FCString::Atod(*V[k]);
+			const FTransform Rest(FQuat(F[3], F[4], F[5], F[6]), FVector(F[0], F[1], F[2]), FVector(F[7], F[8], F[9]));
+			Mod.Add(FMeshBoneInfo(Name, Col[0], ParentIdx), Rest);
+			++Added;
+		}
+	}
+	if (!Added) return TEXT("ok added=0");
+	const int32 Before = Have.GetRawBoneNum();
+	Skel->Modify();
+	if (!Skel->MergeAllBonesToBoneTree(Carrier, false)) return TEXT("ERROR MergeAllBonesToBoneTree refused the bones");
+	if (Skel->GetReferenceSkeleton().GetRawBoneNum() != Before + Added)
+		return FString::Printf(TEXT("ERROR merge added %d bones, expected %d"), Skel->GetReferenceSkeleton().GetRawBoneNum() - Before, Added);
+	Skel->MarkPackageDirty();
+	UPackage* Pkg = Skel->GetOutermost();
+	FSavePackageArgs Args;
+	Args.TopLevelFlags = RF_Public | RF_Standalone;
+	const FString File = FPackageName::LongPackageNameToFilename(Pkg->GetName(), FPackageName::GetAssetPackageExtension());
+	if (!UPackage::SavePackage(Pkg, Skel, *File, Args)) return TEXT("ERROR save failed ") + SkeletonPath;
+	return FString::Printf(TEXT("ok added=%d"), Added);
 }

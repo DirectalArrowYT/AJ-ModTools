@@ -17,6 +17,7 @@ import unreal
 
 sys.path.insert(0, os.environ.get('AJDEV_UE_DIR') or os.path.dirname(os.path.abspath(__file__)))
 from ajdev_ue import tools, EAL, exists, import_file, mark, is_marked, preview_mics  # noqa: E402
+import ajdev_skeleton_sync  # noqa: E402
 
 MAN = json.load(open(os.environ['AJDEV_MANIFEST']))
 RES = os.environ['AJDEV_RESULT']
@@ -99,6 +100,9 @@ try:
             log('FAIL skeleton %s was not created by importing %s' % (SKEL, sm['name']))
     if not exists(SKEL):
         raise SystemExit('no skeleton at %s' % SKEL)
+    # before every import (meshes and clips): the UEFormat importer drops tracks on bones the stand-in lacks
+    if not ajdev_skeleton_sync.sync(SKEL, log):
+        raise SystemExit('stand-in skeleton is not vanilla + registry')
     for p in (SKEL, '%s/%s' % (sm['dest'], sm['name']) if sm else None):
         if p and exists(p) and is_marked(p):
             log('placeholder %s' % p)
@@ -110,6 +114,8 @@ try:
             log('mesh %s' % mp if a else 'FAIL mesh %s (see editor log)' % m['name'])
             if a:
                 mark(a)
+            if not ajdev_skeleton_sync.after_import(SKEL, mp, log):
+                raise SystemExit('the mesh added unregistered bones to the skeleton')
         if exists(mp) and is_marked(mp):
             log('placeholder %s' % mp)   # a re-import of the game's mesh: never ship it
 

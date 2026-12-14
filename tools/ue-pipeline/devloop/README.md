@@ -128,6 +128,15 @@ that mesh. The skeleton is shared by all fighters, so without this the editor sh
 Stand-ins and re-imported game meshes are tagged `AJDevPlaceholder`, and `ship` refuses to pack them. Packing a
 stand-in would replace the real game asset with an empty one. The editor's skeleton GUID is saved for `ship`.
 
+**New bones** (AJ Deluxe): the game's shared skeleton gets extra bones from the Deluxe bone registry
+(`DeluxeEdition/skeleton/bones.txt`, packed as `zzz_DeluxeSkeleton_9_P`). Clips store bone indices, so the stand-in
+must have exactly the same bones in the same order. Set `AJDEV_SKELETON_REGISTRY` to that folder: then `import` and
+`look` refuse any `.ueanim`/`.uemodel` with a bone that is neither vanilla nor registered, append the registered
+bones to the stand-in before importing (needs the current AJDevTools: rebuild the project after updating), and fail
+if a mesh import adds a bone. `ship` and `pack_cooked.sh` never pack the skeleton itself. To get a new bone, ask the
+registry owner to add it (`skeleton_registry.py check FILE...` lists what is missing). Without the variable, imports
+run unchecked and a warning says so.
+
 **Adding an effect** in the montage editor: right-click a notify track, then *Add Notify → AN_PlayEffect* (Cascade)
 or *AN_PlayEffect_Niagara*. Set `PSTemplate` / `NiagaraTemplate`, `RelativeScale3D` (use 1,1,1, see the caveat
 above), `Attached` and `SocketName`. Your effect has to live in the project, under your own folder or at a game
