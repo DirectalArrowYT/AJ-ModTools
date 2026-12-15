@@ -39,6 +39,7 @@ moveset-studio --notify-set <project> <PlNN> <Attack> <anim> +N <param> <value>
                                                   change a parameter of an added notify (+N as --show prints it);
                                                   --time / --remove work on +N too
 moveset-studio --notify-classes [<filter>]        notify classes that can be added, with an example's params
+moveset-studio --parity <PlNN>                    the Play tab's parity line: sim vs that fighter's recordings
 moveset-studio --choices [<key>]                  enum-like DB keys (DamageType...) and the values the cached DBs use
 moveset-studio --add-file <project> <file> <new file>
 moveset-studio --add-row <project> <file> <row> <new row>
@@ -144,6 +145,10 @@ pub fn run(args: &[String]) -> Option<i32> {
         "--shader" if !a.is_empty() => shader(&a),
         "--sim" if a.len() >= 2 => sim(a[0], a[1], &a[2..]),
         "--sim-check" => crate::simcheck::run(a.first().copied().unwrap_or("Pl02")),
+        "--parity" => {
+            println!("{}", crate::simcheck::parity(a.first().copied().unwrap_or("Pl02")));
+            Ok(())
+        }
         "--check" => crate::check(a.first().copied().unwrap_or("Pl02"), a.get(1).copied()),
         c if c.starts_with("--") => {
             eprint!("{USAGE}");

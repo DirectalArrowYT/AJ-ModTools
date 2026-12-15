@@ -110,6 +110,8 @@ $MS --sim-check Pl02                            # replay the AJBot recordings (c
   PlusUltra1, ...). Each move runs the same Lua sim in real time (60 fps) vs the dummy; presses of the move's button
   feed its combo, another move's press inside an open AttackCancelFlag window that names it (and whose pattern the
   hits allow) cancels into it, and any press after the move starts the next. Panel edits apply on the next move.
+  A parity line on the tab (`$MS --parity <PlNN>`) gives the sim's error against that fighter's AJBot recordings
+  (held out / fitted), or says there are none.
   Unmeasured: walk speed; the dummy resets each move (standing at the gap the last move left); no jump, dash or
   guard. Tests: `MS_AUTOSHOT_PLAY="J@10-12,WJ@40-42"` (keys J K L W S(hift) A D, session frames),
   `MS_AUTOSHOT_PLAY_END=<frame>` (shot then; prints each move started and each press's cancel windows).

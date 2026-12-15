@@ -43,6 +43,38 @@ When an entry is done, move it to **Done** with the commit hash.
   Missing: DB edits to rows that only exist in the mod still export against vanilla (see "Edit DB rows that only
   exist in a mod").
 
+- [ ] Training stage parity per fighter (user, 2026-12-15)
+  Wanted: the Play tab close enough to the game to hot-load and develop against ("that would speed things up really
+  fast"); parity is the goal of the tab. Now: the Play tab shows a parity line per fighter (`--parity <PlNN>`): the
+  sim replayed against that fighter's AJBot recordings, held-out / fitted mean errors. Pl02 today (49 recordings):
+  hit frame 1.5 / 1.1 f, reactions 47/49 / 78/84, dummy position 122 / 136 cm, attacker position 128 / 128 cm,
+  advantage 0.3 / 2.4 f, projectile spawn 0.2 f. Every other fighter: no recordings (Pl169 all unmeasured).
+  Plan (each step a box job: one headless game, gym St809, -j4 / 2 threads, AJBot read-only, own game killed after,
+  box temp cleaned; refit with calib/reduce.py + fit.py; numbers only in the repo):
+  1. Per-fighter data. calib/obs/<PlNN>.json per attacker (today one file, compiled in) read at runtime; rules.json
+     per fighter; sim-check / parity / the dummy's reaction lookup keyed by the attacker. Recordings name both
+     fighters. No game time.
+  2. Dummy position on long chains (Pl02 chain 150: 594 cm mean, last hit f200 +22). Record chains at 110-170 cm with
+     the hit index, plus single-hit runs per row with no follow-up (uncut knockback curves), open stage and at the
+     wall. Then fit knockback from the row's values (DamagePower, KnockBackDistance/Time, pitch, GravityRate, combo
+     index) instead of a curve per row, so an edited row moves the dummy too. Target: dummy position under 30 cm,
+     hit frames within 1 f, held out. About 40 recordings, Pl02.
+  3. Reactions that follow edits (the hot-load case: AdditionalFrame 55 -> 10 or Weak -> StrongBound must change the
+     sim). Sweep a test row through Moveset Studio exports: DamageType each value, AdditionalFrame 0/10/30/55,
+     DamagePower buckets, ground and air; fit hitstun / knockdown / launch per DamageType from those. Needs a test
+     pak in the box game's mod folder (ask the user before installing it there). About 60 recordings.
+  4. Every fighter. Run the suite (reach, chain, chain_guard, quirks, adv, tech, holdout) with each fighter attacking
+     the Pl02 dummy: Pl169 first (the user's mod), then the Deluxe roster. About 50 recordings (~20 min) per
+     fighter; the fitted model from 2-3 covers their rows, the recordings check it (held out).
+  5. Movement layer for the Play tab: walk, dash, jump (arc, landing), guard (start/stop, guard stun), step, and the
+     cancels into them (Dash/Jump/Guard in CancelParam). Record their speeds and timings per fighter, and check them
+     against the fighter's movement DB values. Then a table-driven Idle/Walk/Dash/Jump/Guard state machine in the sim,
+     played from the pad. About 30 recordings per fighter.
+  6. Projectile flight: rec.py --prj already logs the tracks; fit acceleration and homing from the Prj values
+     (加速性能, 水平/垂直ホーミング性能) over q1/q2 and other fighters' projectiles; drop the "held still" note.
+  Each step adds held-out recordings and its own line to the parity check, and the Play tab line shows them.
+  Order: 2, 3, 1+4 (Pl169), 5, 6.
+
 ## Done
 
 - [x] Enum fields as dropdowns (user, 2026-12-15) (4e6e4d8)

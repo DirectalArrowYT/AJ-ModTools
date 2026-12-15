@@ -205,6 +205,16 @@ impl App {
             let mut o = sh.opts.lock().unwrap();
             o.dummy = self.sim_opts.dummy.clone().or(o.dummy.clone());
         }
+        match crate::play::parity_line(&f.pl, ui.ctx()) {
+            Some(l) => {
+                let col = if l.contains("no AJBot recordings") { egui::Color32::from_rgb(230, 170, 60) } else { egui::Color32::from_rgb(140, 200, 140) };
+                ui.colored_label(col, egui::RichText::new(l).small())
+                    .on_hover_text("the same sim replayed against the AJBot recordings of this fighter (--sim-check); held out = recordings the rules were not fitted on");
+            }
+            None => {
+                ui.small("parity: checking the sim against the recordings..");
+            }
+        }
         ui.small("Live: each move runs the same Lua sim as the Training stage. Unmeasured here: walk speed; the dummy's \
                   state resets at each new move (it stands at the gap the last move left); jump, dash and guard are not \
                   played. Panel edits apply on the next move.");

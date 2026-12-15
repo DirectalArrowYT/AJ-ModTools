@@ -327,3 +327,24 @@ fn cancel_ok(last: Option<&(Frame, Vec<Arc<Loaded>>, Vec<Hit>)>, into: &str) -> 
         })
     })
 }
+
+/// the parity line for `pl` (simcheck::parity), computed once in the background; None while it runs
+pub fn parity_line(pl: &str, ctx: &egui::Context) -> Option<String> {
+    use std::collections::HashMap;
+    static LINES: std::sync::OnceLock<Mutex<HashMap<String, Option<String>>>> = std::sync::OnceLock::new();
+    let lines = LINES.get_or_init(Default::default);
+    let mut m = lines.lock().unwrap();
+    match m.get(pl) {
+        Some(l) => l.clone(),
+        None => {
+            m.insert(pl.to_string(), None);
+            let (pl, ctx) = (pl.to_string(), ctx.clone());
+            std::thread::spawn(move || {
+                let l = crate::simcheck::parity(&pl);
+                lines.lock().unwrap().insert(pl, Some(l));
+                ctx.request_repaint();
+            });
+            None
+        }
+    }
+}
