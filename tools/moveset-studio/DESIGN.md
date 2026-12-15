@@ -250,4 +250,5 @@ Still to do in phase 2:
 | 3. Lua | Lua editor + sandboxed preview VM driving the viewport and timeline |
 | 4. Effects | Cascade first, then CPU Niagara (VectorVM) + material templates per parent material; GPU emitter approximation |
 | 5. Animations | Blender import/export, background bake |
+| 3b. Training stage | In-editor game sim: Lua-driven move playback, dummy with AJBot-calibrated hit rules, projectiles, input strings + frame data (section 9d) |
 | 6. Later | New-move wizard (clone a move, new DB rows, montage, Lua), effect authoring, CPU combo editor, cancel-route graph |
