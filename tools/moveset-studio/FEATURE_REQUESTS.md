@@ -45,13 +45,13 @@ When an entry is done, move it to **Done** with the commit hash.
 
 ## Done
 
-- [x] Remove hitboxes, DB rows and list entries (maintainer, 2026-12-05) (COMMIT)
+- [x] Remove hitboxes, DB rows and list entries (maintainer, 2026-12-05) (e80344d)
   `--remove-row/-item/-key/-file` and GUI buttons (**Remove**, **Remove row**, **Remove file**), plus GUI buttons for
   the adds (**Duplicate**, **Clone row**, **+ key** with the keys other rows have; `--keys` in the CLI). Removes are
   `drop` lines in adds.txt, undone from **Changes**; a removed file leaves the exported dblist; hitboxes, DB values
   and Lua still naming a removed row/file are warned about. Checked: an export with 8 adds/removes reads back as
   expected (pakbuild extract).
-- [x] ActionAttackParam / CustomizeAttackParam panels (maintainer, 2026-12-05) (COMMIT)
+- [x] ActionAttackParam / CustomizeAttackParam panels (maintainer, 2026-12-05) (e80344d)
   **Steps** in the Full panel: every step value editable (tracking, turning, inertia, 弾 lists), steps and entries
   duplicated/removed, keys added, each step's AttackParam row and anims shown; the training stage reruns on edits.
 
