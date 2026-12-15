@@ -83,6 +83,11 @@ $MS --sim-check Pl02                            # replay the AJBot recordings (c
   Projectiles get their own lines: spawn frame error, place error (from the attacker at spawn: along, side, z), life
   (frames alive against the recorded track) and missed/extra counts. Flight is unmeasured: projectiles that would
   fly are held still and flagged (DESIGN.md 9d phase 3).
+  With `--dummy`, a `frame data:` line follows the frames: startup, active, recovery, advantage (on hit, or on block
+  for `--dummy guard`) and damage after scaling. Yellow notes / "unmeasured" mark what has no rule (knockdowns,
+  reactions with no recording). The GUI shows the same as a **Frame data** strip above the sim timeline, with both
+  advantages. `--sim-check` replays the `adv ...` recordings and prints attacker free, dummy free and advantage
+  errors (DESIGN.md 9d phase 4).
 
 - Inputs: `--air`, `--no-press` (pressed once) or `--press 1,12,20` (pressed on those frames; default: mashed every
   frame), `--hold N` (button held N frames), `--hit` / `--block` (what the script's hit checks answer when there is

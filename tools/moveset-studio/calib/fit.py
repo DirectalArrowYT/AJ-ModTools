@@ -53,6 +53,9 @@ def main(obs_path, db, out_path):
     allhits = []
     # held-out recordings (label ends in ' ho') are for --sim-check only
     O['obs'] = [o for o in O['obs'] if not o['label'].endswith(' ho')]
+    # the phase-4 frame-advantage runs ('adv', and 'lag' for the jump's input lag) end in jumps that cut the
+    # reactions short: --sim-check reads them for the free frames, the fit doesn't
+    O['obs'] = [o for o in O['obs'] if o['label'].split()[0] not in ('adv', 'lag')]
     for o in O['obs']:
         sc = o['label'].split()[0]
         move, state = SCEN[sc]

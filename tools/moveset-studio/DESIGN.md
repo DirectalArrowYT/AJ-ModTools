@@ -240,7 +240,7 @@ Still to do in phase 2:
 - ActionAttackParam / CustomizeAttackParam panels.
 - Port dbedit/pakbuild into the app so export needs no Python.
 
-## 9d. Training stage: the editor mimics the game (planned 2026-12-14, phases 1-3 built)
+## 9d. Training stage: the editor mimics the game (planned 2026-12-14, phases 1-4 built)
 
 The user wants to craft movesets without leaning on agents, and to test them
 **in the editor, not in the game**. So Studio gets a training stage. It is a
@@ -416,11 +416,58 @@ through the dummy's phase-2 rules, and checked by `--sim-check`.
   - q1 spawns 1 f early;
   - the q2 launch point is 12-22 cm further along and ~9 cm higher than the game's (the waist socket at the sim's
     pose);
-  - lifetimes: q1 at 120/175 cm dies after 10 f in the game (cause unknown), q1 at 320 cm lives 155 f, an unhit q2
+  - lifetimes: q1 at 120/175 cm dying after 10 f was the stage wall (fixed in phase 4), q1 at 320 cm lives 155 f, an unhit q2
     P3 lives 7 f against the sim's 10, and the linger is 1 f long;
   - the q1 120 hit is missed (in the game it lands ~10 cm past our hurt capsule);
   - q2 400: the sim lands 6 hits, the recording 2 (it has an unidentified 9.54-damage hit with a 75 f hit stop);
   - spawns still pending when the move ends are dropped.
+
+### Phase 4 status (2026-12-15): frame data
+
+Scope (user, 2026-12-15): frame data for one move against the dummy. No input strings, pad recording, combo replay
+or link measurements. Built: `Run::frame_data()` in `sim.rs`, a **Frame data** strip above the sim timeline (startup,
+active, recovery, on hit, on block, damage after scaling), a `frame data:` line in `--sim`, and advantage lines in
+`--sim-check`. The GUI runs the move twice (standing and guarding dummy) to get both advantages.
+
+- **Recordings** (`calib/scenarios.py` `adv`, `adv_block`). Both fighters mash jump (1 f on, every other frame). The
+  attacker starts at a frame past its move, and the dummy starts on its first hit, or after its blocks (it releases
+  guard). The first frame each one leaves the ground is its free frame. 'lag' runs measure the jump's input lag: 0
+  (JumpBegin shows on the press frame). `fit.py` skips the adv and lag runs, since mashing jump changes the curves.
+- **Measured on Pl02:**
+  - **Attacker free** is the frame after the move's end (SetFinishAndShiftAction). It matches within 1 f on jab, q1
+    and q2.
+  - **Block:** the dummy is free at its hit stop + 28 f (`dummy::GUARD_STUN`). The same holds for jab, q1 and q2.
+  - **DamageWeak:** the dummy is free at its hit stop + AdditionalFrame + 41 f (`dummy::WEAK_STUN`). This was fitted
+    on jab, q1 and Unblockable (all three have KnockBackTime 0.45).
+  - Game advantage (repeated by the held-out runs):
+
+    | move | on hit | on block |
+    |---|---|---|
+    | jab | −9 | −20 |
+    | q1 | +24 | −7 |
+    | Unblockable | +16 | – |
+    | q2 | +95 (knockdown) | +8 |
+  - **Projectile wall death:** with 死亡条件 背景（壁）にヒットしたら死亡, a projectile dies when its collision is on and
+    its centre is more than 38 cm past the stage wall. This was the q1 "10 f life" at 120/175 cm.
+- **--sim-check** (2026-12-15):
+
+  | | in-sample | held out |
+  |---|---|---|
+  | attacker free, mean | 0.57 f (n 7) | 0.25 f (n 4) |
+  | dummy free, mean | 2.80 f (n 5) | 0.67 f (n 3) |
+  | advantage, mean (exact) | 2.40 f (3/5) | 0.33 f (2/3) |
+  | projectile life, mean | 6.91 f (was 14.1) | 1.25 f (was 21.0) |
+
+  Exact: jab hit −9 and q1 hit +24, q1 block −7. jab block is 1 f off (−21 against −20). q2 block is 11 f off
+  (−3 against +8): the sim lands 2 of its 3 blocked hits.
+- **Unmeasured** (the readout says "unmeasured" or shows a yellow note, never a guess):
+  - knockdown stun: q2's dummy jumps 102 f after the last hit (techs); the sim has no rule, so q2 on hit is
+    unmeasured;
+  - reactions with no recording for that stance (Unblockable on a standing dummy: game +16, sim unmeasured);
+  - how the stun scales with KnockBackTime (every measured row has 0.45), and which data field holds the guard stun;
+  - fighters other than Pl02; air hits and air blocks; jump cancels; free frames for other actions than jump;
+  - the jump probe resolves ±1 f, and the lag is assumed the same for the dummy;
+  - q2 block's third hit; q1 at 320 cm living 155 f.
 
 ### Build order
 
@@ -428,7 +475,7 @@ through the dummy's phase-2 rules, and checked by `--sim-check`.
    AttackParam steps, at 60 fps, with frame stepping. No dummy yet.
 2. Dummy with hit and block, using the AJBot-calibrated tables, plus `--sim-check`.
 3. Projectiles from Prj.
-4. Input strings, combo replay, frame data and advantage readout.
+4. Frame data and advantage readout (input strings and combo replay dropped 2026-12-15: the editor doesn't need them).
 5. Effects (rides on phase 4).
 
 The GUI adds and removes that are CLI-only today go in alongside: DB rows,

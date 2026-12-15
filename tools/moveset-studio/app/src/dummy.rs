@@ -94,6 +94,12 @@ pub fn timer_frames(sec: f32) -> u32 {
 }
 
 /// one DamageParam row, the fields the rules use
+/// frames a blocked dummy stays stuck after its guard hit stop (measured on jab, Quirk 1 and Quirk 2: 28 each)
+pub const GUARD_STUN: u32 = 28;
+/// frames a DamageWeak dummy stays stuck after its hit stop and AdditionalFrame (measured: jab 40, Quirk 1 42,
+/// Unguardable 40-41; all three rows have KnockBackTime 0.45, so how it scales with that is unmeasured)
+pub const WEAK_STUN: u32 = 41;
+
 #[derive(Clone, Debug, Default)]
 pub struct Row {
     pub value: f32,
@@ -105,6 +111,8 @@ pub struct Row {
     pub hs: [f32; 4],
     pub hits: u32,
     pub interval: f32,
+    /// Group_Basic AdditionalFrame: extra hitstun frames
+    pub additional: f32,
 }
 
 fn jf(v: &Value) -> f32 {
@@ -128,6 +136,7 @@ pub fn row(damage_param: &Value, name: &str) -> Option<Row> {
         hs: [jf(&h["HitSlowSecAttack"]), jf(&h["HitSlowSecDamage"]), jf(&h["HitSlowSecAttackAtGuard"]), jf(&h["HitSlowSecDamageAtGuard"])],
         hits: (jf(&v["連続ヒット"]["ヒット回数"]) as u32).max(1),
         interval: jf(&v["連続ヒット"]["ヒット間隔時間"]),
+        additional: jf(&b["AdditionalFrame"]),
     })
 }
 
@@ -229,6 +238,8 @@ pub struct Hit {
     pub hs_dmg: u32,
     pub react: Option<String>,
     pub react_src: String,
+    /// frames from the hit to the dummy's first free frame, where measured (DESIGN.md 9d phase 4)
+    pub free: Option<u32>,
 }
 
 /// the dummy on one sim frame
@@ -336,7 +347,17 @@ impl Dummy {
                 self.anim_key = Some(anim_for(a, self.pos.z > 5.0, launched).into());
                 self.anim_t0 = n;
             }
-            let h = Hit { frame: n, step, row: s.row.clone(), dmg, scale, blocked, hs_atk, hs_dmg, react, react_src: src };
+            // when the dummy can act again (AJBot: the dummy mashes jump, calib/scenarios.py adv): after a block,
+            // its hit stop + 28 f (jab, Quirk 1, Quirk 2 alike); after a DamageWeak hit, its hit stop +
+            // AdditionalFrame + 41 f (jab 40, Quirk 1 42, Unguardable 40-41). Others (knockdowns) are unmeasured
+            let free = if blocked {
+                Some(hs_dmg + GUARD_STUN)
+            } else if react.as_deref() == Some("DamageWeak") {
+                Some(hs_dmg + r.additional.max(0.0) as u32 + WEAK_STUN)
+            } else {
+                None
+            };
+            let h = Hit { frame: n, step, row: s.row.clone(), dmg, scale, blocked, hs_atk, hs_dmg, react, react_src: src, free };
             self.hits.push(h.clone());
             return Some(h);
         }

@@ -214,6 +214,91 @@ def prj(r, pads, P):
     wait_idle(r)
 
 
+
+# ---- phase 4: frame advantage ------------------------------------------------
+# Both fighters act as soon as they can: each mashes jump (pressed every other frame, 1 frame on) and the
+# first JumpBegin is its first free frame, less the jump's input lag (the 'lag' runs). The attacker starts
+# mashing once its move's hitboxes are done (from the sim: jab f20, Quirk 1 f41, Quirk 2 f45), so a jump
+# cancel can't cut the move short; the dummy starts on its first hit or block. A guarding dummy keeps guard
+# held while it mashes.
+
+ADV_FROM = {'jab': 20, 'q1': 41, 'q2': 45, 'ub': 30}
+
+
+BLOCKS = {'jab': 1, 'q1': 1, 'q2': 3}
+
+
+def adv_run(r, pads, P, label, mv, dist, guard):
+    btn = {'jab': (P.NATTACK,), 'q1': (P.QUIRKTEC1,), 'q2': (P.QUIRKTEC2,), 'ub': (P.GUARD, P.NATTACK)}[mv]
+    r.mark(label)
+    space(r, pads, P, dist)
+    if guard:
+        pads[1].hold(P.GUARD)
+        r.step(10, 'guard')
+    pads[0].hold(*btn)
+    r.step(3, 'press')
+    pads[0].release(*btn)
+    hit = False
+    done = [False, False]
+    left = None
+    # a dummy holding guard never jumps: it lets go of guard once it has blocked the move's hits (its health
+    # drops by the chip damage each time), then mashes jump like the hit runs
+    blocked, hp = 0, None
+    for i in range(3, 420):
+        for k, go in ((0, i >= ADV_FROM[mv]), (1, hit)):
+            if done[k]:
+                continue
+            if go and i % 2 == 0:
+                pads[k].hold(P.JUMP)
+            else:
+                pads[k].release(P.JUMP)
+        row = r.step(1, 'adv')[-1]
+        a1 = str(row.get('s1', {}).get('act', ''))
+        h1 = row.get('s1', {}).get('hp')
+        if guard:
+            if hp is not None and h1 is not None and 0.5 > hp - h1 > 1e-6:
+                blocked += 1
+                if blocked >= BLOCKS[mv]:
+                    pads[1].release(P.GUARD)
+                    hit = True
+            hp = h1
+        else:
+            hit = hit or a1.startswith('Damage')
+        for k in (0, 1):
+            if str(row.get(f's{k}', {}).get('act', '')).startswith('Jump'):
+                done[k] = True
+                pads[k].release(P.JUMP)
+        if done[0] and done[1] and left is None:
+            left = 30
+        if left is not None:
+            left -= 1
+            if left <= 0:
+                break
+    pads[0].release(P.JUMP)
+    pads[1].release(P.JUMP, P.GUARD)
+    wait_idle(r, limit=500)
+
+
+def adv(r, pads, P):
+    """Frame advantage on hit and on block, plus the jump's input lag. Held-out runs end in ' ho'."""
+    for k in range(3):
+        r.mark(f'lag jump {k}')
+        r.step(20, 'idle')
+        press(r, pads[0], (P.JUMP,), 1)
+        wait_idle(r)
+    for mv, d, guard, ho in (('jab', 120, False, False), ('jab', 120, True, False), ('q1', 150, False, False),
+                             ('q1', 150, True, False), ('q2', 150, False, False), ('q2', 150, True, False),
+                             ('ub', 130, False, False),
+                             ('jab', 140, False, True), ('q1', 200, True, True), ('q2', 250, False, True)):
+        adv_run(r, pads, P, f"adv {mv} {d} {'block' if guard else 'hit'}" + (' ho' if ho else ''), mv, d, guard)
+
+
+def adv_block(r, pads, P):
+    """The block runs again (the dummy lets go of guard after blocking), plus a held-out jab block."""
+    for mv, d, ho in (('jab', 120, False), ('q1', 150, False), ('q2', 150, False), ('jab', 140, True), ('q1', 200, True)):
+        adv_run(r, pads, P, f"adv {mv} {d} block" + (' ho' if ho else ''), mv, d, True)
+
+
 def all(r, pads, P):
     for n in ALL:
         globals()[n](r, pads, P)

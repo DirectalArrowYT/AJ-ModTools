@@ -28,6 +28,19 @@ fn scenario(label: &str) -> Option<(&'static str, DummyOpts, Press, u32)> {
         "q2" => ("Unique2", d(Stance::Stand, false), Press::At(vec![1]), 2),
         "air" if label.ends_with(" 0") => ("Melee", d(Stance::Air, false), Press::At(vec![1]), 2),
         "tech" => ("Melee", d(Stance::Stand, true), every6(200), 2),
+        // phase 4: "adv <move> <cm> hit|block": one press; the dummy mashes jump once hit (or after blocking)
+        "adv" => {
+            let w: Vec<&str> = label.split_whitespace().collect();
+            let attack = match *w.get(1)? {
+                "jab" => "Melee",
+                "q1" => "Unique1",
+                "q2" => "Unique2",
+                "ub" => "Unguardable",
+                _ => return None,
+            };
+            let block = w.get(3) == Some(&"block");
+            (attack, if block { d(Stance::Guard, false) } else { d(Stance::Stand, false) }, Press::At(vec![1]), 3)
+        }
         _ => return None,
     })
 }
@@ -69,6 +82,7 @@ struct Acc {
     e_frame: Err, e_dmg: Err, e_hsd: Err, e_hsa: Err, e_dpos: Err, e_dz: Err, e_apos: Err, e_rend: Err,
     react_ok: u32, react_n: u32, missing: usize, extra: usize, whiff_ok: u32, whiff_n: u32,
     e_pspawn: Err, e_ppos: Err, e_plife: Err, p_missing: usize, p_extra: usize,
+    e_afree: Err, e_dfree: Err, e_adv: Err, adv_n: u32,
 }
 
 impl Acc {
@@ -91,6 +105,9 @@ impl Acc {
         println!("  projectile place   {}  (from the attacker, at spawn)", self.e_ppos.show(" cm"));
         println!("  projectile life    {}", self.e_plife.show("f"));
         println!("  projectiles missed {}, extra {}", self.p_missing, self.p_extra);
+        println!("  attacker free      {}", self.e_afree.show("f"));
+        println!("  dummy free         {}", self.e_dfree.show("f"));
+        println!("  advantage          {}  ({} runs)", self.e_adv.show("f"), self.adv_n);
     }
 }
 
@@ -128,8 +145,26 @@ pub fn run(pl: &str) -> Result<()> {
     let mut acc = [Acc::default(), Acc::default()];
     let mut notes: Vec<String> = Vec::new();
     println!("sim-check {pl}: {} recordings from {}", obs["obs"].as_array().map(|a| a.len()).unwrap_or(0), obs["build"].as_str().unwrap_or("?"));
+    // the jump's input lag: frames from the press to JumpBegin, from Idle ('lag' runs). The advantage runs
+    // read each fighter's first free frame as its first JumpBegin less this lag
+    let first_jump = |fr: &[Value], key: &str, from: usize| (from..fr.len()).find(|&i| fr[i][key].as_str().is_some_and(|a| a.starts_with("Jump")));
+    let mut lags: Vec<usize> = obs["obs"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|o| o["label"].as_str().is_some_and(|l| l.starts_with("lag ")))
+        .filter_map(|o| first_jump(o["frames"].as_array()?, "aa", 0))
+        .collect();
+    lags.sort();
+    let lag = lags.get(lags.len() / 2).copied();
+    if !lags.is_empty() {
+        println!("  jump input lag {lags:?} frames (press to JumpBegin, from Idle): using {}", lag.unwrap_or(0));
+    }
     for o in obs["obs"].as_array().into_iter().flatten() {
         let label = o["label"].as_str().unwrap_or("");
+        if label.starts_with("lag ") {
+            continue;
+        }
         let Some((attack, d, press, hold)) = scenario(label) else {
             println!("  {label:16} not replayed (the sim's air dummy jumps on frame 1 only)");
             continue;
@@ -138,7 +173,7 @@ pub fn run(pl: &str) -> Result<()> {
         let ho = label.ends_with(" ho");
         let mut d = d;
         d.wall = wall_along(&obs, o);
-        let Acc { e_frame, e_dmg, e_hsd, e_hsa, e_dpos, e_dz, e_apos, e_rend, react_ok, react_n, missing, extra, whiff_ok, whiff_n, e_pspawn, e_ppos, e_plife, p_missing, p_extra } = &mut acc[ho as usize];
+        let Acc { e_frame, e_dmg, e_hsd, e_hsa, e_dpos, e_dz, e_apos, e_rend, react_ok, react_n, missing, extra, whiff_ok, whiff_n, e_pspawn, e_ppos, e_plife, p_missing, p_extra, e_afree, e_dfree, e_adv, adv_n } = &mut acc[ho as usize];
         let ai = crate::cli::attack_index(&fi, attack)?;
         let opts = Opts { press, hold, target_dist: f(&o["gap0"]), max_frames: fr.len() as u32 + 5, dummy: Some(d.clone()), ..Opts::default() };
         let r = crate::run_sim(&fm, &fi, &vanilla, ai, opts, &quiet)?;
@@ -243,8 +278,47 @@ pub fn run(pl: &str) -> Result<()> {
                 e_rend.add(b as f32 - a as f32);
             }
         }
+        // phase 4: frame data against the game's first free frames (the jump probes)
+        let mut fdtxt = String::new();
+        if label.starts_with("adv ") {
+            let fd = r.frame_data();
+            let last = ohits.last().and_then(|h| h["f"].as_u64()).unwrap_or(0) as usize;
+            // obs frame i is sim frame i + 1; the probe's JumpBegin is `lag` frames after the free frame
+            let free = |i: Option<usize>| match (i, lag) {
+                (Some(i), Some(l)) => Some((i + 1).saturating_sub(l) as u32),
+                _ => None,
+            };
+            let ga = free(first_jump(&fr, "aa", 0));
+            let gd = free(first_jump(&fr, "da", last + 1));
+            if let (Some(g), Some(sv)) = (ga, fd.atk_free) {
+                e_afree.add(sv as f32 - g as f32);
+            }
+            if let (Some(g), Some(sv)) = (gd, fd.dmy_free) {
+                e_dfree.add(sv as f32 - g as f32);
+            }
+            let gadv = match (ga, gd) {
+                (Some(a), Some(b)) => Some(b as i32 - a as i32),
+                _ => None,
+            };
+            if let (Some(g), Some(sv)) = (gadv, fd.adv) {
+                e_adv.add((sv - g) as f32);
+                *adv_n += 1;
+            }
+            let o = |v: Option<u32>| v.map(|x| format!("f{x}")).unwrap_or("-".into());
+            let oi = |v: Option<i32>| v.map(|x| format!("{x:+}")).unwrap_or("unmeasured".into());
+            fdtxt = format!(
+                "\n    frame data: {}\n    free frames: attacker sim {} game {}, dummy sim {} game {}; advantage sim {} game {}",
+                fd.line(),
+                o(fd.atk_free),
+                o(ga),
+                o(fd.dmy_free),
+                o(gd),
+                oi(fd.adv),
+                oi(gadv)
+            );
+        }
         println!(
-            "  {label:18} hits {}/{}  {}  dummy pos err {:.1} cm mean{}{}",
+            "  {label:18} hits {}/{}  {}  dummy pos err {:.1} cm mean{}{}{fdtxt}",
             r.hits.len(),
             ohits.len(),
             line.join(" "),

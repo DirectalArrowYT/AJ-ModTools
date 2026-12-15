@@ -20,7 +20,15 @@ impl App {
                 let _ = tx.send(Msg::Log(s));
                 ctx.request_repaint();
             };
-            let r = crate::run_sim(&fm, &f, &p, attack, opts, &log).map(|r| (attack, r));
+            // the same move against the other stance, for the on-hit and on-block advantage side by side
+            let alt = opts.dummy.as_ref().filter(|d| matches!(d.stance, crate::dummy::Stance::Stand | crate::dummy::Stance::Guard)).and_then(|d| {
+                let mut o = opts.clone();
+                let mut dd = d.clone();
+                dd.stance = if d.stance == crate::dummy::Stance::Guard { crate::dummy::Stance::Stand } else { crate::dummy::Stance::Guard };
+                o.dummy = Some(dd);
+                crate::run_sim(&fm, &f, &p, attack, o, &|_| {}).ok().map(|r| r.frame_data())
+            });
+            let r = crate::run_sim(&fm, &f, &p, attack, opts, &log).map(|r| (attack, r, alt));
             let _ = tx.send(Msg::Sim(r));
             ctx.request_repaint();
         });
@@ -192,6 +200,47 @@ impl App {
         let rows = fixed.len() + lanes.len();
         let h = (rows as f32 + 1.2) * row_h;
         let mut seek: Option<f32> = None;
+        // frame data (DESIGN.md 9d layer 4): this run, plus the other stance's advantage
+        let fd = run.frame_data();
+        let o = |v: Option<u32>| v.map(|x| x.to_string()).unwrap_or("-".into());
+        let adv = |d: Option<&sim::FrameData>| match d {
+            Some(d) => match d.adv {
+                Some(a) => format!("{}{a}", if a > 0 { "+" } else { "" }),
+                None => "unmeasured".to_string(),
+            },
+            None => "-".to_string(),
+        };
+        let (on_hit, on_block) = if fd.blocked { (self.sim_alt.as_ref(), Some(&fd)) } else { (Some(&fd), self.sim_alt.as_ref()) };
+        let dmg = if fd.blocked { self.sim_alt.as_ref().unwrap_or(&fd) } else { &fd };
+        egui::Frame::group(ui.style()).show(ui, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                ui.strong("Frame data");
+                ui.separator();
+                ui.label(format!("startup {}", o(fd.startup)));
+                ui.label(format!("active {}", fd.active));
+                ui.label(format!("recovery {}", o(fd.recovery)));
+                ui.separator();
+                ui.strong(format!("on hit {}", adv(on_hit)));
+                ui.strong(format!("on block {}", adv(on_block)));
+                ui.separator();
+                ui.label(format!("damage {:.2} ({} hit{}, after scaling)", dmg.damage, dmg.hits, if dmg.hits == 1 { "" } else { "s" }));
+            })
+            .response
+            .on_hover_text(
+                "startup: first frame a hitbox (or a projectile's collision) is on. active: frames with one on. \
+                 recovery: frames from the last active one to the attacker's first free frame (the move's end). \
+                 advantage: the dummy's first free frame minus the attacker's (plus: the attacker acts first), \
+                 the dummy at the same spacing standing (on hit, teching a knockdown) or guarding (on block).",
+            );
+            let mut why: Vec<&String> = fd.why.iter().collect();
+            if let Some(a) = &self.sim_alt {
+                why.extend(a.why.iter());
+            }
+            why.dedup();
+            for w in why {
+                ui.colored_label(Color32::from_rgb(230, 190, 90), format!("({w})"));
+            }
+        });
         egui::ScrollArea::vertical().id_salt("sim_tl").show(ui, |ui| {
             let (resp, p) = ui.allocate_painter(egui::vec2(ui.available_width(), h), Sense::click_and_drag());
             let r = resp.rect;

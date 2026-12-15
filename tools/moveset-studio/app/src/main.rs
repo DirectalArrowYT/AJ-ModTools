@@ -94,7 +94,8 @@ enum Msg {
     /// fighters some installed mod changes
     Modded(std::collections::BTreeSet<String>),
     /// a training-stage run finished: (attack index, run)
-    Sim(anyhow::Result<(usize, sim::Run)>),
+    /// plus the frame data of the same run against the other dummy stance (stand <-> guard)
+    Sim(anyhow::Result<(usize, sim::Run, Option<sim::FrameData>)>),
 }
 
 struct App {
@@ -147,6 +148,8 @@ struct App {
     sim_opts: sim::Opts,
     sim_dirty: bool,
     sim_busy: bool,
+    /// frame data of the open run with the dummy's other stance (on block when it stands, on hit when it guards)
+    sim_alt: Option<sim::FrameData>,
 }
 
 fn default_project_dir() -> PathBuf {
@@ -780,6 +783,7 @@ impl App {
             },
             sim_dirty: true,
             sim_busy: false,
+            sim_alt: None,
         }
     }
 
@@ -916,10 +920,11 @@ impl App {
                 Msg::Sim(r) => {
                     self.sim_busy = false;
                     match r {
-                        Ok(r) => {
-                            self.status = format!("training stage: {} frames, end: {}", r.1.frames.len(), r.1.end);
-                            self.sim_f = self.sim_f.min(r.1.frames.len().saturating_sub(1) as f32);
-                            self.sim = Some(r);
+                        Ok((ai, run, alt)) => {
+                            self.status = format!("training stage: {} frames, end: {}", run.frames.len(), run.end);
+                            self.sim_f = self.sim_f.min(run.frames.len().saturating_sub(1) as f32);
+                            self.sim = Some((ai, run));
+                            self.sim_alt = alt;
                         }
                         Err(e) => {
                             self.status = format!("training stage: {e:#}");
@@ -2211,6 +2216,7 @@ pub(crate) fn run_sim(fm: &Fmcli, f: &Fighter, p: &project::Project, attack: usi
             homing: (num(&hp["水平ホーミング性能"]["開始性能"]).max(num(&hp["水平ホーミング性能"]["最終性能"])), num(&hp["垂直ホーミング性能"]["開始性能"]).max(num(&hp["垂直ホーミング性能"]["最終性能"]))),
             melee: pa["仕様用途"].as_str().is_some_and(|x| x.ends_with("Melee")),
             spawn_hit: v["生成時補完ヒット"].as_bool().unwrap_or(false) || v["生成時補完ヒット"].as_str() == Some("True"),
+            die_on_wall: pa["死亡条件"]["背景（壁）にヒットしたら死亡"].as_bool().unwrap_or(false) || pa["死亡条件"]["背景（壁）にヒットしたら死亡"].as_str() == Some("True"),
             die_on_hit: pa["死亡条件"]["キャラクタにヒットしたら死亡"].as_bool().unwrap_or(false) || pa["死亡条件"]["キャラクタにヒットしたら死亡"].as_str() == Some("True"),
         })
     };

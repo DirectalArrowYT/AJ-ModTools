@@ -189,6 +189,8 @@ pub struct Run {
     pub errors: Vec<String>,
     pub notes: Vec<String>,
     pub end: String,
+    /// the frame the move ended on (SetFinishAndShiftAction, or its coroutine ending)
+    pub end_frame: Option<u32>,
     /// hits on the dummy
     pub hits: Vec<Hit>,
     pub hp: Option<f32>,
@@ -217,6 +219,8 @@ pub struct PrjSpec {
     pub homing: (f32, f32),
     /// 死亡条件 キャラクタにヒットしたら死亡
     pub die_on_hit: bool,
+    /// 死亡条件 背景（壁）にヒットしたら死亡
+    pub die_on_wall: bool,
     /// 仕様用途 Melee (else FlyingWeapon): who takes the attacker's hit slow
     pub melee: bool,
     /// 生成時補完ヒット: a hit on the spawn frame
@@ -282,6 +286,9 @@ struct Live {
 }
 
 /// measured (q2's three projectiles, the scale curve): a projectile's clock runs at this rate in its hit slow
+/// the stage wall plane past the dummy's wall stop (half the 76 cm contact gap)
+const PRJ_WALL_PAD: f32 = 38.0;
+/// (see above) a projectile's hit-slow clock rate
 pub const PRJ_SLOW_RATE: f32 = 0.02;
 
 /// everything a run reads
@@ -1186,6 +1193,7 @@ pub fn run(setup: &Setup<'_>, loader: &mut Loader) -> Result<Run> {
     let prj_cb = format!("SetReserveProjectileGenerate_ActionAttack{x}");
     let mut frames = Vec::new();
     let mut end = String::new();
+    let mut end_frame: Option<u32> = None;
     st.borrow_mut().calls.clear();
     for fr in 1..=setup.opts.max_frames {
         {
@@ -1338,6 +1346,7 @@ pub fn run(setup: &Setup<'_>, loader: &mut Loader) -> Result<Run> {
         frames.push(f);
         if let Some(a) = finish {
             end = format!("frame {fr}: action.SetFinishAndShiftAction({a})");
+            end_frame = Some(fr);
             drop(s);
             if let LV::Function(f) = g.raw_get::<LV>(format!("OnEndFunction_ActionAttack{x}").as_str()).lx()? {
                 budget.set(0);
@@ -1350,6 +1359,7 @@ pub fn run(setup: &Setup<'_>, loader: &mut Loader) -> Result<Run> {
         }
         if ended.get() {
             end = format!("frame {fr}: the move's coroutine ended without shifting action");
+            end_frame = Some(fr);
             break;
         }
         // hit stop: the attacker's anim and movement hold (Lua still ticks: IsHitSlow is how it sees it)
@@ -1558,6 +1568,7 @@ pub fn run(setup: &Setup<'_>, loader: &mut Loader) -> Result<Run> {
         errors: s.errors.clone(),
         notes: s.notes.clone(),
         end,
+        end_frame,
         hits: s.dummy.as_ref().map(|d| d.hits.clone()).unwrap_or_default(),
         hp: dummy::hp(&setup.pl),
     })
@@ -1634,6 +1645,22 @@ fn prj_tick(s: &mut St, f: &mut Frame, hit: Option<u32>) {
         let r = p.spec.spheres.iter().map(|x| x.r * k).fold(0.0, f32::max);
         f.prj.push(PFrame { id: p.id, name: p.name.clone(), pos: p.pos, r, active: p.spec.hits_at(p.tau), hit: hit == Some(p.id) });
     }
+    // a wall-dying projectile whose collision comes on past the stage wall dies there (measured on q1 only:
+    // its center against the wall plane, the dummy's wall stop plus half the contact gap)
+    let wall = s.dummy.as_ref().and_then(|d| d.opts.wall);
+    let mut died = Vec::new();
+    for p in s.prj_live.iter_mut() {
+        if let Some(w) = wall {
+            if p.spec.die_on_wall && p.tau < p.spec.life && p.spec.hits_at(p.tau) && p.pos.dot(FWD) > w + PRJ_WALL_PAD {
+                p.tau = p.spec.life;
+                died.push(p.id);
+            }
+        }
+    }
+    for id in died {
+        s.events.push(format!("projectile {id} hits the stage wall and dies"));
+        s.note("a projectile that dies on a wall dies when its collision comes on past the wall (measured on q1 only)");
+    }
     for p in s.prj_live.iter_mut() {
         let rate = if p.slow > 0 {
             p.slow -= 1;
@@ -1695,7 +1722,93 @@ fn dummy_frame(st: &Rc<RefCell<St>>, loader: &mut Loader) -> Option<DFrame> {
     Some(DFrame { pos: d.pos, act: d.act.clone(), anim, mt, hitstop: d.hitstop > 0 })
 }
 
+/// frame data of one run (DESIGN.md 9d layer 4): frames are one-based sim frames
+#[derive(Clone, Debug, Default)]
+pub struct FrameData {
+    /// first frame a hitbox (a melee window or a projectile's collision) is on
+    pub startup: Option<u32>,
+    pub last_active: Option<u32>,
+    /// frames with a hitbox on, between the first and the last
+    pub active: u32,
+    /// the attacker's first free frame (the frame after the move ends), and the frames from the last active
+    /// one to it
+    pub atk_free: Option<u32>,
+    pub recovery: Option<u32>,
+    /// the dummy's first free frame after the last hit (back in Idle, or Guard): None when the run never
+    /// frees it (its reaction is unmeasured past a point) or it was never hit
+    pub dmy_free: Option<u32>,
+    /// dummy free − attacker free: plus means the attacker acts first
+    pub adv: Option<i32>,
+    pub blocked: bool,
+    pub hits: usize,
+    /// damage after combo scaling, summed over the run's hits
+    pub damage: f32,
+    pub why: Vec<String>,
+}
+
+impl FrameData {
+    pub fn line(&self) -> String {
+        let o = |v: Option<u32>| v.map(|x| x.to_string()).unwrap_or("-".into());
+        let adv = match self.adv {
+            Some(a) => format!("{}{a} on {}", if a > 0 { "+" } else { "" }, if self.blocked { "block" } else { "hit" }),
+            None => format!("unmeasured on {}", if self.blocked { "block" } else { "hit" }),
+        };
+        format!(
+            "startup {}  active {}  recovery {}  advantage {}  damage {:.2} ({} hit{})",
+            o(self.startup),
+            self.active,
+            o(self.recovery),
+            adv,
+            self.damage,
+            self.hits,
+            if self.hits == 1 { "" } else { "s" }
+        )
+    }
+}
+
 impl Run {
+    pub fn frame_data(&self) -> FrameData {
+        let mut d = FrameData::default();
+        let on: Vec<u32> = self.frames.iter().filter(|f| (f.hit && !f.freeze) || f.prj.iter().any(|p| p.active)).map(|f| f.n).collect();
+        d.startup = on.first().copied();
+        d.last_active = on.last().copied();
+        d.active = on.len() as u32;
+        d.atk_free = self.end_frame.map(|e| e + 1);
+        if d.atk_free.is_none() {
+            d.why.push("the move never ended (no free frame for the attacker)".into());
+        }
+        d.recovery = match (d.atk_free, d.last_active) {
+            (Some(a), Some(l)) => Some(a.saturating_sub(l + 1)),
+            _ => None,
+        };
+        d.hits = self.hits.len();
+        d.damage = self.hits.iter().map(|h| h.dmg).sum();
+        d.blocked = self.hits.iter().any(|h| h.blocked) || self.opts.dummy.as_ref().is_some_and(|o| o.stance == dummy::Stance::Guard);
+        if let Some(last) = self.hits.last() {
+            // measured stun when there is one (block, DamageWeak), else when the reaction plays back to Idle
+            d.dmy_free = last.free.map(|k| last.frame + k).or_else(|| {
+                // no recorded reaction: the dummy just stands there in the sim, so an Idle frame means nothing
+                last.react.as_ref()?;
+                d.why.push(format!("{} reaction: the dummy's free frame is when its recorded reaction is back to Idle (it may act sooner: unmeasured)", last.react.as_deref().unwrap_or("this")));
+                self
+                .frames
+                .iter()
+                .filter(|f| f.n > last.frame)
+                .find(|f| f.dummy.as_ref().is_some_and(|x| !x.hitstop && (x.act == "Idle" || x.act == "Guard")))
+                .map(|f| f.n)
+            });
+            if d.dmy_free.is_none() {
+                d.why.push(if last.react.is_none() { "no recorded reaction to this hit (on this stance): the dummy's free frame is unmeasured".into() } else { "the dummy's reaction is unmeasured to its end".into() });
+            }
+        } else if self.opts.dummy.is_some() {
+            d.why.push("no hit on the dummy".into());
+        }
+        if let (Some(a), Some(b)) = (d.atk_free, d.dmy_free) {
+            d.adv = Some(b as i32 - a as i32);
+        }
+        d
+    }
+
     pub fn montage_name(&self, f: &Frame) -> String {
         f.anim.map(|i| self.montages[i].name()).unwrap_or_else(|| "-".into())
     }
@@ -1754,6 +1867,11 @@ impl Run {
             );
         }
         let _ = writeln!(o, "end: {}", self.end);
+        let fd = self.frame_data();
+        let _ = writeln!(o, "frame data: {}", fd.line());
+        for w in &fd.why {
+            let _ = writeln!(o, "  ({w})");
+        }
         let _ = writeln!(o, "montages:");
         for (i, m) in self.montages.iter().enumerate() {
             let fs: Vec<u32> = self.frames.iter().filter(|f| f.anim == Some(i)).map(|f| f.n).collect();
