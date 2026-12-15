@@ -45,6 +45,14 @@ When an entry is done, move it to **Done** with the commit hash.
 
 ## Done
 
+- [x] Add notifies to the timeline (user, 2026-12-15) (HASH)
+  Wanted: add cancel flags, effects, sounds etc. to a move, not just retime/remove. `--add-notify` / `--notify-set` /
+  `--notify-classes` and the timeline's **+ Notify** menu, Duplicate, Ctrl+D and a value editor; `notifies.txt`.
+  Checked: 4 notifies added to Pl02 Jab 1 (cancel window with 2 CancelParams, Niagara with a new system, copied clip
+  sound renamed, duplicated AN_TurnAnimEnd) export and read back exactly. Not checked in game yet. Gaps: donors come
+  from cached fighters only; an object param change leaves the donor's old import unused (harmless); the move list's
+  "cancels into" doesn't count added cancels (right panel and training stage do).
+
 - [x] Remove hitboxes, DB rows and list entries (maintainer, 2026-12-05) (e80344d)
   `--remove-row/-item/-key/-file` and GUI buttons (**Remove**, **Remove row**, **Remove file**), plus GUI buttons for
   the adds (**Duplicate**, **Clone row**, **+ key** with the keys other rows have; `--keys` in the CLI). Removes are

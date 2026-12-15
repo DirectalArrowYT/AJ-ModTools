@@ -139,7 +139,7 @@ pub fn run(pl: &str) -> Result<()> {
     let rules = dummy::rules();
     let hp = dummy::hp(pl).unwrap_or(250.0);
     // the recordings ran on the unmodded game
-    let vanilla = Project { dir: PathBuf::new(), name: String::new(), edits: Vec::new(), timing: Vec::new(), adds: Vec::new(), vanilla: true, fx: Vec::new(), fx_copies: Vec::new() };
+    let vanilla = Project { dir: PathBuf::new(), name: String::new(), edits: Vec::new(), timing: Vec::new(), notifies: Vec::new(), adds: Vec::new(), vanilla: true, fx: Vec::new(), fx_copies: Vec::new() };
     let (fm, fi) = crate::cli::fighter(pl, Some(&vanilla))?;
     let quiet = |_: String| {};
     let mut acc = [Acc::default(), Acc::default()];

@@ -603,7 +603,7 @@ fn quick_values(
     ui.strong("Timing");
     egui::Grid::new("q_timing").num_columns(4).show(ui, |ui| {
         for (i, n) in m.notifies.iter().enumerate() {
-            if !n.clip.is_empty() || n.idx.is_none() || n.v_dur <= 0.0 {
+            if !n.clip.is_empty() || (n.idx.is_none() && n.added.is_none()) || n.v_dur <= 0.0 {
                 continue;
             }
             let (lane, tip) = match notify_lane(n) {
@@ -1057,7 +1057,7 @@ impl App {
             self.fx_runs.clear();
         }
         let (fm, pl, tx, ctx) = (self.fm.clone(), self.pl.trim().to_string(), self.tx.clone(), ctx.clone());
-        let base = Project { edits: Vec::new(), timing: Vec::new(), ..self.project.clone() };
+        let base = Project { edits: Vec::new(), timing: Vec::new(), notifies: Vec::new(), ..self.project.clone() };
         self.busy = true;
         self.mv = None;
         self.db_view = None;
@@ -1222,9 +1222,57 @@ impl App {
         }
     }
 
+    /// add `nn` to the open move at the playhead (a window keeps its length, clipped to the montage) and select it
+    fn add_notify_here(&mut self, mut nn: project::NewNotify) {
+        let Some(mv) = self.mv.as_ref() else { return };
+        let len = mv.montage.length;
+        nn.montage = mv.montage.path.clone();
+        nn.t = mv.montage.snap(self.t).clamp(0.0, len);
+        if nn.dur > 0.0 {
+            nn.dur = nn.dur.min(len - nn.t).max(1.0 / 60.0);
+        }
+        self.project.notifies.push(nn);
+        let k = self.project.notifies.len() - 1;
+        self.apply_timing();
+        self.selected = self.mv.as_ref().and_then(|m| m.notifies.iter().position(|n| n.added == Some(k)));
+        self.dirty = true;
+    }
+
+    /// a copy of notify `i` of the open move at the playhead (an added one keeps its values)
+    fn duplicate_notify(&mut self, i: usize) {
+        let (Some(mv), Some(f)) = (self.mv.as_ref(), self.fighter.as_ref()) else { return };
+        let Some(n) = mv.notifies.get(i) else { return };
+        let nn = match n.added.and_then(|k| self.project.notifies.get(k)) {
+            Some(a) => Ok(a.clone()),
+            None => {
+                let id = if n.clip.is_empty() { format!("#{}", n.idx.unwrap_or(0)) } else { format!("{}:{}", n.clip, n.idx.unwrap_or(0)) };
+                donor_for(mv, &self.fm.cache, &f.pl, &id)
+            }
+        };
+        match nn {
+            Ok(nn) => {
+                self.status = format!("{} copied to the playhead", nn.name);
+                self.add_notify_here(nn);
+            }
+            Err(e) => self.status = format!("duplicate: {e:#}"),
+        }
+    }
+
     /// retime notify `i` of the open move to montage time t + dur and record it in the project
     fn retime(&mut self, i: usize, t: f32, dur: f32) {
         let Some(mv) = self.mv.as_ref() else { return };
+        if let Some(k) = mv.notifies.get(i).and_then(|n| n.added) {
+            let len = mv.montage.length;
+            if let Some(a) = self.project.notifies.get_mut(k) {
+                a.t = t.clamp(0.0, len);
+                if a.dur > 0.0 {
+                    a.dur = dur.clamp(1.0 / 240.0, (len - a.t).max(1.0 / 240.0));
+                }
+            }
+            self.apply_timing();
+            self.dirty = true;
+            return;
+        }
         let Some(e) = timing_for(mv, i, Some((t, dur))) else { return };
         self.project.set_timing(e);
         self.apply_timing();
@@ -1234,6 +1282,15 @@ impl App {
     /// remove notify `i` from the open move (or bring it back)
     fn set_removed(&mut self, i: usize, removed: bool) {
         let Some(mv) = self.mv.as_ref() else { return };
+        if let Some(k) = mv.notifies.get(i).and_then(|n| n.added) {
+            if removed && k < self.project.notifies.len() {
+                self.project.notifies.remove(k);
+                self.selected = None;
+                self.apply_timing();
+                self.dirty = true;
+            }
+            return;
+        }
         let Some(mut e) = timing_for(mv, i, None) else { return };
         if !removed {
             // restoring keeps any retime; only drop the removal
@@ -1483,6 +1540,8 @@ impl App {
         let mut changed = false;
         let mut timing_set: Option<(usize, f32, f32)> = None;
         let mut remove_set: Option<(usize, bool)> = None;
+        let mut dup_set: Option<usize> = None;
+        let mut param_set = false;
         egui::ScrollArea::vertical().show(ui, |ui| {
             let m = self.mv.as_ref().unwrap();
             ui.horizontal(|ui| {
@@ -1517,7 +1576,7 @@ impl App {
                         m.montage.frame(n.t),
                         if n.dur > 0.0 { format!("-{:.1}", m.montage.frame(n.t + n.dur)) } else { String::new() }
                     ));
-                    if n.idx.is_some() && !n.removed {
+                    if (n.idx.is_some() || n.added.is_some()) && !n.removed {
                         let (mut t0, mut d0) = (n.t, n.dur);
                         let edited = (n.t - n.v_t).abs() > 1e-6 || (n.dur - n.v_dur).abs() > 1e-6;
                         let mut revert = false;
@@ -1539,6 +1598,27 @@ impl App {
                         }
                         if revert {
                             timing_set = Some((i, n.v_t, n.v_dur));
+                        }
+                    }
+                    if let Some(k) = n.added {
+                        if let Some(a) = self.project.notifies.get(k) {
+                            ui.colored_label(Color32::from_rgb(120, 200, 120), format!("added by this project (copy of {} #{})", import::slug(&a.donor), a.donor_idx));
+                        }
+                    }
+                    ui.horizontal(|ui| {
+                        if ui.button("Duplicate").on_hover_text("a copy of this notify at the playhead (Ctrl+D); then drag it and edit its values").clicked() {
+                            dup_set = Some(i);
+                        }
+                        if n.added.is_some() && ui.button("Remove").on_hover_text("drop this added notify (Delete key)").clicked() {
+                            remove_set = Some((i, true));
+                        }
+                    });
+                    if let Some(k) = n.added {
+                        if let Some(a) = self.project.notifies.get(k) {
+                            if let Some(np) = notify_params(ui, a, catalog(&self.fm.cache)) {
+                                self.project.notifies[k] = np;
+                                param_set = true;
+                            }
                         }
                     }
                     if n.idx.is_some() {
@@ -1746,6 +1826,13 @@ impl App {
         if let Some((i, t0, d0)) = timing_set {
             self.retime(i, t0, d0);
         }
+        if let Some(i) = dup_set {
+            self.duplicate_notify(i);
+        }
+        if param_set {
+            self.apply_timing();
+            self.dirty = true;
+        }
     }
 
     fn changes_list(&mut self, ui: &mut egui::Ui) {
@@ -1814,6 +1901,21 @@ impl App {
             }
             if let Some(i) = revert_t {
                 self.project.timing.remove(i);
+                self.dirty = true;
+                self.apply_timing();
+            }
+            let mut revert_n = None;
+            for (i, n) in self.project.notifies.iter().enumerate() {
+                ui.horizontal_wrapped(|ui| {
+                    if ui.small_button("revert").on_hover_text("remove this added notify").clicked() {
+                        revert_n = Some(i);
+                    }
+                    ui.label(egui::RichText::new(notify_line(n)).monospace().size(11.0));
+                });
+            }
+            if let Some(i) = revert_n {
+                self.project.notifies.remove(i);
+                self.selected = None;
                 self.dirty = true;
                 self.apply_timing();
             }
@@ -1900,6 +2002,46 @@ impl App {
             ui.checkbox(&mut self.show_fx_markers, "markers").on_hover_text("a cyan marker at each playing effect's socket + offset, with the effect's name");
             ui.checkbox(&mut self.tl_advanced, "Advanced")
                 .on_hover_text("show every notify as its own row, including engine bookkeeping (sections, anim end, camera)");
+            let mut pick: Option<data::Donor> = None;
+            ui.menu_button("+ Notify", |ui| {
+                ui.label(egui::RichText::new("adds at the playhead; drag it, then set its values on the right").small().weak());
+                let cat = catalog(&self.fm.cache);
+                for (name, what) in ADD_FIRST {
+                    if let Some(d) = plainest(cat, name, &self.pl) {
+                        if ui.button(format!("{what}  ({name})")).clicked() {
+                            pick = Some(d.clone());
+                            ui.close();
+                        }
+                    }
+                }
+                ui.separator();
+                ui.menu_button("Other classes", |ui| {
+                    egui::ScrollArea::vertical().max_height(400.0).show(ui, |ui| {
+                        let mut names: Vec<&str> = cat.iter().map(|d| d.name.as_str()).filter(|n| n.starts_with("AN")).collect();
+                        names.sort();
+                        names.dedup();
+                        for name in names {
+                            if ui.button(name).clicked() {
+                                pick = plainest(cat, name, &self.pl).cloned();
+                                ui.close();
+                            }
+                        }
+                    });
+                });
+            });
+            if let (Some(d), Some(m)) = (pick, self.mv.as_ref()) {
+                let nn = project::NewNotify {
+                    montage: m.montage.path.clone(),
+                    donor: d.asset.clone(),
+                    donor_idx: d.idx,
+                    name: d.name.clone(),
+                    t: 0.0,
+                    dur: if d.dur > 0.0 { d.dur } else { 0.0 },
+                    props: d.props.clone(),
+                    params: Vec::new(),
+                };
+                self.add_notify_here(nn);
+            }
             ui.label(format!(
                 "frame {:.1} / {:.0}   {:.3}s{}",
                 mo.frame(self.t),
@@ -2022,7 +2164,9 @@ impl App {
             // which part of a montage notify the pointer is on: edges resize, the body moves
             let grab = hover.and_then(|(i, rect)| {
                 let n = &m.notifies[i];
-                n.idx?;
+                if n.idx.is_none() && n.added.is_none() {
+                    return None;
+                }
                 if n.removed {
                     return None;
                 }
@@ -2101,6 +2245,10 @@ impl App {
             if same == Some(false) {
                 self.retime(i, t0, d0);
             }
+        }
+        let dup = ui.input(|i| i.modifiers.command && i.key_pressed(egui::Key::D)) && !ui.ctx().egui_wants_keyboard_input();
+        if let (true, Some(i)) = (dup, self.selected) {
+            self.duplicate_notify(i);
         }
         let del = ui.input(|i| i.key_pressed(egui::Key::Delete)) && !ui.ctx().egui_wants_keyboard_input();
         if let (true, Some(i)) = (del, self.selected) {
@@ -2436,6 +2584,18 @@ impl App {
                 }
             }
         }
+        // MS_AUTOSHOT_ADD="<class>|..": add those notifies at the playhead through the "+ Notify" menu's path, once
+        if let Ok(v) = std::env::var("MS_AUTOSHOT_ADD") {
+            static DONE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+            if self.mv.is_some() && !DONE.swap(true, std::sync::atomic::Ordering::SeqCst) {
+                for c in v.split('|') {
+                    if let Some(d) = plainest(catalog(&self.fm.cache), c, &self.pl).cloned() {
+                        let nn = project::NewNotify { montage: String::new(), donor: d.asset, donor_idx: d.idx, name: d.name, t: 0.0, dur: d.dur, props: d.props, params: Vec::new() };
+                        self.add_notify_here(nn);
+                    }
+                }
+            }
+        }
         // MS_AUTOSHOT_FULL=1: the Full (every DB value) right panel instead of Quick
         if std::env::var_os("MS_AUTOSHOT_FULL").is_some() {
             self.full = true;
@@ -2453,7 +2613,9 @@ impl App {
         // MS_AUTOSHOT_NOTIFY=<n>: also select the move's notify n (as the timeline lists them), e.g. to show its effect
         if let Some(v) = std::env::var("MS_AUTOSHOT_NOTIFY").ok() {
             // a number, or text in the notify's name or properties (e.g. the effect's name)
-            self.selected = v.parse().ok().or_else(|| {
+            // +N: the project's added notify N (one-based)
+            let added = v.strip_prefix('+').and_then(|k| k.parse::<usize>().ok()).and_then(|k| k.checked_sub(1));
+            self.selected = added.and_then(|k| self.mv.as_ref()?.notifies.iter().position(|n| n.added == Some(k))).or_else(|| v.parse().ok()).or_else(|| {
                 self.mv.as_ref()?.notifies.iter().position(|n| n.name.contains(&v) || n.props.to_string().contains(&v))
             });
         }
@@ -3160,6 +3322,27 @@ fn apply_timing(p: &project::Project, m: &mut Move) {
             }
         }
     }
+    // notifies the project adds to this montage (at the end, so the indices above stay put)
+    for list in [&mut m.notifies, &mut m.montage.notifies] {
+        list.retain(|n| n.added.is_none());
+        for (k, a) in p.notifies.iter().enumerate().filter(|(_, a)| a.montage == path) {
+            list.push(data::Notify {
+                t: a.t,
+                dur: a.dur,
+                name: a.name.clone(),
+                track: 0,
+                props: a.shown_props(),
+                clip: String::new(),
+                idx: None,
+                seg: None,
+                v_t: a.t,
+                v_dur: a.dur,
+                v_raw: (a.t, a.dur),
+                removed: false,
+                added: Some(k),
+            });
+        }
+    }
     m.montage.refresh_speeds();
 }
 
@@ -3349,4 +3532,234 @@ fn color_field(ui: &mut egui::Ui, salt: impl std::hash::Hash, rgb: &mut [f32], h
         }
     }
     ch
+}
+
+/// the notify catalog (data::notify_catalog), read once per run
+pub fn catalog(cache: &std::path::Path) -> &'static [data::Donor] {
+    static C: std::sync::OnceLock<Vec<data::Donor>> = std::sync::OnceLock::new();
+    C.get_or_init(|| data::notify_catalog(cache))
+}
+
+/// a new notify for move `m`, copied from `from`: an id of this move (#N, <clip>:N, +N), a class name (a cached
+/// fighter's, this fighter's first) or <asset>:N. Times are the source's; the caller sets them.
+pub fn donor_for(m: &Move, cache: &std::path::Path, pl: &str, from: &str) -> anyhow::Result<project::NewNotify> {
+    use anyhow::Context;
+    let mk = |donor: String, idx: usize, name: &str, t: f32, dur: f32, props: &serde_json::Value| project::NewNotify {
+        montage: m.montage.path.clone(),
+        donor,
+        donor_idx: idx,
+        name: name.to_string(),
+        t,
+        dur,
+        props: props.clone(),
+        params: Vec::new(),
+    };
+    let own = |n: &data::Notify| -> String {
+        if let Some(k) = n.added {
+            format!("+{}", k + 1)
+        } else if n.clip.is_empty() {
+            format!("#{}", n.idx.unwrap_or(0))
+        } else {
+            format!("{}:{}", n.clip, n.idx.unwrap_or(0))
+        }
+    };
+    if let Some(n) = m.notifies.iter().find(|n| own(n) == from || (n.added.is_none() && n.clip.is_empty() && format!("{}", n.idx.unwrap_or(usize::MAX)) == from)) {
+        if n.added.is_some() {
+            anyhow::bail!("{from} is itself an added notify: copy the notify it came from");
+        }
+        let donor = match n.seg.and_then(|s| m.montage.segments.get(s)) {
+            Some(s) => s.clip_path.clone(),
+            None => m.montage.path.clone(),
+        };
+        return Ok(mk(donor, n.idx.context("no index")?, &n.name, n.t, n.dur, &n.props));
+    }
+    let cat = catalog(cache);
+    if let Some((asset, idx)) = from.rsplit_once(':').filter(|(a, _)| a.starts_with("/Game/")) {
+        let idx: usize = idx.parse().context("<asset>:N")?;
+        let d = cat.iter().find(|d| d.asset == asset && d.idx == idx).with_context(|| format!("{from} not in the cache (or the same as another cached notify: use that one)"))?;
+        return Ok(mk(d.asset.clone(), d.idx, &d.name, 0.0, d.dur, &d.props));
+    }
+    let want = from.to_lowercase();
+    // this fighter's first, then the plainest (fewest properties: one CancelParam entry, say)
+    let mut hits: Vec<&data::Donor> = cat.iter().filter(|d| d.name.to_lowercase() == want).collect();
+    hits.sort_by_key(|d| (!d.asset.contains(&format!("/{pl}/")), d.props.to_string().len()));
+    let d = hits
+        .first()
+        .with_context(|| format!("no notify {from} in this move or the cache (--notify-classes lists them)"))?;
+    Ok(mk(d.asset.clone(), d.idx, &d.name, 0.0, d.dur, &d.props))
+}
+
+/// a notify's parameters as (path, value) leaves: `CancelParam[0].Command`, `LocationOffset.X`, `NiagaraTemplate`
+pub fn param_leaves(v: &serde_json::Value) -> Vec<(String, String)> {
+    fn walk(v: &serde_json::Value, at: &mut Vec<project::Seg>, out: &mut Vec<(String, String)>) {
+        match v {
+            serde_json::Value::Object(o) if o.contains_key("ObjectPath") => {
+                let p = o["ObjectPath"].as_str().unwrap_or("");
+                out.push((project::path_text(at), p.rsplit_once('.').map(|x| x.0).unwrap_or(p).to_string()));
+            }
+            serde_json::Value::Object(o) => {
+                for (k, x) in o {
+                    at.push(project::Seg::Key(k.clone()));
+                    walk(x, at, out);
+                    at.pop();
+                }
+            }
+            serde_json::Value::Array(a) => {
+                for (i, x) in a.iter().enumerate() {
+                    at.push(project::Seg::Idx(i));
+                    walk(x, at, out);
+                    at.pop();
+                }
+            }
+            serde_json::Value::Null => {}
+            x => out.push((project::path_text(at), project::scalar_text(x).unwrap_or_default())),
+        }
+    }
+    let mut out = Vec::new();
+    walk(v, &mut Vec::new(), &mut out);
+    out
+}
+
+/// `k` names a parameter the copied notify has (an index one past a list's end adds an entry)
+pub fn check_param(n: &project::NewNotify, k: &str) -> anyhow::Result<()> {
+    let mut v = &n.shown_props();
+    for s in project::parse_path(k) {
+        let next = match (&s, v) {
+            (project::Seg::Key(key), serde_json::Value::Object(o)) => o.get(key),
+            (project::Seg::Idx(i), serde_json::Value::Array(a)) => a.get(*i).or(if *i == a.len() { a.last() } else { None }),
+            _ => None,
+        };
+        v = match next {
+            Some(x) => x,
+            None => {
+                let have: Vec<String> = param_leaves(&n.shown_props()).into_iter().map(|x| x.0).collect();
+                anyhow::bail!("{} has no parameter {k} (it has: {})", n.name, if have.is_empty() { "none".into() } else { have.join(", ") });
+            }
+        };
+    }
+    if v.is_object() && !v.get("ObjectPath").is_some() || v.is_array() {
+        anyhow::bail!("{k} is a group: set its fields ({k}.X, {k}[0]...)");
+    }
+    Ok(())
+}
+
+/// one line for an added notify: "AM_x + ANS_AttackCancelFlag 0.4000+0.2000 (copy of AM_y #3) k=v"
+pub fn notify_line(n: &project::NewNotify) -> String {
+    let pr: Vec<String> = n.params.iter().map(|(k, v)| format!("{k}={v}")).collect();
+    format!(
+        "{} + {} {:.4}+{:.4} (copy of {} #{}){}",
+        import::slug(&n.montage),
+        n.name,
+        n.t,
+        n.dur,
+        import::slug(&n.donor),
+        n.donor_idx,
+        if pr.is_empty() { String::new() } else { format!(" {}", pr.join(" ")) }
+    )
+}
+
+/// a sound notify is named after its sound: follow a new SoundName
+pub fn sound_rename(n: &mut project::NewNotify) {
+    let old = n.props.get("SoundName").and_then(|v| v.as_str()).unwrap_or("");
+    if let Some((_, new)) = n.params.iter().rev().find(|(k, _)| k == "SoundName") {
+        if !old.is_empty() && (n.name == old || n.params.iter().any(|(k, v)| k == "SoundName" && *v == n.name)) {
+            n.name = new.clone();
+        }
+    }
+}
+
+/// the "+ Notify" menu's first entries: (class, what it does)
+const ADD_FIRST: [(&str, &str); 6] = [
+    ("ANS_AttackCancelFlag", "Cancel window"),
+    ("ANS_AttackMelee", "Hit window"),
+    ("AN_PlayEffect_Niagara", "Effect"),
+    ("ANS_PlayEffect_Niagara", "Effect (held)"),
+    ("AN_PlaySound", "Sound"),
+    ("AN_PlaySoundBattle", "Sound (battle)"),
+];
+
+/// the catalog's plainest notify of class `name`, this fighter's first
+fn plainest<'a>(cat: &'a [data::Donor], name: &str, pl: &str) -> Option<&'a data::Donor> {
+    cat.iter().filter(|d| d.name == name).min_by_key(|d| (!d.asset.contains(&format!("/{}/", pl.trim())), d.props.to_string().len()))
+}
+
+/// the values every cached notify of this class gives `key` (the last path key): choices for an enum or name field
+fn param_choices(cat: &[data::Donor], class: &str, key: &str) -> Vec<String> {
+    let mut v: Vec<String> = cat
+        .iter()
+        .filter(|d| d.name == class)
+        .flat_map(|d| param_leaves(&d.props))
+        .filter(|(k, _)| k.rsplit('.').next().map(|x| x.split('[').next().unwrap_or(x)) == Some(key))
+        .map(|(_, v)| v)
+        .collect();
+    v.sort();
+    v.dedup();
+    v
+}
+
+/// an added notify's values, editable; Some(changed copy) on an edit
+fn notify_params(ui: &mut egui::Ui, a: &project::NewNotify, cat: &[data::Donor]) -> Option<project::NewNotify> {
+    let mut out = None;
+    let props = a.shown_props();
+    let leaves = param_leaves(&props);
+    if leaves.is_empty() {
+        ui.label(egui::RichText::new("no values to set").weak());
+        return None;
+    }
+    egui::Grid::new(("nparams", a.donor_idx, &a.donor)).num_columns(2).show(ui, |ui| {
+        for (k, v) in &leaves {
+            let changed = a.params.iter().any(|(pk, _)| pk == k);
+            let c = if changed { Color32::YELLOW } else { ui.visuals().text_color() };
+            ui.colored_label(c, k);
+            let key = k.rsplit('.').next().unwrap_or(k);
+            let key = key.split('[').next().unwrap_or(key);
+            let choices = if v.contains("::") { param_choices(cat, &a.name, key) } else { Vec::new() };
+            let mut nv: Option<String> = None;
+            if choices.len() > 1 {
+                egui::ComboBox::from_id_salt(("np", k)).selected_text(v.rsplit("::").next().unwrap_or(v)).show_ui(ui, |ui| {
+                    for ch in &choices {
+                        if ui.selectable_label(ch == v, ch.rsplit("::").next().unwrap_or(ch)).clicked() {
+                            nv = Some(ch.clone());
+                        }
+                    }
+                });
+            } else {
+                let mut t = v.clone();
+                let r = ui.add(egui::TextEdit::singleline(&mut t).desired_width(260.0));
+                if r.lost_focus() && t != *v {
+                    nv = Some(t);
+                }
+            }
+            if let Some(nv) = nv {
+                let mut n = a.clone();
+                n.params.retain(|(pk, _)| pk != k);
+                n.params.push((k.clone(), nv));
+                sound_rename(&mut n);
+                out = Some(n);
+            }
+            ui.end_row();
+        }
+    });
+    // a list of entries (CancelParam): one more, copied from the last
+    if let Some((list, len)) = props.as_object().and_then(|o| o.iter().find_map(|(k, v)| v.as_array().map(|a| (k.clone(), a.len())))) {
+        if len > 0 && ui.small_button(format!("+ {list} entry")).on_hover_text("copies the last entry; then change its values").clicked() {
+            let mut n = a.clone();
+            let last = format!("{list}[{}]", len - 1);
+            if let Some((k, v)) = leaves.iter().find(|(k, _)| k.starts_with(&last)) {
+                n.params.push((k.replacen(&last, &format!("{list}[{len}]"), 1), v.clone()));
+                out = Some(n);
+            }
+        }
+    }
+    if !a.params.is_empty() && ui.small_button("values back to the copied notify's").clicked() {
+        let mut n = a.clone();
+        n.params.clear();
+        if a.params.iter().any(|(k, _)| k == "SoundName") {
+            if let Some(o) = a.props.get("SoundName").and_then(|v| v.as_str()) {
+                n.name = o.to_string();
+            }
+        }
+        out = Some(n);
+    }
+    out
 }
