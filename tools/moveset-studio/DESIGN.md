@@ -240,7 +240,7 @@ Still to do in phase 2:
 - ActionAttackParam / CustomizeAttackParam panels.
 - Port dbedit/pakbuild into the app so export needs no Python.
 
-## 9d. Training stage: the editor mimics the game (planned 2026-12-14, phase 1 built)
+## 9d. Training stage: the editor mimics the game (planned 2026-12-14, phases 1-2 built)
 
 The user wants to craft movesets without leaning on agents, and to test them
 **in the editor, not in the game**. So Studio gets a training stage. It is a
@@ -259,7 +259,8 @@ Loading the real game becomes a rare last check, not the edit loop.
    (Group_HitSlow), hitstun (AdditionalFrame), knockback (DamagePower,
    Group_Direction, GravityRate), launch, bury, guard break and combo scaling
    (ComboPower). The dummy plays the real reaction animations (dm*). Dummy
-   options: stand, crouch, air, guard, tech or no tech.
+   options: stand, air, guard, tech or no tech. The game has no crouch (no
+   crouch anims, no crouch state), so there is no crouch option.
 3. **Projectiles.** Prj files drive speed, homing, acceleration, lifetime,
    collision and death conditions. Projectiles spawn from the montage or Lua
    frame and hit the dummy like any other hitbox.
@@ -289,6 +290,50 @@ positions, states and timers. The results are stored as tables in the repo
   never shows a guess as fact.
 - New values a move introduces get measured on demand. The tables grow, and the
   in-game check gets rarer.
+
+### Phase 2 status (2026-12-15)
+
+Built: the dummy (`dummy.rs`), the hit test, the calibration pipeline
+(`calib/`), the rules table and `--sim-check` (`simcheck.rs`).
+
+- **Calibration.** `calib/scenarios.py` holds the AJBot scenarios: reach, jab
+  chains, guard, Unguardable, Unique1/2, air and tech. `calib/rec.py` records them
+  frame by frame from the real game (AJ Steam build 24120091, offline, gym stage
+  St809, Pl02 attacking Pl02). `reduce.py` cuts the runs down to `calib/obs/`,
+  and `hits.py`/`fit.py` fit `calib/tables/rules.json`. Only numbers and labels
+  are stored, no game files. To refit, run the game headless on the box (one
+  instance), then run `rec.py`, `reduce.py` and `fit.py`.
+- **Measured rules** (rules.json):
+  - HP 250.5.
+  - Combo scale: 1 − k × the ComboPower of earlier hits, with k 0.0195 (0.0105 on guard).
+  - Chip: DamageValue × GuardMitigationRate × scale.
+  - Hit stop: the HitSlowSec timers count down by 1/60 per frame.
+  - Push: the attacker pushes the dummy at a 76 cm center gap.
+  - Reaction anims and knockback curves per DamageParam row and combo hit index.
+- **Tracking.** The attacker's tracking (ActionAttack TrackingProcess) was
+  measured on the Pl02 jab only:
+  - The speed is MaxDistance / MoveTimeH, whatever the gap.
+  - It stops when the capsule gap (center − 76) ≤ StopDistance and the minimum time has passed.
+  - Then the speed ramps down by the 追従終了時 慣性 rate and time (the hit-landed or not-yet-hit variant).
+  - Vertical speed and root-motion rise wait for AN_SetAirialState.
+- **Projectiles.** Spawned from Prj collision rows (socket, offset, radius,
+  lifetime), held still at the spawn pose; flight is not modelled yet (step 3).
+- **--sim-check** (in-sample: the rules were fitted on these same recordings):
+  - Hit frames are mostly 1–2 f early. The sim's hit lands one frame before the game's damage frame, consistently, and this is reported, not hidden.
+  - Damage and hit stop are exact on 35 of 41 hits.
+  - Reactions match 35 of 41.
+  - The big misses: the q2 multi-hit (1 of 7 hits), late chain hits once the dummy drifts, and the tech runs. In the tech recordings the dummy jumped from the mash, but the sim's tech dummy stands.
+- **Unmeasured** (flagged in the output, never guessed):
+  - every fighter but Pl02, and moves other than the recorded ones;
+  - reactions past a recording's next hit;
+  - the hurt capsule height (184 cm, our model);
+  - how the push is split between the two fighters;
+  - turning (the sim is one line);
+  - air lead 6;
+  - projectile flight.
+- **GUI.** In the Training stage tab, choose dummy off/stand/air/guard and tech.
+  The dummy draws as bone spheres playing its reaction: red during hit stop, blue
+  while guarding. Its act and the hit count show in the status line.
 
 ### Build order
 

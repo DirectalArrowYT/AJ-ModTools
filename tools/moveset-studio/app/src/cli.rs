@@ -39,11 +39,15 @@ moveset-studio --changes <project>                list the project's edits
 moveset-studio --base <project> mods|vanilla      edit on top of the installed mods (default) or the vanilla game
 moveset-studio --export <project>                 build out/zzz_<Name>loose_P.pak and/or out/zzz_<Name>_P.utoc
 moveset-studio --sim <PlNN> <Attack> [--frames N] [--air] [--no-press | --press f1,f2..] [--hold N]
-                [--hit] [--block] [--rising] [--dist cm] [--project <dir>]
+                [--hit] [--block] [--rising] [--dist cm] [--dummy stand|air|guard] [--tech] [--project <dir>]
                                                   training stage: run the move's Lua on a 60 fps clock and print
                                                   each frame (montage, montage frame, rate, DB step and row, hit
                                                   window, open windows, events), the hit frames per step, and
-                                                  every native the script called tagged db/model/approx/stub
+                                                  every native the script called tagged db/model/approx/stub.
+                                                  --dummy puts the calibrated dummy at --dist (phase 2): real
+                                                  hit tests, hit stop, damage, measured reactions
+moveset-studio --sim-check [<PlNN>]               replay the AJBot calibration recordings (calib/obs) in the sim
+                                                  and print the error per mechanic
 moveset-studio --check <PlNN> [<Attack>]          smoke test
 moveset-studio --bones <PlNN> <Attack> <anim> [<filter>]
                                                   debug: detected helper bones and how each bone is keyed
@@ -83,6 +87,7 @@ pub fn run(args: &[String]) -> Option<i32> {
         "--base" if a.len() == 2 && (a[1] == "mods" || a[1] == "vanilla") => base(a[0], a[1]),
         "--export" => export(a.first().copied().unwrap_or(".")),
         "--sim" if a.len() >= 2 => sim(a[0], a[1], &a[2..]),
+        "--sim-check" => crate::simcheck::run(a.first().copied().unwrap_or("Pl02")),
         "--check" => crate::check(a.first().copied().unwrap_or("Pl02"), a.get(1).copied()),
         c if c.starts_with("--") => {
             eprint!("{USAGE}");
@@ -104,7 +109,7 @@ fn log(s: String) {
 }
 
 /// `base`: the project whose base setting (installed mods or vanilla) applies; without one, mods are laid over
-fn fighter(pl: &str, base: Option<&Project>) -> Result<(Fmcli, Fighter)> {
+pub(crate) fn fighter(pl: &str, base: Option<&Project>) -> Result<(Fmcli, Fighter)> {
     let fm = Fmcli::from_env();
     let f = load_fighter(&fm, pl, false, base, &log)?;
     if !f.mods.is_empty() {
@@ -113,7 +118,7 @@ fn fighter(pl: &str, base: Option<&Project>) -> Result<(Fmcli, Fighter)> {
     Ok((fm, f))
 }
 
-fn attack_index(f: &Fighter, name: &str) -> Result<usize> {
+pub(crate) fn attack_index(f: &Fighter, name: &str) -> Result<usize> {
     f.attacks
         .iter()
         .position(|a| a.name.eq_ignore_ascii_case(name))
@@ -138,6 +143,18 @@ pub fn sim_opts(rest: &[&str]) -> Result<(crate::sim::Opts, Option<String>)> {
             "--block" => o.blocked = true,
             "--rising" => o.rising = true,
             "--dist" => o.target_dist = val()?.parse()?,
+            "--dummy" => {
+                use crate::dummy::{DummyOpts, Stance};
+                let stance = match val()? {
+                    "stand" => Stance::Stand,
+                    "air" => Stance::Air,
+                    "guard" => Stance::Guard,
+                    "crouch" => bail!("the game has no crouch (no crouch anims or state): stand, air or guard"),
+                    v => bail!("--dummy {v}: stand, air or guard"),
+                };
+                o.dummy = Some(DummyOpts { stance, tech: o.dummy.as_ref().is_some_and(|d| d.tech) });
+            }
+            "--tech" => o.dummy.get_or_insert_with(Default::default).tech = true,
             "--project" => proj = Some(val()?.to_string()),
             _ => bail!("unknown --sim option {k}"),
         }

@@ -9,6 +9,7 @@
 //! returns a default, and is listed as such). Nothing unknown is answered silently.
 
 use crate::data::{Montage, Notify};
+use crate::dummy::{self, DFrame, Dummy, DummyOpts, Hit, Sphere};
 use anyhow::{bail, Result};
 use glam::Vec3;
 use mlua::{HookTriggers, Lua, LuaOptions, MultiValue, StdLib, Table, Value as LV, VmState};
@@ -87,11 +88,13 @@ pub struct Opts {
     /// opponent distance in cm, straight ahead (no dummy yet: it doesn't move)
     pub target_dist: f32,
     pub max_frames: u32,
+    /// phase 2: a dummy stands at target_dist; hit/blocked then come from real hit tests
+    pub dummy: Option<DummyOpts>,
 }
 
 impl Default for Opts {
     fn default() -> Self {
-        Opts { ground: true, press: Press::Mash, hold: 0, hit: false, blocked: false, rising: false, target_dist: 200.0, max_frames: 600 }
+        Opts { ground: true, press: Press::Mash, hold: 0, hit: false, blocked: false, rising: false, target_dist: 200.0, max_frames: 600, dummy: None }
     }
 }
 
@@ -102,11 +105,14 @@ impl Opts {
             Press::None => "none".to_string(),
             Press::At(v) => v.iter().map(|f| format!("f{f}")).collect::<Vec<_>>().join(","),
         };
+        let hit = match &self.dummy {
+            Some(d) => d.describe(),
+            None => (if self.hit { "on hit" } else if self.blocked { "on block" } else { "whiff" }).to_string(),
+        };
         format!(
-            "{}, press {press}, hold {}f, {}{}, target {} cm",
+            "{}, press {press}, hold {}f, {hit}{}, target {} cm",
             if self.ground { "ground" } else { "air" },
             self.hold,
-            if self.hit { "on hit" } else if self.blocked { "on block" } else { "whiff" },
             if self.rising { ", Rising" } else { "" },
             self.target_dist
         )
@@ -164,6 +170,11 @@ pub struct Frame {
     pub stubs: Vec<String>,
     pub pos: Vec3,
     pub ground: bool,
+    /// the attacker is in hit stop this frame (anim and movement frozen)
+    pub freeze: bool,
+    pub dummy: Option<DFrame>,
+    /// index into Run::hits of the hit landed this frame
+    pub dhit: Option<usize>,
 }
 
 pub struct Run {
@@ -176,10 +187,19 @@ pub struct Run {
     pub errors: Vec<String>,
     pub notes: Vec<String>,
     pub end: String,
+    /// hits on the dummy
+    pub hits: Vec<Hit>,
+    pub hp: Option<f32>,
 }
 
+/// hitbox spheres of the move at (montage, montage time, step, air), in the attacker's space with the sim
+/// position at the origin (the root motion already taken out, as the viewport poses it)
+pub type HitFn<'a> = dyn Fn(&Loaded, f32, i32, bool) -> Vec<Sphere> + 'a;
+/// a projectile's hit spheres where it spawns (the montage pose at that time) and how many frames they last
+pub type PrjFn<'a> = dyn Fn(&Loaded, f32, &str) -> Option<(Vec<Sphere>, u32)> + 'a;
+
 /// everything a run reads
-pub struct Setup {
+pub struct Setup<'a> {
     pub pl: String,
     pub attack: String,
     /// script roots, highest priority first; each holds HeroGame/Content/Script/...
@@ -190,6 +210,10 @@ pub struct Setup {
     pub attack_param: Value,
     pub table: BTreeMap<String, String>,
     pub opts: Opts,
+    pub damage_param: Value,
+    /// needed for the dummy's hit test (the skeleton poses the hitboxes)
+    pub hitboxes: Option<&'a HitFn<'a>>,
+    pub projectiles: Option<&'a PrjFn<'a>>,
 }
 
 pub type Loader<'a> = dyn FnMut(&str) -> Result<Arc<Loaded>> + 'a;
@@ -253,6 +277,17 @@ struct St {
     log: Vec<String>,
     errors: Vec<String>,
     notes: Vec<String>,
+    dummy: Option<Dummy>,
+    /// attacker hit-stop frames left
+    freeze: u32,
+    /// steps whose attack hit / was blocked
+    hit_steps: std::collections::BTreeSet<i32>,
+    blocked_steps: std::collections::BTreeSet<i32>,
+    /// projectiles reserved this frame (their names) and the live ones: spheres, frames left, step
+    prj_new: Vec<String>,
+    /// the speed left over when tracking ends (追従終了時 慣性): added to the Lua speed until it decays
+    inertia: Option<Ramp>,
+    prj_live: Vec<(Vec<Sphere>, u32, Option<i32>)>,
 }
 
 impl St {
@@ -271,7 +306,23 @@ impl St {
         }
     }
     fn dist(&self) -> f32 {
+        if let Some(d) = &self.dummy {
+            return (d.pos - self.pos).dot(FWD);
+        }
         (self.start + FWD * self.opts.target_dist - self.pos).dot(FWD)
+    }
+    /// the distance the tracking natives compare with 停止距離: with a dummy, the gap between the two
+    /// capsules (measured: the Pl02 jab ends its tracking while pushing a dummy whose centre stays 76 cm
+    /// away, which a centre distance would never bring under its 50 cm stop distance)
+    /// the montage still has an AN_SetAirialState notify ahead: a ground move that lifts off there
+    fn airial_pending(&self) -> bool {
+        self.montage().is_some_and(|m| m.notifies.iter().any(|n| !n.removed && n.name == "AN_SetAirialState" && n.t >= self.mt))
+    }
+    fn track_dist(&self) -> f32 {
+        if self.dummy.is_some() {
+            return self.dist() - dummy::push_gap();
+        }
+        self.dist()
     }
     /// the move's current ActionAttackParam step (`<X>.地上[i]` / `<X>.空中[i]`)
     fn aap_step(&self) -> Option<&Value> {
@@ -586,6 +637,7 @@ fn install(api: &Api, setup: &Setup) -> mlua::Result<()> {
         s.step = Some(i);
         s.attack_count += 1;
         s.track_v = None;
+        s.inertia = None;
         let row = s.row();
         s.events.push(format!("step {i} -> {row}"));
         Ok(LV::Nil)
@@ -656,10 +708,17 @@ fn install(api: &Api, setup: &Setup) -> mlua::Result<()> {
         api.def("Attack", f, Fid::Approx, |_, s, _| Ok(b(s.n > s.opts.hold)))?;
     }
     api.def("Awaking", "IsAwaking", Fid::Model, |_, s, _| Ok(b(s.opts.rising)))?;
-    api.def("state", "IsHitMyAttack", Fid::Approx, |_, s, _| Ok(b(s.opts.hit && s.attack_count > 0)))?;
-    api.def("state", "IsBlockedMyAttack", Fid::Approx, |_, s, _| Ok(b(s.opts.blocked && s.attack_count > 0)))?;
-    api.konst("state", "IsHitSlow", Fid::Approx, b(false))?;
-    api.def("Attack", "CheckPrevAttackHit", Fid::Approx, |_, s, _| Ok(b(s.opts.hit && s.attack_count > 1)))?;
+    // with a dummy: what the hit test found for the current (previous) step; without: the toggles
+    api.def("state", "IsHitMyAttack", Fid::Approx, |_, s, _| {
+        Ok(b(if s.dummy.is_some() { s.hit_steps.contains(&s.step.unwrap_or(-1)) } else { s.opts.hit && s.attack_count > 0 }))
+    })?;
+    api.def("state", "IsBlockedMyAttack", Fid::Approx, |_, s, _| {
+        Ok(b(if s.dummy.is_some() { s.blocked_steps.contains(&s.step.unwrap_or(-1)) } else { s.opts.blocked && s.attack_count > 0 }))
+    })?;
+    api.def("state", "IsHitSlow", Fid::Model, |_, s, _| Ok(b(s.freeze > 0)))?;
+    api.def("Attack", "CheckPrevAttackHit", Fid::Approx, |_, s, _| {
+        Ok(b(if s.dummy.is_some() { s.hit_steps.contains(&(s.step.unwrap_or(0) - 1)) } else { s.opts.hit && s.attack_count > 1 }))
+    })?;
 
     // ---- facing: fixed toward the target straight ahead (no turning in phase 1)
     for (t, f) in [
@@ -711,10 +770,27 @@ fn install(api: &Api, setup: &Setup) -> mlua::Result<()> {
         Ok(b(s.dist() <= max))
     })?;
     api.def("Attack", "SetAttackSpeedHByDistance", Fid::Approx, |_, s, a| {
+        // (time, max distance, stop distance, minimum time)
+        let (time, max, stop) = (num(a, 0), num(a, 1), num(a, 2));
+        let left = (s.track_dist() - stop).max(0.0);
+        if s.dummy.is_some() {
+            // measured (AJBot, Pl02 jab, gaps 120-241 cm): the rush runs at max distance / time whatever
+            // the gap and keeps that speed while it pushes the dummy, until CheckTrackingFinish
+            if s.track_v.is_none() {
+                let mut v = if time > 0.0 { max / time } else { 0.0 };
+                let cap = s.tracking("最大速度（水平）").and_then(json_num).unwrap_or(0.0);
+                if cap > 0.0 {
+                    v = v.min(cap);
+                }
+                s.track_v = Some(v);
+                s.note("tracking speed = max distance / time (measured on the Pl02 jab only)");
+            }
+            let (v, e) = (s.track_v.unwrap_or(0.0), s.elapsed);
+            s.h = Some(Ramp { a: v, b: v, time: 0.0, t0: e });
+            return Ok(b(left <= 0.5));
+        }
         // cover (distance - stop distance) in `time`, capped by 最大速度（水平） when it is set
         // the speed is set once per step from the distance left, then held until the stop distance
-        let (time, stop) = (num(a, 0), num(a, 2));
-        let left = (s.dist() - stop).max(0.0);
         if left <= 0.5 {
             s.h = None;
             return Ok(b(true));
@@ -734,9 +810,22 @@ fn install(api: &Api, setup: &Setup) -> mlua::Result<()> {
     api.def("Attack", "CheckTrackingFinish", Fid::Approx, |_, s, a| {
         let (enable, min) = (num(a, 2), num(a, 3));
         let stop = s.tracking("停止距離").and_then(json_num).unwrap_or(0.0);
-        let done = (enable <= 0.0 || s.dist() <= stop + 0.5) && min <= 0.0;
+        let done = (enable <= 0.0 || s.track_dist() <= stop + 0.5) && min <= 0.0;
         if done {
             s.h = None;
+            // measured (Pl02 jab 1 and 2, with a dummy): the rush keeps rate x its speed when tracking
+            // ends and that decays to 0 over the time (the hit / not-yet-hit variant of the step)
+            if let (true, Some(v)) = (s.dummy.is_some(), s.track_v) {
+                let hit = s.step.is_some_and(|x| s.hit_steps.contains(&x) || s.blocked_steps.contains(&x));
+                let k = if hit { "攻撃ヒット済み" } else { "攻撃ヒット未達成" };
+                let rate = s.tracking(&format!("追従終了時 {k} 慣性減速率")).and_then(json_num).unwrap_or(0.0);
+                let time = s.tracking(&format!("追従終了時 {k} 慣性減速時間")).and_then(json_num).unwrap_or(0.0);
+                if rate > 0.0 && time > 0.0 {
+                    let e = s.elapsed;
+                    s.inertia = Some(Ramp { a: v * rate, b: 0.0, time, t0: e });
+                    s.note("after tracking the rush keeps rate x its speed, decaying to 0 over the inertia time (measured on the Pl02 jab only)");
+                }
+            }
         }
         Ok(b(done))
     })?;
@@ -756,9 +845,7 @@ fn install(api: &Api, setup: &Setup) -> mlua::Result<()> {
         if !s.v.is_some_and(|r| r.same(x, y, t)) {
             let e = s.elapsed;
             s.v = Some(Ramp { a: x, b: y, time: t, t0: e });
-            if x != 0.0 || y != 0.0 {
-                s.on_ground = false;
-            }
+            // the lift-off is decided in the physics step (a pending AN_SetAirialState holds it)
         }
         Ok(LV::Nil)
     })?;
@@ -800,7 +887,10 @@ fn install(api: &Api, setup: &Setup) -> mlua::Result<()> {
     api.def("Projectile", "ReserveProjectileGenerate", Fid::Model, |_, s, a| {
         let i = num(a, 0) as usize;
         let name = s.aap_step().and_then(|v| v.get("弾")).and_then(|l| l.get(i)).and_then(|e| e.get("弾名")).and_then(|v| v.as_str()).map(String::from);
-        s.events.push(format!("projectile {i}{}", name.map(|x| format!(" ({x})")).unwrap_or_default()));
+        s.events.push(format!("projectile {i}{}", name.as_ref().map(|x| format!(" ({x})")).unwrap_or_default()));
+        if let Some(n) = name {
+            s.prj_new.push(n);
+        }
         Ok(LV::Nil)
     })?;
     for f in [
@@ -871,7 +961,7 @@ pub fn resolve(roots: &[PathBuf], clone_of: Option<&(String, String)>, m: &str) 
 }
 
 /// run the move until its action ends, its script stops, or `opts.max_frames`
-pub fn run(setup: &Setup, loader: &mut Loader) -> Result<Run> {
+pub fn run(setup: &Setup<'_>, loader: &mut Loader) -> Result<Run> {
     let lua = Lua::new_with(StdLib::COROUTINE | StdLib::TABLE | StdLib::STRING | StdLib::MATH | StdLib::UTF8, LuaOptions::new()).lx()?;
     lua.set_memory_limit(512 << 20).lx()?;
     let budget = Rc::new(Cell::new(0u64));
@@ -920,7 +1010,17 @@ pub fn run(setup: &Setup, loader: &mut Loader) -> Result<Run> {
         log: Vec::new(),
         errors: Vec::new(),
         notes: Vec::new(),
+        dummy: setup.opts.dummy.clone().map(|d| Dummy::new(d, &setup.pl, &setup.attack, FWD * setup.opts.target_dist)),
+        freeze: 0,
+        hit_steps: Default::default(),
+        blocked_steps: Default::default(),
+        prj_new: Vec::new(),
+        inertia: None,
+        prj_live: Vec::new(),
     }));
+    if setup.opts.dummy.is_some() && setup.hitboxes.is_none() {
+        st.borrow_mut().note("no skeleton: the dummy can't be hit");
+    }
     if !setup.opts.ground {
         st.borrow_mut().pos.z = 300.0;
         st.borrow_mut().note("air start: 300 cm up, no gravity (fall speed is unmeasured)");
@@ -1065,12 +1165,81 @@ pub fn run(setup: &Setup, loader: &mut Loader) -> Result<Run> {
                 }
             }
         }
+        // ---- the dummy: hit test on this frame's pose, then its own frame
+        let frozen = s.freeze > 0;
+        f.freeze = frozen;
+        if s.dummy.is_some() {
+            // candidate sphere sets this frame: the melee hitboxes, then each live projectile
+            let mut sets: Vec<(Vec<Sphere>, Option<i32>)> = Vec::new();
+            if f.hit && !frozen {
+                if let (Some(hf), Some(m), Some(step)) = (setup.hitboxes, s.montage().cloned(), s.step) {
+                    let pos = s.pos;
+                    // the step's rows follow where the move began (a ground move that lifts off keeps its
+                    // ground rows: measured, Pl02 jab 2 deals 地上格闘2 in the air)
+                    let sph: Vec<Sphere> = hf(&m, s.mt, step, !s.opts.ground).into_iter().map(|mut x| {
+                        x.c += pos;
+                        x
+                    }).collect();
+                    sets.push((sph, s.step));
+                }
+            }
+            // projectiles spawn where the montage pose puts their socket and hold still there
+            for name in std::mem::take(&mut s.prj_new) {
+                let spawned = match (setup.projectiles, s.montage().cloned()) {
+                    (Some(pf), Some(m)) => pf(&m, s.mt, &name),
+                    _ => None,
+                };
+                match spawned {
+                    Some((mut sph, n)) => {
+                        for x in &mut sph {
+                            x.c += s.pos;
+                        }
+                        let stp = s.step;
+                        s.prj_live.push((sph, n, stp));
+                        s.note("projectiles hit-test where they spawn and do not move (their flight is not modelled)");
+                    }
+                    None => s.note(&format!("projectile {name}: no hit spheres found, it can't hit the dummy")),
+                }
+            }
+            if !frozen {
+                for (sph, n, stp) in s.prj_live.iter_mut() {
+                    if *n > 0 {
+                        *n -= 1;
+                        sets.push((sph.clone(), *stp));
+                    }
+                }
+                s.prj_live.retain(|p| p.1 > 0);
+            }
+            for (sph, stp) in sets {
+                let mut notes = std::mem::take(&mut s.notes);
+                let h = s.dummy.as_mut().unwrap().test(fr, stp, &sph, &setup.damage_param, &mut notes);
+                s.notes = notes;
+                if let Some(h) = h {
+                    s.freeze = h.hs_atk;
+                    let st_ = stp.unwrap_or(-1);
+                    if h.blocked { s.blocked_steps.insert(st_); } else { s.hit_steps.insert(st_); }
+                    s.events.push(format!(
+                        "{} {} dmg {:.2} (x{:.3}), hit stop {}f/{}f{}",
+                        if h.blocked { "BLOCKED" } else { "HIT" }, h.row, h.dmg, h.scale, h.hs_atk, h.hs_dmg,
+                        h.react.as_ref().map(|r| format!(", {r}")).unwrap_or_default()
+                    ));
+                    f.dhit = Some(s.dummy.as_ref().unwrap().hits.len() - 1);
+                    break;
+                }
+            }
+            let mut notes = std::mem::take(&mut s.notes);
+            s.dummy.as_mut().unwrap().advance(fr, FWD, &mut notes);
+            s.notes = notes;
+        }
         let finish = s.finish.clone();
         if let Some(a) = &finish {
             s.events.push(format!("action ends: shift to {a}"));
         }
         f.events = std::mem::take(&mut s.events);
         f.stubs = std::mem::take(&mut s.stubs_now);
+        drop(s);
+        f.dummy = dummy_frame(&st, loader);
+        let mut s = st.borrow_mut();
         frames.push(f);
         if let Some(a) = finish {
             end = format!("frame {fr}: action.SetFinishAndShiftAction({a})");
@@ -1088,27 +1257,63 @@ pub fn run(setup: &Setup, loader: &mut Loader) -> Result<Run> {
             end = format!("frame {fr}: the move's coroutine ended without shifting action");
             break;
         }
+        // hit stop: the attacker's anim and movement hold (Lua still ticks: IsHitSlow is how it sees it)
+        let mut fire_prj = 0;
+        if frozen {
+            s.freeze -= 1;
+        } else {
         // physics: Lua speeds (cm/s) + root motion
         let e = s.elapsed;
-        let vh = s.h.map(|r| r.at(e)).unwrap_or(0.0);
-        let vz = s.v.map(|r| r.at(e)).unwrap_or(0.0);
+        let vh = s.h.map(|r| r.at(e)).unwrap_or(0.0) + s.inertia.map(|r| r.at(e)).unwrap_or(0.0);
+        let mut vz = s.v.map(|r| r.at(e)).unwrap_or(0.0);
+        if s.on_ground && vz > 0.0 {
+            // measured (Pl02 jab 2): a ground move whose anim lifts off with AN_SetAirialState stays on
+            // the ground until that notify, whatever upward speed the Lua set before it
+            if s.airial_pending() {
+                vz = 0.0;
+                // the speed curve starts when the fighter lifts off
+                if let Some(r) = s.v.as_mut() {
+                    r.t0 = e;
+                }
+            } else {
+                s.on_ground = false;
+            }
+        }
         let mut d = FWD * vh * DT + Vec3::Z * vz * DT;
         let (mt0, (mt1, ov_ended)) = (s.mt, s.next_mt());
         if let Some(m) = s.montage() {
             if let (Some((i0, p0)), Some((i1, p1))) = (m.root_at(mt0), m.root_at(mt1.min(m.montage.length))) {
                 if i0 == i1 {
-                    d += p1 - p0;
+                    let mut r = p1 - p0;
+                    // measured (Pl02 jab 2): on the ground the root's rise is not applied until the
+                    // anim's AN_SetAirialState notify puts the fighter in the air
+                    if s.on_ground && r.z > 0.0 {
+                        r.z = 0.0;
+                    }
+                    d += r;
                 }
             }
         }
         s.pos += d;
+        // the dummy's capsule stops the attacker (a rush can't run through it): measured contact gap
+        if let Some((gap, dz)) = s.dummy.as_ref().map(|dm| ((dm.pos - s.pos).dot(FWD), dm.pos.z - s.pos.z)) {
+            let pg = dummy::push_gap();
+            if gap < pg && gap > -pg && dz.abs() < dummy::CAP_H {
+                // measured: the dummy (standing, guarding or jumping) is pushed along and the gap holds
+                let back = pg - gap;
+                if let Some(dm) = s.dummy.as_mut() {
+                    dm.pos += FWD * back;
+                    dm.base += FWD * back;
+                }
+                s.note("the attacker pushes the dummy along at the measured contact gap (the dummy takes all of the push)");
+            }
+        }
         if s.pos.z <= 0.0 && vz <= 0.0 && !s.on_ground && s.v.is_some() {
             s.pos.z = 0.0;
             s.on_ground = true;
         }
         s.elapsed += DT;
         // montage advance: notifies in [mt0, mt1) fire for the next tick
-        let mut fire_prj = 0;
         if let Some(m) = s.montage().cloned() {
             let len = m.montage.length;
             let mut to = mt1;
@@ -1153,6 +1358,7 @@ pub fn run(setup: &Setup, loader: &mut Loader) -> Result<Run> {
                     "AN_ChangeSection" => s.change_section = true,
                     "AN_TurnAnimEnd" => s.turn_end = true,
                     "AN_AnimEnd" => s.finished = true,
+                    "AN_SetAirialState" => s.on_ground = false,
                     "AN_ReserveProjectileGenerate" => fire_prj += 1,
                     _ => {}
                 }
@@ -1177,6 +1383,7 @@ pub fn run(setup: &Setup, loader: &mut Loader) -> Result<Run> {
                 }
             }
         }
+        }
         drop(s);
         for _ in 0..fire_prj {
             if let LV::Function(f) = g.raw_get::<LV>(prj_cb.as_str()).lx()? {
@@ -1198,6 +1405,27 @@ pub fn run(setup: &Setup, loader: &mut Loader) -> Result<Run> {
     if end.is_empty() {
         end = format!("stopped at the frame cap ({})", setup.opts.max_frames);
     }
+    // the dummy plays out its reaction after the move ends (the attacker stands where it stopped)
+    let last = frames.last().map(|f| (f.n, f.pos, f.ground)).unwrap_or((0, Vec3::ZERO, true));
+    let mut n = last.0;
+    while n < setup.opts.max_frames && st.borrow().dummy.as_ref().is_some_and(|d| d.reacting()) {
+        n += 1;
+        {
+            let mut s = st.borrow_mut();
+            let mut notes = std::mem::take(&mut s.notes);
+            let d = s.dummy.as_mut().unwrap();
+            let before = d.react.as_ref().map(|(_, f0)| *f0);
+            d.advance(n, FWD, &mut notes);
+            // a cut reaction holds forever: stop at its last measured frame
+            let stuck = d.react.as_ref().is_some_and(|(m, f0)| m.cut && n - f0 >= m.frames);
+            s.notes = notes;
+            if stuck && before.is_some() {
+                break;
+            }
+        }
+        let df = dummy_frame(&st, loader);
+        frames.push(Frame { n, pos: last.1, ground: last.2, dummy: df, events: vec!["(move over: the dummy's reaction plays out)".into()], ..Default::default() });
+    }
     let s = st.borrow();
     let mut calls: Vec<(String, Call)> = s.calls.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
     calls.sort_by(|a, b| b.1.fid.cmp(&a.1.fid).then(a.1.first.cmp(&b.1.first)).then(a.0.cmp(&b.0)));
@@ -1211,7 +1439,56 @@ pub fn run(setup: &Setup, loader: &mut Loader) -> Result<Run> {
         errors: s.errors.clone(),
         notes: s.notes.clone(),
         end,
+        hits: s.dummy.as_ref().map(|d| d.hits.clone()).unwrap_or_default(),
+        hp: dummy::hp(&setup.pl),
     })
+}
+
+/// the dummy's frame: its anim (loaded through the loader like the move's) and position
+fn dummy_frame(st: &Rc<RefCell<St>>, loader: &mut Loader) -> Option<DFrame> {
+    let (key, t0, n) = {
+        let s = st.borrow();
+        let d = s.dummy.as_ref()?;
+        (d.anim_key.clone(), d.anim_t0, d.n)
+    };
+    let mut anim = None;
+    if let Some(k) = &key {
+        let have = st.borrow().keys.get(k).copied();
+        anim = match have {
+            Some(i) => Some(i),
+            None if !st.borrow().table.contains_key(k) => None,
+            None => match loader(k) {
+                Ok(l) => {
+                    let mut s = st.borrow_mut();
+                    s.montages.push(l);
+                    let i = s.montages.len() - 1;
+                    s.keys.insert(k.clone(), i);
+                    Some(i)
+                }
+                Err(e) => {
+                    let mut s = st.borrow_mut();
+                    let msg = format!("dummy anim {k}: {e:#}");
+                    if !s.errors.contains(&msg) {
+                        s.errors.push(msg);
+                    }
+                    s.keys.insert(k.clone(), usize::MAX);
+                    None
+                }
+            },
+        };
+        if anim == Some(usize::MAX) {
+            anim = None;
+        }
+    }
+    let s = st.borrow();
+    let d = s.dummy.as_ref()?;
+    let mut mt = n.saturating_sub(t0) as f32 * DT;
+    if let Some(i) = anim {
+        let len = s.montages[i].montage.length.max(DT);
+        // idle and guard loop; reactions hold their last pose
+        mt = if d.react.is_none() { mt % len } else { mt.min(len) };
+    }
+    Some(DFrame { pos: d.pos, act: d.act.clone(), anim, mt, hitstop: d.hitstop > 0 })
 }
 
 impl Run {
@@ -1247,6 +1524,9 @@ impl Run {
         let _ = writeln!(o, "  frame  montage                      mf  mtime   rate  step row                  hit  pos y/z        windows | events");
         for f in &self.frames {
             let mut tail = f.windows.join(",");
+            if let Some(d) = &f.dummy {
+                tail = format!("dummy {:.0}/{:.0} {}{} | {tail}", d.pos.dot(FWD), d.pos.z, d.act, if d.hitstop { " (hit stop)" } else { "" });
+            }
             if !f.events.is_empty() {
                 tail = format!("{tail} | {}", f.events.join("; "));
             }
@@ -1280,6 +1560,41 @@ impl Run {
         let _ = writeln!(o, "hit windows:");
         for (step, row, m, a, b, ma, mb) in self.hit_spans() {
             let _ = writeln!(o, "  step {} {row}: sim f{a}-f{b}, {m} f{ma}-f{mb}", step.map(|s| s.to_string()).unwrap_or("-".into()));
+        }
+        if self.opts.dummy.is_some() {
+            let _ = writeln!(o, "dummy (frame: act, position along/height cm):");
+            let mut prev = String::new();
+            for f in &self.frames {
+                if let Some(d) = &f.dummy {
+                    let line = format!("{} {:.0}/{:.0}", d.act, d.pos.dot(FWD), d.pos.z);
+                    if d.act != prev || f.dhit.is_some() {
+                        let _ = writeln!(o, "  f{:<4} {line}{}", f.n, if d.hitstop { " (hit stop)" } else { "" });
+                        prev = d.act.clone();
+                    }
+                }
+            }
+            let _ = writeln!(o, "hits on the dummy:");
+            let mut total = 0.0;
+            for h in &self.hits {
+                total += h.dmg;
+                let _ = writeln!(
+                    o,
+                    "  f{:<4} step {} {:24} {} dmg {:.2} (combo x{:.3}) hit stop atk {}f dummy {}f  reaction {}",
+                    h.frame,
+                    h.step.map(|s| s.to_string()).unwrap_or("-".into()),
+                    h.row,
+                    if h.blocked { "BLOCKED" } else { "hit    " },
+                    h.dmg,
+                    h.scale,
+                    h.hs_atk,
+                    h.hs_dmg,
+                    h.react.as_ref().map(|r| format!("{r} (measured: {})", h.react_src)).unwrap_or("unmeasured".into())
+                );
+            }
+            match self.hp {
+                Some(hp) => { let _ = writeln!(o, "  total {total:.2} of {hp} health ({:.1}%)", 100.0 * total / hp); }
+                None => { let _ = writeln!(o, "  total {total:.2} (this fighter's health is unmeasured)"); }
+            }
         }
         let _ = writeln!(o, "natives called (db = reads the DB, model = known behaviour, approx = our model, not measured, stub = unknown: default return):");
         for (name, c) in &self.calls {

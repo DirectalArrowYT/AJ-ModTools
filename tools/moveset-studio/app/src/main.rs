@@ -13,6 +13,8 @@ mod skel;
 mod zen;
 mod ueformat;
 mod sim;
+mod dummy;
+mod simcheck;
 mod simview;
 
 use data::{Attack, Montage, Notify, Segment};
@@ -1767,8 +1769,22 @@ impl App {
                 }
             }
             // the (static) opponent spot the script measures distances to
-            let tgt = sim::FWD * self.sim_opts.target_dist + Vec3::new(0.0, 0.0, 90.0);
-            spheres.push(render::sphere_instance(tgt, 12.0, Vec4::new(0.3, 1.0, 0.4, 0.5)));
+            let sim_fr = self.sim.as_ref().filter(|_| self.sim_opts.dummy.is_some()).and_then(|(_, r)| {
+                let i = (self.sim_f.max(0.0) as usize).min(r.frames.len().checked_sub(1)?);
+                Some((r, &r.frames[i]))
+            });
+            if let Some((r, fr)) = sim_fr {
+                // the dummy: its bones as small spheres (the reaction anim), red in hit stop
+                if let Some(d) = &fr.dummy {
+                    let c = if d.hitstop { Vec4::new(1.0, 0.2, 0.2, 0.8) } else if d.act == "Guard" { Vec4::new(0.3, 0.6, 1.0, 0.8) } else { Vec4::new(0.3, 1.0, 0.4, 0.8) };
+                    for m in simview::dummy_pose(&f.skel, r, d) {
+                        spheres.push(render::sphere_instance(m.w_axis.truncate(), 4.0, c));
+                    }
+                }
+            } else {
+                let tgt = sim::FWD * self.sim_opts.target_dist + Vec3::new(0.0, 0.0, 90.0);
+                spheres.push(render::sphere_instance(tgt, 12.0, Vec4::new(0.3, 1.0, 0.4, 0.5)));
+            }
             spheres.push(render::sphere_instance(Vec3::new(pos.x, pos.y, 0.0), 6.0, Vec4::new(1.0, 1.0, 1.0, 0.35)));
             // the view mirrors Y (render::Camera): follow the mirrored spot
             self.cam.target = Vec3::new(pos.x, -pos.y, self.cam.target.z);
@@ -2118,8 +2134,35 @@ fn apply_timing(p: &project::Project, m: &mut Move) {
 }
 
 /// the training-stage sim for `attack` with the project's edits (DB values and notify timing)
-fn run_sim(fm: &Fmcli, f: &Fighter, p: &project::Project, attack: usize, opts: sim::Opts, log: &dyn Fn(String)) -> anyhow::Result<sim::Run> {
+pub(crate) fn run_sim(fm: &Fmcli, f: &Fighter, p: &project::Project, attack: usize, opts: sim::Opts, log: &dyn Fn(String)) -> anyhow::Result<sim::Run> {
     let a = f.attacks.get(attack).ok_or_else(|| anyhow::anyhow!("no move {attack}"))?;
+    let mut ap = a.clone();
+    ap.attack_param = p.apply(&format!("{}/AttackParam.json", a.db_rel), &a.attack_param);
+    // the move's hitbox spheres at a montage time, posed like the viewport does
+    let hitfn = |l: &sim::Loaded, mt: f32, step: i32, air: bool| -> Vec<dummy::Sphere> {
+        let (pose, root) = simview::pose_loaded(&f.skel, l, mt);
+        ap.hitboxes(step, air).1.iter().filter_map(|h| {
+            let x = f.skel.locate(&pose, &h.socket)?;
+            Some(dummy::Sphere { c: x.transform_point3(h.offset) - root, r: h.radius, row: h.damage_row.clone() })
+        }).collect()
+    };
+    // a projectile's damage spheres (not the 背景当たり wall/floor one) at its socket where it spawns
+    let prjfn = |l: &sim::Loaded, mt: f32, name: &str| -> Option<(Vec<dummy::Sphere>, u32)> {
+        let (_, rel, v) = ap.projectiles.iter().find(|(n, _, _)| n == name)?;
+        let v = p.apply(rel, v);
+        let (pose, root) = simview::pose_loaded(&f.skel, l, mt);
+        let num = |x: &serde_json::Value| x.as_str().and_then(|s| s.parse::<f32>().ok()).or(x.as_f64().map(|x| x as f32)).unwrap_or(0.0);
+        let sph: Vec<dummy::Sphere> = v["コリジョン"].as_array()?.iter().filter(|c| c["ダメージ設定"].as_str().is_some_and(|r| r != "背景当たり" && !r.is_empty())).filter_map(|c| {
+            let o = &c["相対座標"];
+            let off = glam::Vec3::new(num(&o["X"]), num(&o["Y"]), num(&o["Z"]));
+            let socket = c["ソケット"].as_str().unwrap_or("None");
+            let at = if socket == "None" { root + off } else { f.skel.locate(&pose, socket)?.transform_point3(off) };
+            Some(dummy::Sphere { c: at - root, r: num(&c["半径"]), row: c["ダメージ設定"].as_str().unwrap_or("").into() })
+        }).collect();
+        let life = num(&v["コリジョンが有効になってからの有効時間"]);
+        let life = if life > 0.0 { life } else { num(&v["パラメータ"]["寿命"]) };
+        (!sph.is_empty()).then(|| (sph, (life * 60.0).ceil().max(1.0) as u32))
+    };
     let setup = sim::Setup {
         pl: f.pl.clone(),
         attack: a.name.clone(),
@@ -2129,6 +2172,9 @@ fn run_sim(fm: &Fmcli, f: &Fighter, p: &project::Project, attack: usize, opts: s
         attack_param: p.apply(&format!("{}/AttackParam.json", a.db_rel), &a.attack_param),
         table: f.table.clone(),
         opts,
+        damage_param: p.apply(&format!("{}/DamageParam.json", a.db_rel), &a.damage_param),
+        hitboxes: Some(&hitfn),
+        projectiles: Some(&prjfn),
     };
     let mut loader = |key: &str| -> anyhow::Result<Arc<sim::Loaded>> {
         let mut m = load_montage(fm, f, key, log)?;

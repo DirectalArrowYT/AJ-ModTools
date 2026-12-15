@@ -69,11 +69,19 @@ $MS --add-file $P <file> <new file>                              # any DB file c
 $MS --sim Pl02 Melee --frames 240               # run the move's Lua like the game: one line per 60 fps frame
 $MS --sim Pl02 Melee --air --no-press           # air version, button pressed once (no combo follow-ups)
 $MS --sim Pl02 Unique1 --hold 30 --hit --dist 500 --project $P   # held 30f, hit checks say yes, target 5 m, edits applied
+$MS --sim Pl02 Melee --dummy stand --dist 150 --press $(seq -s, 1 6 240)   # vs the calibrated dummy (stand|air|guard)
+$MS --sim Pl02 Melee --dummy guard --tech       # guarding dummy; --tech = dummy mashes jump while hit
+$MS --sim-check Pl02                            # replay the AJBot recordings (calib/obs), error per mechanic
 ```
 
+- `--dummy stand|air|guard` puts the calibrated dummy at `--dist` and replaces `--hit` / `--block`: hits come from the
+  hit test, and the dummy's act and position show on each line. The game has no crouch. Rules come from
+  `calib/tables/rules.json` (DESIGN.md 9d phase 2), and anything it lacks is printed as "unmeasured".
+  `--sim-check` is in-sample: the table was fitted on those recordings.
+
 - Inputs: `--air`, `--no-press` (pressed once) or `--press 1,12,20` (pressed on those frames; default: mashed every
-  frame), `--hold N` (button held N frames), `--hit` / `--block` (what the script's hit checks answer; there is no
-  dummy yet), `--rising`, `--dist cm` (opponent straight ahead, static; default 200), `--frames N` (cap, default 600).
+  frame), `--hold N` (button held N frames), `--hit` / `--block` (what the script's hit checks answer when there is
+  no `--dummy`), `--rising`, `--dist cm` (opponent straight ahead, static; default 200), `--frames N` (cap, default 600).
 - Each line: frame, montage, montage frame (the same numbering as `--show`), montage time, play rate, DB step and
   AttackParam row, HIT when an attack window overlaps that frame, position (forward/up, cm), open notify windows,
   then events (montage changes, step changes, cancels set by the script, projectile spawns, notifies) and the count of

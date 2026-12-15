@@ -39,18 +39,8 @@ impl App {
         let mut root = Vec3::ZERO;
         if let Some(l) = fr.anim.and_then(|i| r.montages.get(i)) {
             // between frames: ease through the frame's montage time for smooth playback
-            let mt = fr.mt + self.sim_f.fract() * fr.rate * DT;
-            if let Some(ci) = l.clips.iter().position(|c| mt >= c.seg.start_pos && mt < c.seg.start_pos + c.seg.len()).or(l.clips.len().checked_sub(1)) {
-                let c = &l.clips[ci];
-                if let Some((a, map)) = &c.anim {
-                    let ct = c.seg.clip_time(mt.min(c.seg.start_pos + c.seg.len()));
-                    pose = f.skel.pose(Some((a, map)), ct * a.fps);
-                }
-            }
-            if let Some((_, p)) = l.root_at(mt) {
-                // root motion is in the sim position already: take it out of the pose (keep its height)
-                root = Vec3::new(p.x, p.y, 0.0);
-            }
+            let mt = fr.mt + if fr.freeze { 0.0 } else { self.sim_f.fract() * fr.rate * DT };
+            (pose, root) = pose_loaded(&f.skel, l, mt);
         }
         let off = Mat4::from_translation(fr.pos - root);
         for m in pose.iter_mut() {
@@ -83,8 +73,31 @@ impl App {
             ui.add(egui::DragValue::new(&mut o.hold).range(0..=600).prefix("hold ").suffix("f"))
                 .on_hover_text("frames the button stays held (charge / hold moves)");
             ui.separator();
-            ui.checkbox(&mut o.hit, "on hit").on_hover_text("the script's hit checks answer yes (no dummy yet)");
-            ui.checkbox(&mut o.blocked, "blocked");
+            ui.label("dummy:");
+            let st = o.dummy.as_ref().map(|d| d.stance.clone());
+            if ui.selectable_label(st.is_none(), "off").on_hover_text("no dummy: the on hit / blocked boxes answer the script").clicked() {
+                o.dummy = None;
+            }
+            let tech = o.dummy.as_ref().is_some_and(|d| d.tech);
+            for (s, name, tip) in [
+                (crate::dummy::Stance::Stand, "stand", "stands still"),
+                (crate::dummy::Stance::Air, "air", "jumps on frame 1 (the measured jump)"),
+                (crate::dummy::Stance::Guard, "guard", "holds guard"),
+            ] {
+                if ui.selectable_label(st.as_ref() == Some(&s), name).on_hover_text(tip).clicked() {
+                    o.dummy = Some(crate::dummy::DummyOpts { stance: s, tech });
+                }
+            }
+            ui.add_enabled(false, egui::SelectableLabel::new(false, "crouch")).on_disabled_hover_text("the game has no crouch");
+            if let Some(d) = o.dummy.as_mut() {
+                ui.checkbox(&mut d.tech, "tech").on_hover_text("mashes jump while hit (recovers early, as recorded)");
+                ui.label(format!("(stand at target {:.0} cm)", o.target_dist));
+            }
+            ui.separator();
+            ui.add_enabled_ui(o.dummy.is_none(), |ui| {
+                ui.checkbox(&mut o.hit, "on hit").on_hover_text("the script's hit checks answer yes (without a dummy)");
+                ui.checkbox(&mut o.blocked, "blocked");
+            });
             ui.checkbox(&mut o.rising, "Rising");
             ui.add(egui::DragValue::new(&mut o.target_dist).range(0.0..=3000.0).speed(5.0).prefix("target ").suffix(" cm"))
                 .on_hover_text("opponent distance straight ahead (tracking, approach moves)");
@@ -133,6 +146,9 @@ impl App {
                 fr.step.map(|s| s.to_string()).unwrap_or("-".into()),
                 if fr.hit { "   HIT" } else { "" }
             ));
+            if let Some(d) = &fr.dummy {
+                ui.label(format!("dummy {}{}   hits {}", d.act, if d.hitstop { " (hit stop)" } else { "" }, run.hits.iter().filter(|h| h.frame <= fr.n).count()));
+            }
         });
         // lanes
         let full = self.full || self.tl_advanced;
@@ -291,4 +307,35 @@ impl App {
             self.sim_f = s;
         }
     }
+}
+
+/// the skeleton posed by a sim montage at montage time `mt`, and the root motion xy the pose carries (the sim
+/// position has it already: subtract it to place the pose)
+pub(crate) fn pose_loaded(skel: &crate::skel::Skeleton, l: &sim::Loaded, mt: f32) -> (Vec<Mat4>, Vec3) {
+    let mut pose = skel.bind_global.clone();
+    let mut root = Vec3::ZERO;
+    if let Some(ci) = l.clips.iter().position(|c| mt >= c.seg.start_pos && mt < c.seg.start_pos + c.seg.len()).or(l.clips.len().checked_sub(1)) {
+        let c = &l.clips[ci];
+        if let Some((a, map)) = &c.anim {
+            let ct = c.seg.clip_time(mt.min(c.seg.start_pos + c.seg.len()));
+            pose = skel.pose(Some((a, map)), ct * a.fps);
+        }
+    }
+    if let Some((_, p)) = l.root_at(mt) {
+        root = Vec3::new(p.x, p.y, 0.0);
+    }
+    (pose, root)
+}
+
+/// the dummy's pose on a sim frame: its anim, turned to face the attacker, at its position
+pub(crate) fn dummy_pose(skel: &crate::skel::Skeleton, r: &sim::Run, d: &crate::dummy::DFrame) -> Vec<Mat4> {
+    let (mut pose, root) = match d.anim.and_then(|i| r.montages.get(i)) {
+        Some(l) => pose_loaded(skel, l, d.mt),
+        None => (skel.bind_global.clone(), Vec3::ZERO),
+    };
+    let off = Mat4::from_translation(d.pos) * Mat4::from_rotation_z(std::f32::consts::PI) * Mat4::from_translation(-root);
+    for m in pose.iter_mut() {
+        *m = off * *m;
+    }
+    pose
 }

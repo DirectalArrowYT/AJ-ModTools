@@ -1,0 +1,166 @@
+"""Calibration scenarios: P1 (pad 0) attacks, P2 (pad 1) is the dummy.
+
+Every scenario starts by spacing the two fighters with `space()` (closed
+loop on the Lua target distance; position writes don't stick in this game)
+and ends with both back in Idle. rec.py records every frame.
+"""
+
+
+def idle(row, k):
+    return row.get(k, {}).get('act') in ('Idle', None) and row.get(k, {}).get('kb') == 0
+
+
+def space(r, pads, P, dist, tol=4.0, limit=900):
+    """Walk P1 to `dist` cm from P2, always finishing with a forward walk (a
+    back-off turns the fighter around), then wait until both are idle."""
+    calm = 0
+    d = r.step(1, 'space')[-1].get('s0', {}).get('dist', 0)
+    if d < dist + 40:
+        pads[0].stick(P.DOWN)
+        for _ in range(240):
+            d = r.step(1, 'space')[-1].get('s0', {}).get('dist', 0)
+            if d > dist + 120:
+                break
+        pads[0].stick(P.NEUTRAL)
+        r.step(20, 'space')
+    for _ in range(limit):
+        row = r.step(1, 'space')[-1]
+        d = row.get('s0', {}).get('dist')
+        if d is None:
+            continue
+        e = d - dist
+        if e <= tol:
+            pads[0].stick(P.NEUTRAL)
+            calm = calm + 1 if idle(row, 's0') and idle(row, 's1') else 0
+            if calm >= 20:
+                return d
+        else:
+            calm = 0
+            m = max(0.3, min(1.0, abs(e) / 150.0))
+            pads[0].stick((0.0, m if e > 0 else 0.0))
+    pads[0].stick(P.NEUTRAL)
+    return None
+
+
+def wait_idle(r, limit=400, tag='after'):
+    calm = 0
+    for _ in range(limit):
+        row = r.step(1, tag)[-1]
+        calm = calm + 1 if idle(row, 's0') and idle(row, 's1') else 0
+        if calm >= 30:
+            return
+
+
+def press(r, pad, btns, frames=2, tag='press'):
+    pad.hold(*btns)
+    r.step(frames, tag)
+    pad.release(*btns)
+
+
+def mash(r, pad, btns, frames, every=6, tag='mash'):
+    for i in range(frames):
+        if i % every == 0:
+            pad.hold(*btns)
+        elif i % every == 2:
+            pad.release(*btns)
+        r.step(1, tag)
+    pad.release(*btns)
+
+
+# ---- scenarios -------------------------------------------------------------
+
+def reach(r, pads, P):
+    """Jab 1 at a ladder of spacings: first-hit frame and hit/miss vs distance."""
+    for d in (220, 190, 170, 150, 135, 120, 100, 80):
+        r.mark(f'reach {d}')
+        space(r, pads, P, d)
+        press(r, pads[0], (P.NATTACK,))
+        wait_idle(r)
+
+
+def chain(r, pads, P):
+    """Mashed ground Melee chain on a standing dummy (all steps, combo scaling)."""
+    for d in (110, 150):
+        r.mark(f'chain {d}')
+        space(r, pads, P, d)
+        mash(r, pads[0], (P.NATTACK,), 240)
+        wait_idle(r)
+
+
+def chain_guard(r, pads, P):
+    """Same chain on a guarding dummy (block, pushback, guard damage)."""
+    r.mark('chain_guard 110')
+    space(r, pads, P, 110)
+    pads[1].hold(P.GUARD)
+    r.step(10, 'guard')
+    mash(r, pads[0], (P.NATTACK,), 240)
+    pads[1].release(P.GUARD)
+    wait_idle(r)
+
+
+def ub_guard(r, pads, P):
+    """Unguardable on a guarding dummy (guard break)."""
+    r.mark('ub_guard 130')
+    space(r, pads, P, 130)
+    pads[1].hold(P.GUARD)
+    r.step(10, 'guard')
+    press(r, pads[0], (P.GUARD, P.NATTACK), 3)
+    r.step(120, 'after')
+    pads[1].release(P.GUARD)
+    wait_idle(r)
+
+
+def quirks(r, pads, P):
+    """Quirk 1 / Quirk 2 at close and mid range."""
+    for name, btn in (('q1', P.QUIRKTEC1), ('q2', P.QUIRKTEC2)):
+        for d in (150, 400):
+            r.mark(f'{name} {d}')
+            space(r, pads, P, d)
+            press(r, pads[0], (btn,), 3)
+            wait_idle(r, limit=500)
+
+
+def air(r, pads, P):
+    """Dummy jumps as P1 jabs: airborne hit (launch, gravity, landing)."""
+    for lead in (0, 6):
+        r.mark(f'air lead {lead}')
+        space(r, pads, P, 120)
+        pads[1].hold(P.JUMP)
+        r.step(lead or 1, 'jump')
+        pads[0].hold(P.NATTACK)
+        r.step(2, 'press')
+        pads[0].release(P.NATTACK)
+        pads[1].release(P.JUMP)
+        wait_idle(r)
+
+
+def tech(r, pads, P):
+    """Chain into knockdown while the dummy mashes jump/guard (tech attempt)."""
+    r.mark('tech 110')
+    space(r, pads, P, 110)
+    for i in range(300):
+        pads[0].hold(P.NATTACK) if i % 6 == 0 and i < 200 else None
+        if i % 6 == 2:
+            pads[0].release(P.NATTACK)
+        if i % 4 == 0:
+            pads[1].hold(P.JUMP)
+        elif i % 4 == 2:
+            pads[1].release(P.JUMP)
+        r.step(1, 'tech')
+    pads[0].release(P.NATTACK)
+    pads[1].release(P.JUMP)
+    wait_idle(r)
+
+
+ALL = ['reach', 'chain', 'chain_guard', 'ub_guard', 'quirks', 'air', 'tech']
+REST = ALL[1:]
+
+
+def all(r, pads, P):
+    for n in ALL:
+        globals()[n](r, pads, P)
+
+
+def rest(r, pads, P):
+    for n in REST:
+        globals()[n](r, pads, P)
