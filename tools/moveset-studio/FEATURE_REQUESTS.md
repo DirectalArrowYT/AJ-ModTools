@@ -45,7 +45,7 @@ When an entry is done, move it to **Done** with the commit hash.
 
 ## Done
 
-- [x] Add notifies to the timeline (user, 2026-12-15) (HASH)
+- [x] Add notifies to the timeline (user, 2026-12-15) (a1c8df8)
   Wanted: add cancel flags, effects, sounds etc. to a move, not just retime/remove. `--add-notify` / `--notify-set` /
   `--notify-classes` and the timeline's **+ Notify** menu, Duplicate, Ctrl+D and a value editor; `notifies.txt`.
   Checked: 4 notifies added to Pl02 Jab 1 (cancel window with 2 CancelParams, Niagara with a new system, copied clip
