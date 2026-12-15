@@ -11,6 +11,7 @@ use std::path::{Path, PathBuf};
 
 pub const USAGE: &str = "\
 moveset-studio                                    open the app
+moveset-studio --roster [--force]                 the selectable fighters (game command lists, Deluxe clones)
 moveset-studio --list <PlNN>                      attacks and the anims each plays (index, anim key, DB step)
 moveset-studio --show <PlNN> <Attack> <anim> [<project>]
                                                   a move's notifies (with index) and its hitbox/damage values
@@ -24,10 +25,32 @@ moveset-studio --time <project> <PlNN> <Attack> <anim> <id> <start> <end>
 moveset-studio --remove <project> <PlNN> <Attack> <anim> <id>
 moveset-studio --restore <project> <PlNN> <Attack> <anim> <id>
                                                   drop a notify from this move, or bring it back
-moveset-studio --revert <project> all|<file> <path>|time <montage> <id>
+moveset-studio --add-file <project> <file> <new file>
+moveset-studio --add-row <project> <file> <row> <new row>
+moveset-studio --add-item <project> <file> <path to a list entry, ending in [N]> [<key>=<value>...]
+moveset-studio --add-key <project> <file> <path> <value>
+                                                  new DB file / row / list entry (copies) or a missing key;
+                                                  then --set their values like any other (adds.txt)
+moveset-studio --clone-prj <project> <PlNN> <Attack> <Prj name> <new name>
+                                                  a new projectile file copied from one the move fires, plus a
+                                                  copy of its 弾 entry firing the new one (dblist line on export)
+moveset-studio --revert <project> all|<file> <path>|time <montage> <id>|add <N>
 moveset-studio --changes <project>                list the project's edits
+moveset-studio --base <project> mods|vanilla      edit on top of the installed mods (default) or the vanilla game
 moveset-studio --export <project>                 build out/zzz_<Name>loose_P.pak and/or out/zzz_<Name>_P.utoc
+moveset-studio --sim <PlNN> <Attack> [--frames N] [--air] [--no-press | --press f1,f2..] [--hold N]
+                [--hit] [--block] [--rising] [--dist cm] [--dummy stand|air|guard] [--tech] [--project <dir>]
+                                                  training stage: run the move's Lua on a 60 fps clock and print
+                                                  each frame (montage, montage frame, rate, DB step and row, hit
+                                                  window, open windows, events), the hit frames per step, and
+                                                  every native the script called tagged db/model/approx/stub.
+                                                  --dummy puts the calibrated dummy at --dist (phase 2): real
+                                                  hit tests, hit stop, damage, measured reactions
+moveset-studio --sim-check [<PlNN>]               replay the AJBot calibration recordings (calib/obs) in the sim
+                                                  and print the error per mechanic
 moveset-studio --check <PlNN> [<Attack>]          smoke test
+moveset-studio --bones <PlNN> <Attack> <anim> [<filter>]
+                                                  debug: detected helper bones and how each bone is keyed
 ";
 
 /// Some(exit code) when args are a headless command
@@ -39,6 +62,8 @@ pub fn run(args: &[String]) -> Option<i32> {
             print!("{USAGE}");
             Ok(())
         }
+        "--roster" => roster(a.first() == Some(&"--force")),
+        "--bones" if a.len() >= 3 => bones(a[0], a[1], a[2], a.get(3).copied().unwrap_or("")),
         "--list" => list(a.first().copied().unwrap_or("Pl02")),
         "--show" if a.len() >= 3 => show(a[0], a[1], a[2], a.get(3).copied()),
         "--set" if a.len() == 4 => set(a[0], a[1], a[2], a[3]),
@@ -47,7 +72,22 @@ pub fn run(args: &[String]) -> Option<i32> {
         "--restore" if a.len() == 5 => remove(a[0], a[1], a[2], a[3], a[4], false),
         "--revert" if a.len() >= 2 => revert(a[0], &a[1..]),
         "--changes" if a.len() == 1 => changes(a[0]),
+        "--add-file" if a.len() == 3 => add(a[0], project::Add::File { src: db_rel(a[1]), new: db_rel(a[2]) }),
+        "--add-row" if a.len() == 4 => add(a[0], project::Add::Row { file: db_rel(a[1]), row: a[2].into(), new: a[3].into() }),
+        "--add-item" if a.len() >= 3 => add(
+            a[0],
+            project::Add::Item {
+                file: db_rel(a[1]),
+                path: project::parse_path(a[2]),
+                set: a[3..].iter().filter_map(|kv| kv.split_once('=')).map(|(k, v)| (k.to_string(), v.to_string())).collect(),
+            },
+        ),
+        "--add-key" if a.len() == 4 => add(a[0], project::Add::Key { file: db_rel(a[1]), path: project::parse_path(a[2]), value: a[3].into() }),
+        "--clone-prj" if a.len() == 5 => clone_prj(a[0], a[1], a[2], a[3], a[4]),
+        "--base" if a.len() == 2 && (a[1] == "mods" || a[1] == "vanilla") => base(a[0], a[1]),
         "--export" => export(a.first().copied().unwrap_or(".")),
+        "--sim" if a.len() >= 2 => sim(a[0], a[1], &a[2..]),
+        "--sim-check" => crate::simcheck::run(a.first().copied().unwrap_or("Pl02")),
         "--check" => crate::check(a.first().copied().unwrap_or("Pl02"), a.get(1).copied()),
         c if c.starts_with("--") => {
             eprint!("{USAGE}");
@@ -68,26 +108,139 @@ fn log(s: String) {
     eprintln!("{s}");
 }
 
-fn fighter(pl: &str) -> Result<(Fmcli, Fighter)> {
+/// `base`: the project whose base setting (installed mods or vanilla) applies; without one, mods are laid over
+pub(crate) fn fighter(pl: &str, base: Option<&Project>) -> Result<(Fmcli, Fighter)> {
     let fm = Fmcli::from_env();
-    let f = load_fighter(&fm, pl, false, &log)?;
+    let f = load_fighter(&fm, pl, false, base, &log)?;
+    if !f.mods.is_empty() {
+        eprintln!("{pl}: modded by {} (values include them)", f.mods.join(", "));
+    }
     Ok((fm, f))
 }
 
-fn attack_index(f: &Fighter, name: &str) -> Result<usize> {
+pub(crate) fn attack_index(f: &Fighter, name: &str) -> Result<usize> {
     f.attacks
         .iter()
         .position(|a| a.name.eq_ignore_ascii_case(name))
         .with_context(|| format!("no attack {name}; --list {} shows them", f.pl))
 }
 
+/// `--sim` options -> sim::Opts and the project dir
+pub fn sim_opts(rest: &[&str]) -> Result<(crate::sim::Opts, Option<String>)> {
+    use crate::sim::{Opts, Press};
+    let mut o = Opts::default();
+    let mut proj = None;
+    let mut it = rest.iter();
+    while let Some(&k) = it.next() {
+        let mut val = || it.next().copied().with_context(|| format!("{k} needs a value"));
+        match k {
+            "--frames" => o.max_frames = val()?.parse()?,
+            "--air" => o.ground = false,
+            "--no-press" => o.press = Press::None,
+            "--press" => o.press = Press::At(val()?.split(',').map(|f| f.trim_start_matches('f').parse()).collect::<Result<_, _>>()?),
+            "--hold" => o.hold = val()?.parse()?,
+            "--hit" => o.hit = true,
+            "--block" => o.blocked = true,
+            "--rising" => o.rising = true,
+            "--dist" => o.target_dist = val()?.parse()?,
+            "--dummy" => {
+                use crate::dummy::{DummyOpts, Stance};
+                let stance = match val()? {
+                    "stand" => Stance::Stand,
+                    "air" => Stance::Air,
+                    "guard" => Stance::Guard,
+                    "crouch" => bail!("the game has no crouch (no crouch anims or state): stand, air or guard"),
+                    v => bail!("--dummy {v}: stand, air or guard"),
+                };
+                o.dummy = Some(DummyOpts { stance, tech: o.dummy.as_ref().is_some_and(|d| d.tech), wall: o.dummy.as_ref().and_then(|d| d.wall) });
+            }
+            "--tech" => o.dummy.get_or_insert_with(Default::default).tech = true,
+            "--wall" => o.dummy.get_or_insert_with(Default::default).wall = Some(val()?.parse()?),
+            "--project" => proj = Some(val()?.to_string()),
+            _ => bail!("unknown --sim option {k}"),
+        }
+    }
+    Ok((o, proj))
+}
+
+fn sim(pl: &str, attack: &str, rest: &[&str]) -> Result<()> {
+    let (opts, proj) = sim_opts(rest)?;
+    let p = proj.as_deref().map(|d| Project::open_or_new(Path::new(d))).transpose()?;
+    let (fm, f) = fighter(pl, p.as_ref())?;
+    let ai = attack_index(&f, attack)?;
+    let empty = Project { dir: PathBuf::new(), name: String::new(), edits: Vec::new(), timing: Vec::new(), adds: Vec::new(), vanilla: false };
+    let r = crate::run_sim(&fm, &f, p.as_ref().unwrap_or(&empty), ai, opts, &log)?;
+    print!("{}", r.text(pl));
+    for l in &r.log {
+        eprintln!("lua: {l}");
+    }
+    Ok(())
+}
+
+/// which skeleton bones a move's first clip keys, and how far each strays from the bind pose (debugging posing)
+fn bones(pl: &str, attack: &str, anim: &str, filter: &str) -> Result<()> {
+    let (fm, f) = fighter(pl, None)?;
+    let ai = attack_index(&f, attack)?;
+    let m = load_move(&fm, &f, ai, anim.parse()?, &log)?;
+    let c = m.clips.iter().find(|c| c.anim.is_some()).context("no clip with keys")?;
+    let (a, map) = c.anim.as_ref().unwrap();
+    println!("clip {}  {} frames @ {} fps, {} tracks", c.seg.clip_path, a.frames, a.fps, a.tracks.len());
+    for h in &f.skel.helpers {
+        println!("helper {} <- joint {} ({:?}, axis {:.2?})", f.skel.names[h.bone], f.skel.names[h.joint], h.rule, h.axis);
+    }
+    let fl = filter.to_lowercase();
+    for (i, n) in f.skel.names.iter().enumerate() {
+        if !fl.is_empty() && !n.to_lowercase().contains(&fl) {
+            continue;
+        }
+        let parent = f.skel.parents[i];
+        let pn = if parent >= 0 { f.skel.names[parent as usize].as_str() } else { "-" };
+        let (bs, br, bp) = f.skel.bind_local[i].to_scale_rotation_translation();
+        let s = match map[i].map(|k| &a.tracks[k]) {
+            None => "not keyed".to_string(),
+            Some(t) => {
+                let mut rmax = 0f32;
+                let mut pmax = 0f32;
+                for fr in 0..a.frames.max(1) {
+                    if let Some(r) = t.sample_rot(fr as f32) {
+                        rmax = rmax.max(r.angle_between(br).to_degrees());
+                    }
+                    if let Some(p) = t.sample_pos(fr as f32) {
+                        pmax = pmax.max(p.distance(bp));
+                    }
+                }
+                format!("keyed rot {}  pos {}  scl {}  max {rmax:.1} deg / {pmax:.2} cm from bind", t.rot.len(), t.pos.len(), t.scl.len())
+            }
+        };
+        let _ = bs;
+        println!("{i:4} {n:28} <- {pn:24} {s}");
+    }
+    Ok(())
+}
+
+fn roster(force: bool) -> Result<()> {
+    let fm = Fmcli::from_env();
+    let fallback = project::fighters(&fm.cache).into_iter().collect();
+    for (pl, n) in crate::roster::roster(&fm, crate::roster::paks_dir(&fm.exe).as_deref(), &fallback, force)? {
+        println!("{pl}\t{n}");
+    }
+    Ok(())
+}
+
 fn list(pl: &str) -> Result<()> {
-    let (_, f) = fighter(pl)?;
+    let (_, f) = fighter(pl, None)?;
     for a in &f.attacks {
-        println!("{}  (DB {})", a.name, a.db_rel);
-        for (i, m) in a.anims.iter().enumerate() {
-            let montage = f.table.get(&m.key).map(|p| import::slug(p)).unwrap_or_else(|| "(not in anim table)".into());
-            println!("  {i}  {}  step {}  {}  [{}]", m.key, m.step.map(|s| s.to_string()).unwrap_or("-".into()), montage, m.func);
+        let (title, input) = crate::roster::attack_title(&a.name, &f.moves);
+        let input = if input.is_empty() { String::new() } else { format!("  input {input}") };
+        println!("{}  [{title}]{input}  (DB {})", a.name, a.db_rel);
+        for g in crate::roster::groups(&a.name, &a.anims) {
+            println!("  {}", g.label);
+            for (i, p) in &g.parts {
+                let m = &a.anims[*i];
+                let montage = f.table.get(&m.key).map(|p| import::slug(p)).unwrap_or_else(|| format!("({})", crate::roster::missing_anim(&m.key)));
+                let p = if g.parts.len() > 1 { format!("({p}) ") } else { String::new() };
+                println!("    {i}  {p}{}  step {}  {}  [{}]", m.key, m.step.map(|s| s.to_string()).unwrap_or("-".into()), montage, m.func);
+            }
         }
     }
     Ok(())
@@ -129,7 +282,7 @@ fn print_values(file: &str, vanilla: &Value, root: Vec<Seg>, p: Option<&Project>
 
 fn show(pl: &str, attack: &str, anim: &str, proj: Option<&str>) -> Result<()> {
     let p = proj.map(|d| Project::open_or_new(Path::new(d))).transpose()?;
-    let (fm, f) = fighter(pl)?;
+    let (fm, f) = fighter(pl, p.as_ref())?;
     let ai = attack_index(&f, attack)?;
     let a = &f.attacks[ai];
     let ni: usize = anim.parse().context("<anim> is the index --list prints")?;
@@ -172,7 +325,7 @@ fn show(pl: &str, attack: &str, anim: &str, proj: Option<&str>) -> Result<()> {
         let fx: Vec<&str> = m
             .notifies
             .iter()
-            .filter(|n| n.seg == Some(si) && !n.removed && crate::simple_lane(&n.name).is_some_and(|l| l.0 >= 4))
+            .filter(|n| n.seg == Some(si) && !n.removed && crate::notify_lane(n).is_some_and(|l| l.0 >= 4))
             .map(|n| n.name.as_str())
             .collect();
         if !fx.is_empty() {
@@ -190,8 +343,15 @@ fn show(pl: &str, attack: &str, anim: &str, proj: Option<&str>) -> Result<()> {
         Some(s) => a.hitboxes(s, ma.key.to_lowercase().contains("air")),
         None => Default::default(),
     };
+    let print_prj = || {
+        for (name, file, v) in &a.projectiles {
+            println!("projectile {name} (fired by this move):");
+            print_values(file, v, Vec::new(), p.as_ref());
+        }
+    };
     if key.is_empty() {
         println!("no AttackParam step for this anim");
+        print_prj();
         return Ok(());
     }
     println!("hitboxes: AttackParam {key}");
@@ -208,6 +368,7 @@ fn show(pl: &str, attack: &str, anim: &str, proj: Option<&str>) -> Result<()> {
         println!("damage row {row}:");
         print_values(&dp_file, &a.damage_param, vec![Seg::Key(row)], p.as_ref());
     }
+    print_prj();
     Ok(())
 }
 
@@ -228,7 +389,7 @@ fn find_notify(m: &Move, id: &str) -> Result<usize> {
 
 fn open_move(proj: &str, pl: &str, attack: &str, anim: &str) -> Result<(Project, Move)> {
     let p = Project::open_or_new(Path::new(proj))?;
-    let (fm, f) = fighter(pl)?;
+    let (fm, f) = fighter(pl, Some(&p))?;
     let ai = attack_index(&f, attack)?;
     let ni: usize = anim.parse().context("<anim> is the index --list prints")?;
     let mut m = load_move(&fm, &f, ai, ni, &log)?;
@@ -248,10 +409,12 @@ fn remove(proj: &str, pl: &str, attack: &str, anim: &str, id: &str, removed: boo
     Ok(())
 }
 
-/// vanilla DB json for `file` (relative to DB/, as --show prints it) from the fmcli cache
-fn vanilla_db(fm: &Fmcli, file: &str) -> Result<Value> {
+/// the DB json `file` (relative to DB/, as --show prints it) that edits are made against: vanilla from the fmcli
+/// cache, or with the installed mods laid over it unless the project's base is vanilla
+fn vanilla_db(fm: &Fmcli, file: &str, p: &Project) -> Result<Value> {
     let pl = project::fighter_of(file).context("only fighter DB files (Character/Player/PlNN/...) for now")?;
-    let db = fm.dir(pl).join("db");
+    let (root, _) = crate::modpaks::fighter_root(fm, pl, !p.vanilla, &crate::modpaks::export_prefix(&p.name), &log);
+    let db = project::staged_db(Some(p), pl, &root.join("db"))?;
     let name = Path::new(file).file_name().and_then(|f| f.to_str()).unwrap_or(file);
     let hit: Option<PathBuf> = import::find_files(&db, name).find(|p| p.to_string_lossy().replace('\\', "/").ends_with(&format!("DB/{file}")));
     let hit = hit.with_context(|| format!("{file} not in the cache; run --list {pl} first"))?;
@@ -265,7 +428,7 @@ fn vanilla_db(fm: &Fmcli, file: &str) -> Result<Value> {
 fn set(proj: &str, file: &str, path: &str, value: &str) -> Result<()> {
     let mut p = Project::open_or_new(Path::new(proj))?;
     let fm = Fmcli::from_env();
-    let v = vanilla_db(&fm, file)?;
+    let v = vanilla_db(&fm, file, &p)?;
     let segs = project::parse_path(path);
     let cur = project::get(&v, &segs).with_context(|| format!("{path} not found in {file} (dbedit only changes existing values)"))?;
     let old = project::scalar_text(cur).with_context(|| format!("{path} is not a single value"))?;
@@ -338,6 +501,11 @@ fn revert(proj: &str, what: &[&str]) -> Result<()> {
         ["all"] => {
             p.edits.clear();
             p.timing.clear();
+            p.adds.clear();
+        }
+        ["add", n] => {
+            let a = p.remove_add(n.parse::<usize>().ok().and_then(|n| n.checked_sub(1)).unwrap_or(usize::MAX)).context("no such add (see --changes)")?;
+            println!("removed: {}", a.describe());
         }
         ["time", montage, id] => {
             let (clip, idx) = id.split_once(':').unwrap_or(("", id));
@@ -351,7 +519,7 @@ fn revert(proj: &str, what: &[&str]) -> Result<()> {
             let segs = project::parse_path(path);
             p.edits.retain(|e| !(e.file == *file && e.path == segs));
         }
-        _ => bail!("--revert <project> all | <file> <path> | time <montage> <id>"),
+        _ => bail!("--revert <project> all | <file> <path> | time <montage> <id> | add <N>"),
     }
     p.save()?;
     println!("removed {} change(s), {} left", before - p.change_count(), p.change_count());
@@ -360,9 +528,55 @@ fn revert(proj: &str, what: &[&str]) -> Result<()> {
 
 fn changes(proj: &str) -> Result<()> {
     let p = Project::open_or_new(Path::new(proj))?;
+    for (i, a) in p.adds.iter().enumerate() {
+        println!("add {}: {}", i + 1, a.describe());
+    }
     print!("{}", project::edits_text(&p.edits, None));
     print!("{}", project::timing_text(&p.timing));
     println!("{} change(s)", p.change_count());
+    Ok(())
+}
+
+/// a DB path as --show prints it (a leading DB/ or HeroGame/Content/DB/ is fine)
+fn db_rel(f: &str) -> String {
+    let f = f.replace('\\', "/");
+    let f = f.strip_prefix("HeroGame/Content/").unwrap_or(&f);
+    f.strip_prefix("DB/").unwrap_or(f).to_string()
+}
+
+/// the fighter's cached DB tree (mods laid over it unless the project's base is vanilla), before the project's adds
+fn fighter_db(fm: &Fmcli, p: &Project, pl: &str) -> PathBuf {
+    let (root, _) = crate::modpaks::fighter_root(fm, pl, !p.vanilla, &crate::modpaks::export_prefix(&p.name), &log);
+    root.join("db")
+}
+
+fn add(proj: &str, a: project::Add) -> Result<()> {
+    let mut p = Project::open_or_new(Path::new(proj))?;
+    let pl = project::fighter_of(a.target()).context("only fighter DB files (Character/Player/PlNN/...) for now")?.to_string();
+    let db = fighter_db(&Fmcli::from_env(), &p, &pl);
+    let what = a.describe();
+    let item = if let project::Add::Item { file, path, .. } = &a { Some((file.clone(), path[..path.len() - 1].to_vec())) } else { None };
+    p.try_add(a, &db)?;
+    p.save()?;
+    println!("{what}");
+    if let Some((file, list)) = item {
+        let st = project::staged_db(Some(&p), &pl, &db)?;
+        let v = data::read_db(&project::db_dir(&st).join(&file));
+        let n = project::get(&v, &list).and_then(|l| l.as_array()).map(|l| l.len()).unwrap_or(1);
+        let mut np = list;
+        np.push(Seg::Idx(n - 1));
+        println!("new entry: {file} {}", project::path_text(&np));
+    }
+    Ok(())
+}
+
+fn clone_prj(proj: &str, pl: &str, attack: &str, src: &str, new: &str) -> Result<()> {
+    let mut p = Project::open_or_new(Path::new(proj))?;
+    let db = fighter_db(&Fmcli::from_env(), &p, pl);
+    let at = p.clone_projectile(&db, pl, attack, src, new)?;
+    p.save()?;
+    println!("Character/Player/{pl}/Projectile/{new}.json: copy of {src}");
+    println!("Character/Player/{pl}/Attack/{attack}/ActionAttackParam.json {at}: new 弾 entry firing {new}");
     Ok(())
 }
 
@@ -370,5 +584,16 @@ fn export(proj: &str) -> Result<()> {
     let p = Project::open_or_new(Path::new(proj))?;
     let (out, report) = project::export(&p, &Fmcli::from_env(), &log)?;
     println!("{report}\nwrote {}", out.display());
+    Ok(())
+}
+
+fn base(proj: &str, which: &str) -> Result<()> {
+    let mut p = Project::open_or_new(Path::new(proj))?;
+    p.vanilla = which == "vanilla";
+    p.save()?;
+    println!("{}: base {which}", p.name);
+    if !p.edits.is_empty() {
+        println!("note: the project's {} edits keep the old values they were made against; export stops on any that no longer match", p.edits.len());
+    }
     Ok(())
 }

@@ -53,8 +53,58 @@ $MS --time $P Pl02 Melee 1 '#1' f5 f10     # notify #1 (ANS_AttackMelee) open fr
 $MS --remove $P Pl02 Melee 1 at001_Attack1_1:3   # drop a clip's effect from this move only (--restore undoes)
 $MS --changes $P                           # everything the project changes
 $MS --export $P                            # -> $P/out/zzz_<Name>loose_P.pak (DB) and zzz_<Name>_P.utoc/.ucas/.pak (montages)
-$MS --revert $P all                        # or: <file> <path>   or: time <montage> <notify#>
+$MS --revert $P all                        # or: <file> <path>   or: time <montage> <notify#>   or: add <N>
+
+# new things (adds.txt), then --set their values like any other
+$MS --clone-prj $P Pl247 ExtremeAction PrjToyaJetburn_L1 PrjToyaBig   # new Prj file + a 弾 entry firing it
+$MS --add-row  $P Character/Player/Pl13/Attack/Unique2/DamageParam.json '地上個性2(投げ)' '地上個性2(叩きつけ)'
+$MS --add-key  $P Character/Player/Pl13/Attack/Unique2/DamageParam.json '地上個性2.属性.スーパーアーマー無効' True
+$MS --add-item $P <file> 'Melee_Ground_1.コリジョン[0]'          # a new hitbox: copy of [0] at the end of the list
+$MS --add-file $P <file> <new file>                              # any DB file copied under a new path
 ```
+
+### Training stage run (`--sim`)
+
+```bash
+$MS --sim Pl02 Melee --frames 240               # run the move's Lua like the game: one line per 60 fps frame
+$MS --sim Pl02 Melee --air --no-press           # air version, button pressed once (no combo follow-ups)
+$MS --sim Pl02 Unique1 --hold 30 --hit --dist 500 --project $P   # held 30f, hit checks say yes, target 5 m, edits applied
+$MS --sim Pl02 Melee --dummy stand --dist 150 --press $(seq -s, 1 6 240)   # vs the calibrated dummy (stand|air|guard)
+$MS --sim Pl02 Melee --dummy guard --tech       # guarding dummy; --tech = dummy mashes jump while hit
+$MS --sim-check Pl02                            # replay the AJBot recordings (calib/obs), error per mechanic
+```
+
+- `--dummy stand|air|guard` puts the calibrated dummy at `--dist` and replaces `--hit` / `--block`: hits come from the
+  hit test, and the dummy's act and position show on each line. The game has no crouch. Rules come from
+  `calib/tables/rules.json` (DESIGN.md 9d phase 2), and anything it lacks is printed as "unmeasured".
+  `--wall cm` puts a stage wall that far ahead: the dummy stops there and holds the attacker back.
+  `--sim-check` prints the in-sample error (the recordings the table was fitted on) and, separately, the held-out
+  error (recordings labelled ` ho`, which `fit.py` skips). Each recording gets its wall from the measured St809 bounds.
+  Projectiles get their own lines: spawn frame error, place error (from the attacker at spawn: along, side, z), life
+  (frames alive against the recorded track) and missed/extra counts. Flight is unmeasured: projectiles that would
+  fly are held still and flagged (DESIGN.md 9d phase 3).
+  With `--dummy`, a `frame data:` line follows the frames: startup, active, recovery, advantage (on hit, or on block
+  for `--dummy guard`) and damage after scaling. Yellow notes / "unmeasured" mark what has no rule (knockdowns,
+  reactions with no recording). The GUI shows the same as a **Frame data** strip above the sim timeline, with both
+  advantages. `--sim-check` replays the `adv ...` recordings and prints attacker free, dummy free and advantage
+  errors (DESIGN.md 9d phase 4).
+
+- Inputs: `--air`, `--no-press` (pressed once) or `--press 1,12,20` (pressed on those frames; default: mashed every
+  frame), `--hold N` (button held N frames), `--hit` / `--block` (what the script's hit checks answer when there is
+  no `--dummy`), `--rising`, `--dist cm` (opponent straight ahead, static; default 200), `--frames N` (cap, default 600).
+- Each line: frame, montage, montage frame (the same numbering as `--show`), montage time, play rate, DB step and
+  AttackParam row, HIT when an attack window overlaps that frame, position (forward/up, cm), open notify windows,
+  then events (montage changes, step changes, cancels set by the script, projectile spawns, notifies) and the count of
+  stub calls. After the frames: the montages with their sim frames, the hit windows per montage, and the natives
+  table. Each native is tagged `db` (reads the DB), `model` (the game's rule, written from the Lua/decomp),
+  `approx` (a stand-in, not measured) or `stub` (unknown: returns a neutral value). Read stub and approx results as
+  "not known", never as what the game does. Lua prints and errors go to stderr.
+- The scripts (`Script/Character/Player/<Pl>`, the shared `Common` actions, `Script/Common`) are exported into the
+  cache on first use. The modded Attack Lua (the mod's copy, else the clone base's) is used first.
+- The GUI has the same run: the timeline's **Training stage** tab (inputs, Play/Pause, frame step, scrub, lanes per
+  game frame, the natives table). `MS_AUTOSHOT_SIM=<frame>` with `MS_AUTOSHOT` screenshots that sim frame.
+  The **Projectiles** row shows each live projectile (orange: collision on, brown: lingering, red: a hit), and the
+  viewport draws their spheres. `MS_AUTOSHOT_DUMMY=<cm>[,<wall cm>]` puts a standing dummy (and a wall) in an autoshot.
 
 - Copy `<file>` and `<path>` from `--show` output. Quote paths, since they contain Japanese and `[ ]`.
 - `--set` checks the path exists and the type matches, and puts the vanilla value in the project. Setting a value
@@ -65,6 +115,14 @@ $MS --revert $P all                        # or: <file> <path>   or: time <monta
   Both can be retimed or removed. A clip edit goes into a copy of the clip that only this montage plays, so a clip
   shared with other moves or fighters is left alone. `--show` notes when a clip carries its own effect/sound
   notifies: those fire in every montage that plays the clip, so check them before hunting in the montage.
+- Adds (`--clone-prj`, `--add-*`) are applied, in order, to a copy of the fighter's DB before the edits, so a new
+  row's or file's values are edited with `--set` against the copied values. `--changes` numbers them; `--revert $P
+  add <N>` drops one with the edits made on what it created. New DB files get their `DB/dblist.txt` line on export:
+  the pak carries the dblist the game would load (the highest-priority mod's, else the game's) with the new lines
+  merged in, so re-export if that mod changes its dblist.
+- Deluxe clones (`DeluxeEdition/clones.txt`): Lua the clone doesn't ship, and its model, come from the base fighter,
+  as ajclone does in game. Anims the Lua names that the fighter's anim table lacks are listed with why: `dm*` keys
+  are the grabbed opponent's reactions; others (e.g. `AttackGuardCancel`) the game resolves natively, no preview.
 - Export checks every DB change against vanilla, reads the pak back, converts the montage container back and
   compares every value. A non-zero exit code means it failed; the message says why.
 
