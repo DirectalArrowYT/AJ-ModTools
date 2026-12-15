@@ -128,10 +128,98 @@ impl App {
             self.sim = None;
             self.sim_dirty = true;
         }
-        let Some((_, run)) = self.sim.as_ref() else {
+        if self.sim.is_none() {
             ui.label(if self.sim_busy { "running the move's Lua.." } else { "Run plays the move's Lua frame by frame (60 fps), with the inputs above." });
             return;
+        }
+        self.sim_lanes(ui);
+    }
+
+    /// the Play tab: a live session (start / stop, bindings, dummy), then the lanes of the move being played
+    pub(crate) fn play_timeline(&mut self, ui: &mut egui::Ui) {
+        let Some(f) = self.fighter.clone() else { return };
+        if self.play.is_none() {
+            let mut o = self.sim_opts.clone();
+            if o.dummy.is_none() {
+                o.dummy = Some(crate::dummy::DummyOpts { stance: crate::dummy::Stance::Stand, tech: false, wall: None });
+            }
+            self.play = Some(crate::play::start(self.fm.clone(), f.clone(), self.project.clone(), o, self.tx.clone(), ui.ctx().clone()));
+        }
+        let sh = self.play.as_ref().unwrap().shared.clone();
+        // keyboard: J/K/L = Attack/Quirk 1/Quirk 2, W = up, Shift = guard, A/D walk (not while typing in a field)
+        let keys = if ui.ctx().egui_wants_keyboard_input() {
+            crate::play::Buttons::default()
+        } else {
+            ui.input(|i| {
+                use egui::Key;
+                crate::play::Buttons {
+                    attack: i.key_down(Key::J),
+                    quirk1: i.key_down(Key::K),
+                    quirk2: i.key_down(Key::L),
+                    up: i.key_down(Key::W),
+                    guard: i.modifiers.shift,
+                    walk: if i.key_down(Key::D) { 1.0 } else if i.key_down(Key::A) { -1.0 } else { 0.0 },
+                }
+            })
         };
+        *sh.keys.lock().unwrap() = keys;
+        // panel edits reach the next move
+        let now = ui.input(|i| i.time);
+        if now - self.play_sync > 0.25 {
+            self.play_sync = now;
+            *sh.project.lock().unwrap() = self.project.clone();
+        }
+        let before = self.sim_opts.dummy.clone();
+        ui.horizontal_wrapped(|ui| {
+            let pad = sh.pad.lock().unwrap().clone();
+            ui.label(match &pad {
+                Some(n) => format!("pad: {n}"),
+                None => "no pad: keyboard".into(),
+            }).on_hover_text(
+                "Pad: X Attack, Y Quirk 1, B Quirk 2, RB/RT Guard, stick up = Up, stick left/right walk.\n\
+                 Keyboard: J Attack, K Quirk 1, L Quirk 2, Shift Guard, W Up, A/D walk.\n\
+                 Up + a button and Guard + a button give the move list's moves (Up + Quirk 1 = Quirk 3, ...).",
+            );
+            ui.separator();
+            ui.label("dummy:");
+            let o = &mut self.sim_opts;
+            let st = o.dummy.as_ref().map(|d| d.stance.clone()).unwrap_or(crate::dummy::Stance::Stand);
+            for (s, name) in [(crate::dummy::Stance::Stand, "stand"), (crate::dummy::Stance::Guard, "guard"), (crate::dummy::Stance::Air, "air")] {
+                if ui.selectable_label(st == s, name).clicked() {
+                    let tech = o.dummy.as_ref().is_some_and(|d| d.tech);
+                    o.dummy = Some(crate::dummy::DummyOpts { stance: s, tech, wall: None });
+                }
+            }
+            ui.separator();
+            let mut gap = *sh.gap.lock().unwrap();
+            if ui.add(egui::DragValue::new(&mut gap).range(0.0..=3000.0).speed(5.0).prefix("gap ").suffix(" cm"))
+                .on_hover_text("distance to the dummy; walking changes it (walk speed unmeasured)").changed()
+            {
+                *sh.gap.lock().unwrap() = gap;
+            }
+            ui.checkbox(&mut self.show_hitboxes, "hitboxes");
+            ui.separator();
+            ui.label(sh.status.lock().unwrap().clone());
+        });
+        if self.sim_opts.dummy != before {
+            let mut o = sh.opts.lock().unwrap();
+            o.dummy = self.sim_opts.dummy.clone().or(o.dummy.clone());
+        }
+        ui.small("Live: each move runs the same Lua sim as the Training stage. Unmeasured here: walk speed; the dummy's \
+                  state resets at each new move (it stands at the gap the last move left); jump, dash and guard are not \
+                  played. Panel edits apply on the next move.");
+        if self.sim.is_none() {
+            ui.label("press a move button (pad or keyboard: J/K/L)");
+            ui.ctx().request_repaint_after(std::time::Duration::from_millis(16));
+            return;
+        }
+        self.sim_lanes(ui);
+        ui.ctx().request_repaint_after(std::time::Duration::from_millis(16));
+    }
+
+    /// the run's frame data, play controls and lanes
+    pub(crate) fn sim_lanes(&mut self, ui: &mut egui::Ui) {
+        let Some((_, run)) = self.sim.as_ref() else { return };
         let n = run.frames.len().max(1);
         let cur = (self.sim_f.max(0.0) as usize).min(n - 1);
         let fr = &run.frames[cur];

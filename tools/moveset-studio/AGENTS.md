@@ -104,6 +104,18 @@ $MS --sim-check Pl02                            # replay the AJBot recordings (c
   advantages. `--sim-check` replays the `adv ...` recordings and prints attacker free, dummy free and advantage
   errors (DESIGN.md 9d phase 4).
 
+- **Play** tab (GUI, third timeline tab): the training stage played live, pad first (gilrs) or keyboard. Pad: X
+  Attack, Y Quirk 1, B Quirk 2, RB/RT Guard, stick up = Up, stick/d-pad left-right walk; keyboard J/K/L, Shift, W,
+  A/D. Up + a button and Guard + a button give the move list's moves (Up + Quirk 1 = ExUnique1, Guard + Quirk 2 =
+  PlusUltra1, ...). Each move runs the same Lua sim in real time (60 fps) vs the dummy; presses of the move's button
+  feed its combo, another move's press inside an open AttackCancelFlag window that names it (and whose pattern the
+  hits allow) cancels into it, and any press after the move starts the next. Panel edits apply on the next move.
+  Unmeasured: walk speed; the dummy resets each move (standing at the gap the last move left); no jump, dash or
+  guard. Tests: `MS_AUTOSHOT_PLAY="J@10-12,WJ@40-42"` (keys J K L W S(hift) A D, session frames),
+  `MS_AUTOSHOT_PLAY_END=<frame>` (shot then; prints each move started and each press's cancel windows).
+- Enum-like DB values (DamageType, DamageKind, ヒットエフェクト種類, ...) are dropdowns of every value the cached
+  fighters' DBs use (most used first, with a hint where the reaction is known), plus a field to type any other value.
+  `$MS --choices [<key>]` lists them.
 - Inputs: `--air`, `--no-press` (pressed once) or `--press 1,12,20` (pressed on those frames; default: mashed every
   frame), `--hold N` (button held N frames), `--hit` / `--block` (what the script's hit checks answer when there is
   no `--dummy`), `--rising`, `--dist cm` (opponent straight ahead, static; default 200), `--frames N` (cap, default 600).

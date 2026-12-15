@@ -39,6 +39,7 @@ moveset-studio --notify-set <project> <PlNN> <Attack> <anim> +N <param> <value>
                                                   change a parameter of an added notify (+N as --show prints it);
                                                   --time / --remove work on +N too
 moveset-studio --notify-classes [<filter>]        notify classes that can be added, with an example's params
+moveset-studio --choices [<key>]                  enum-like DB keys (DamageType...) and the values the cached DBs use
 moveset-studio --add-file <project> <file> <new file>
 moveset-studio --add-row <project> <file> <row> <new row>
 moveset-studio --add-item <project> <file> <path to a list entry, ending in [N]> [<key>=<value>...]
@@ -113,6 +114,7 @@ pub fn run(args: &[String]) -> Option<i32> {
         "--add-notify" if a.len() >= 7 => add_notify(a[0], a[1], a[2], a[3], a[4], a[5], a[6], &a[7..]),
         "--notify-set" if a.len() == 7 => notify_set(a[0], a[1], a[2], a[3], a[4], a[5], a[6]),
         "--notify-classes" => notify_classes(a.first().copied().unwrap_or("")),
+        "--choices" => choices(a.first().copied().unwrap_or("")),
         "--add-file" if a.len() == 3 => add(a[0], project::Add::File { src: db_rel(a[1]), new: db_rel(a[2]) }),
         "--add-row" if a.len() == 4 => add(a[0], project::Add::Row { file: db_rel(a[1]), row: a[2].into(), new: a[3].into() }),
         "--add-item" if a.len() >= 3 => add(
@@ -668,6 +670,23 @@ fn notify_set(proj: &str, pl: &str, attack: &str, anim: &str, id: &str, key: &st
     crate::sound_rename(n);
     println!("{}", crate::notify_line(n));
     p.save()?;
+    Ok(())
+}
+
+fn choices(key: &str) -> Result<()> {
+    let fm = Fmcli::from_env();
+    for (k, vals) in project::db_choices(&fm.cache) {
+        if !key.is_empty() && k != key {
+            continue;
+        }
+        if key.is_empty() {
+            println!("{k}: {}", vals.iter().take(8).map(|v| v.0.as_str()).collect::<Vec<_>>().join(", ") + if vals.len() > 8 { ", ..." } else { "" });
+            continue;
+        }
+        for (v, n) in vals {
+            println!("{v:<28} {n:>5}x  {}", project::enum_hint(k, v).unwrap_or(""));
+        }
+    }
     Ok(())
 }
 

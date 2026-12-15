@@ -27,6 +27,7 @@ mod sim;
 mod dummy;
 mod simcheck;
 mod simview;
+mod play;
 
 use data::{Attack, Montage, Notify, Segment};
 use egui::{Color32, Sense, Stroke};
@@ -110,6 +111,8 @@ enum Msg {
     Sim(anyhow::Result<(usize, sim::Run, Option<sim::FrameData>)>),
     /// a GIF export finished: its file, or why not
     Gif(Result<PathBuf, String>),
+    /// a frame of the Play tab's live run
+    Live(Box<play::Snap>),
 }
 
 /// an effect system the Effects panel has loaded (or is loading)
@@ -185,6 +188,10 @@ struct App {
     sim_busy: bool,
     /// frame data of the open run with the dummy's other stance (on block when it stands, on hit when it guards)
     sim_alt: Option<sim::FrameData>,
+    /// Play tab: the training stage played live from the pad / keyboard
+    play_on: bool,
+    play: Option<play::Session>,
+    play_sync: f64,
     /// also draw a marker (socket + name) at each playing effect, beside its particles
     show_fx_markers: bool,
     /// a GIF being recorded (see record_gif)
@@ -279,7 +286,46 @@ fn edit_field_l(
     }
     let mut new = None;
     let opts = ch.get(&key).filter(|o| o.len() > 1 || project::has_jp(&van));
+    // enum-like fields (DamageType, DamageKind entries, ...): every value the cached DBs use, plus free typing
+    let ekey = path.iter().rev().find_map(|s| if let Seg::Key(k) = s { Some(k.clone()) } else { None }).unwrap_or_default();
+    let known = if opts.is_none() && van.parse::<f64>().is_err() && !matches!(van.to_ascii_lowercase().as_str(), "true" | "false") {
+        db_cache().and_then(|c| project::db_choices(&c).get(&ekey))
+    } else {
+        None
+    };
     match (cur.parse::<f64>(), van.parse::<f64>()) {
+        _ if known.is_some() => {
+            let known = known.unwrap();
+            let mut sel = cur.clone();
+            if let Some(h) = project::enum_hint(&ekey, &cur) {
+                sel = format!("{cur}  ·  {h}");
+            }
+            let id = ("en", file, project::path_text(&path));
+            let r = egui::ComboBox::from_id_salt(id).width(170.0).selected_text(sel).height(400.0).show_ui(ui, |ui| {
+                let tid = egui::Id::new(("entype", file, project::path_text(&path)));
+                let mut t: String = ui.data_mut(|d| d.get_temp::<String>(tid)).unwrap_or_default();
+                let te = ui.add(egui::TextEdit::singleline(&mut t).hint_text("other value (Enter)").desired_width(160.0));
+                if te.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) && !t.trim().is_empty() {
+                    new = Some(t.trim().to_string());
+                    t.clear();
+                }
+                ui.data_mut(|d| d.insert_temp(tid, t));
+                ui.separator();
+                if !known.iter().any(|(v, _)| *v == cur) {
+                    let _ = ui.selectable_label(true, format!("{cur}  (not used elsewhere)"));
+                }
+                for (v, n) in known {
+                    let lab = match project::enum_hint(&ekey, v) {
+                        Some(h) => format!("{v}  ·  {h}"),
+                        None => v.clone(),
+                    };
+                    if ui.selectable_label(*v == cur, lab).on_hover_text(format!("used {n}x in the cached fighters' DBs")).clicked() {
+                        new = Some(v.clone());
+                    }
+                }
+            });
+            r.response.on_hover_text(format!("{ekey}: pick a value the game uses, or type another at the top"));
+        }
         _ if opts.is_some() => {
             // Japanese values the game matches on: pick from the ones it uses, shown in English
             let r = egui::ComboBox::from_id_salt(("ch", file, project::path_text(&path))).width(170.0).selected_text(terms.label(&cur)).height(400.0).show_ui(ui, |ui| {
@@ -745,7 +791,17 @@ fn add_cjk_font(ctx: &egui::Context) {
 }
 
 /// `base`: the project, whose `vanilla` setting decides whether installed mods are laid over the game's files
+static DB_CACHE: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+
+/// the fmcli cache, once a fighter has loaded (for the DB-wide enum choices)
+fn db_cache() -> Option<PathBuf> {
+    DB_CACHE.get().cloned()
+}
+
 fn load_fighter(fm: &Fmcli, pl: &str, force: bool, base: Option<&Project>, log: &dyn Fn(String)) -> anyhow::Result<Fighter> {
+    // gather the enum choices off the UI thread, before any panel asks
+    let _ = DB_CACHE.set(fm.cache.clone());
+    project::db_choices(&fm.cache);
     import::import_fighter(fm, pl, force, log)?;
     let dir = fm.dir(pl);
     log(format!("{pl}: mods"));
@@ -1014,6 +1070,9 @@ impl App {
             sim_dirty: true,
             sim_busy: false,
             sim_alt: None,
+            play_on: false,
+            play: None,
+            play_sync: 0.0,
         }
     }
 
@@ -1176,8 +1235,32 @@ impl App {
                         }
                     }
                 }
+                Msg::Live(snap) => {
+                    if !self.play_on {
+                        continue;
+                    }
+                    let fighter = self.fighter.clone();
+                    let opts = self.sim_opts.clone();
+                    let snap = *snap;
+                    if snap.new_move || self.sim.as_ref().is_none_or(|(a, _)| *a != snap.attack) {
+                        let name = fighter.as_ref().and_then(|f| f.attacks.get(snap.attack)).map(|a| a.name.clone()).unwrap_or_default();
+                        let hp = fighter.as_ref().and_then(|f| dummy::hp(&f.pl));
+                        self.sim = Some((snap.attack, sim::Run { attack: name, opts, frames: Vec::new(), montages: Vec::new(), calls: Vec::new(), log: Vec::new(), errors: Vec::new(), notes: Vec::new(), end: "live".into(), end_frame: None, hits: Vec::new(), hp }));
+                        self.sim_alt = None;
+                    }
+                    if let Some((_, r)) = self.sim.as_mut() {
+                        r.montages = snap.montages;
+                        r.hits = snap.hits;
+                        r.notes = snap.notes;
+                        r.frames.push(snap.frame);
+                        self.sim_f = (r.frames.len() - 1) as f32;
+                    }
+                }
                 Msg::Sim(r) => {
                     self.sim_busy = false;
+                    if self.play_on {
+                        continue;
+                    }
                     match r {
                         Ok((ai, run, alt)) => {
                             self.status = format!("training stage: {} frames, end: {}", run.frames.len(), run.end);
@@ -1960,10 +2043,32 @@ impl App {
             return;
         }
         ui.horizontal(|ui| {
-            ui.selectable_value(&mut self.sim_on, false, "Montage").on_hover_text("the open anim's notifies, in anim time");
-            ui.selectable_value(&mut self.sim_on, true, "Training stage")
-                .on_hover_text("run the move's Lua the way the game does and play it frame by frame (60 fps)");
+            let (was_sim, was_play) = (self.sim_on, self.play_on);
+            if ui.selectable_label(!self.sim_on, "Montage").on_hover_text("the open anim's notifies, in anim time").clicked() {
+                (self.sim_on, self.play_on) = (false, false);
+            }
+            if ui.selectable_label(self.sim_on && !self.play_on, "Training stage")
+                .on_hover_text("run the move's Lua the way the game does and play it frame by frame (60 fps)").clicked()
+            {
+                (self.sim_on, self.play_on) = (true, false);
+            }
+            if ui.selectable_label(self.play_on, "Play")
+                .on_hover_text("play the fighter live against the dummy (pad or keyboard): the same Lua sim, in real time").clicked()
+            {
+                (self.sim_on, self.play_on) = (true, true);
+            }
+            if (was_sim, was_play) != (self.sim_on, self.play_on) {
+                if !self.play_on {
+                    self.play = None;
+                }
+                self.sim = None;
+                self.sim_dirty = true;
+            }
         });
+        if self.play_on {
+            self.play_timeline(ui);
+            return;
+        }
         if self.sim_on {
             if self.sim_dirty && !self.sim_busy {
                 self.start_sim(ui.ctx());
@@ -2622,7 +2727,23 @@ impl App {
         if self.effects.values().any(|e| matches!(e, FxEntry::Loading)) {
             return;
         }
-        if self.sim_on {
+        // MS_AUTOSHOT_PLAY=<script> (see play.rs), MS_AUTOSHOT_PLAY_END=<session frame>: the Play tab, shot then
+        if std::env::var_os("MS_AUTOSHOT_PLAY").is_some() {
+            if !self.play_on {
+                (self.sim_on, self.play_on) = (true, true);
+                return;
+            }
+            let end = std::env::var("MS_AUTOSHOT_PLAY_END").ok().and_then(|v| v.parse::<u32>().ok()).unwrap_or(120);
+            if self.play.as_ref().is_none_or(|p| p.shared.t.load(std::sync::atomic::Ordering::SeqCst) < end) {
+                return;
+            }
+            if let Some(p) = &self.play {
+                p.shared.stop.store(true, std::sync::atomic::Ordering::SeqCst);
+            }
+            if let Some((_, r)) = &self.sim {
+                eprintln!("autoshot play: {} {} frames, hits {}, gap {:.0}, status {}", r.attack, r.frames.len(), r.hits.len(), self.play.as_ref().map(|p| *p.shared.gap.lock().unwrap()).unwrap_or(0.0), self.play.as_ref().map(|p| p.shared.status.lock().unwrap().clone()).unwrap_or_default());
+            }
+        } else if self.sim_on {
             // wait for the run, then show the asked frame (one-based)
             if self.sim.is_none() {
                 return;
@@ -3133,7 +3254,7 @@ impl eframe::App for App {
             self.open(&ctx, false);
         }
         self.autoshot_step(ui);
-        if self.playing && self.sim_on {
+        if self.playing && self.sim_on && !self.play_on {
             if let Some((_, r)) = &self.sim {
                 let dt = ui.input(|i| i.stable_dt).min(0.1);
                 self.sim_f += dt * 60.0 * self.rate;
@@ -3348,6 +3469,11 @@ fn apply_timing(p: &project::Project, m: &mut Move) {
 
 /// the training-stage sim for `attack` with the project's edits (DB values and notify timing)
 pub(crate) fn run_sim(fm: &Fmcli, f: &Fighter, p: &project::Project, attack: usize, opts: sim::Opts, log: &dyn Fn(String)) -> anyhow::Result<sim::Run> {
+    run_sim_live(fm, f, p, attack, opts, log, None)
+}
+
+/// run_sim, played live when `live` is given (the Play tab)
+pub(crate) fn run_sim_live(fm: &Fmcli, f: &Fighter, p: &project::Project, attack: usize, opts: sim::Opts, log: &dyn Fn(String), live: Option<&sim::LiveHooks>) -> anyhow::Result<sim::Run> {
     let a = f.attacks.get(attack).ok_or_else(|| anyhow::anyhow!("no move {attack}"))?;
     let mut ap = a.clone();
     ap.attack_param = p.apply(&format!("{}/AttackParam.json", a.db_rel), &a.attack_param);
@@ -3410,6 +3536,7 @@ pub(crate) fn run_sim(fm: &Fmcli, f: &Fighter, p: &project::Project, attack: usi
         damage_param: p.apply(&format!("{}/DamageParam.json", a.db_rel), &a.damage_param),
         hitboxes: Some(&hitfn),
         projectiles: Some(&prjfn),
+        live,
     };
     let mut loader = |key: &str| -> anyhow::Result<Arc<sim::Loaded>> {
         let mut m = load_montage(fm, f, key, log)?;

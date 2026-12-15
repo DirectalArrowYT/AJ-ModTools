@@ -45,6 +45,21 @@ When an entry is done, move it to **Done** with the commit hash.
 
 ## Done
 
+- [x] Enum fields as dropdowns (user, 2026-12-15) (HASH)
+  Wanted (while tuning OJ2 Bakugo Pl169 jab 3's stun): DamageType / DamageKind and the like as lists to pick from.
+  Done: every DB key whose values are words that repeat (2-80 of them) across the cached fighters' DBs is a dropdown,
+  most used first, with a typed-value field; hints for DamageType values the sim's reaction anims back (StrongBound =
+  knockdown, ...). `--choices [<key>]`. Notify params (CancelPattern, Command) were already dropdowns. Gap: only
+  fighters in the fmcli cache count (11 here); hints for the rarer DamageTypes are left out rather than guessed.
+- [x] Playable training stage (user, 2026-12-15) (HASH)
+  Wanted: a third timeline tab where you play the fighter live (pad first) against the dummy, edits applying without
+  a restart. Done: the **Play** tab (AGENTS.md, training stage): live Lua sim at 60 fps from the pad or keyboard,
+  combos from repeated presses, cancels through AttackCancelFlag windows, frame data / hitboxes / dummy lanes as in
+  the Training stage tab, unmeasured parts noted. Checked headless with scripted input: Pl02 jab x3 chains 3 hits,
+  Quirk 1 cancels into Up + Attack inside its window. Gaps: the dummy's state resets at each new move (a combo
+  across moves restarts its reaction and scaling); no jump/dash/guard/walk anims (walk is a gap change); the button
+  layout is assumed (X/Y/B), not read from the game's config; not yet played by hand.
+
 - [x] Add notifies to the timeline (user, 2026-12-15) (a1c8df8)
   Wanted: add cancel flags, effects, sounds etc. to a move, not just retime/remove. `--add-notify` / `--notify-set` /
   `--notify-classes` and the timeline's **+ Notify** menu, Duplicate, Ctrl+D and a value editor; `notifies.txt`.

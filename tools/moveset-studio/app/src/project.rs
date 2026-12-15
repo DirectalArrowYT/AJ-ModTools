@@ -1332,3 +1332,66 @@ pub fn fighters(fm: &crate::import::Fmcli) -> Vec<(String, String)> {
     v.sort_by_key(|(k, _)| k[2..].parse::<u32>().unwrap_or(u32::MAX));
     v
 }
+
+/// Enum-like DB fields: key -> its known values, most used first, with how often each is used. Gathered once from every
+/// cached fighter's DB (vanilla and mods). A key counts when its values are words (not numbers or booleans), there are
+/// 2-80 of them, and they repeat (keys that hold names -- 名, sounds, projectile names -- don't count). List entries count for the
+/// list's key (DamageKind).
+pub fn db_choices(cache: &Path) -> &'static BTreeMap<String, Vec<(String, usize)>> {
+    use std::collections::HashMap;
+    use std::sync::OnceLock;
+    static MEMO: OnceLock<BTreeMap<String, Vec<(String, usize)>>> = OnceLock::new();
+    MEMO.get_or_init(|| {
+        fn walk(v: &Value, key: &str, out: &mut HashMap<String, HashMap<String, usize>>) {
+            match v {
+                Value::Object(o) => o.iter().filter(|(k, _)| !k.starts_with("[コメント]")).for_each(|(k, x)| walk(x, k, out)),
+                Value::Array(a) => a.iter().for_each(|x| walk(x, key, out)),
+                Value::String(s) => {
+                    let t = s.trim();
+                    if t.is_empty() || t.parse::<f64>().is_ok() || t.eq_ignore_ascii_case("true") || t.eq_ignore_ascii_case("false") || t.len() > 60 || t.contains('/') {
+                        return;
+                    }
+                    *out.entry(key.to_string()).or_default().entry(s.clone()).or_default() += 1;
+                }
+                _ => {}
+            }
+        }
+        let mut all: HashMap<String, HashMap<String, usize>> = HashMap::new();
+        for d in std::fs::read_dir(cache).into_iter().flatten().flatten() {
+            let db = d.path().join("db");
+            if !d.file_name().to_string_lossy().starts_with("Pl") || !db.is_dir() {
+                continue;
+            }
+            for f in crate::import::find_files(&db, ".json") {
+                walk(&crate::data::read_db(&f), "", &mut all);
+            }
+        }
+        all.into_iter()
+            .filter(|(k, vals)| {
+                let total: usize = vals.values().sum();
+                !k.is_empty() && !k.contains('名') && !k.contains("パラメータ") && (2..=80).contains(&vals.len()) && total >= vals.len() * 3
+            })
+            .map(|(k, vals)| {
+                let mut v: Vec<(String, usize)> = vals.into_iter().collect();
+                v.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
+                (k, v)
+            })
+            .collect()
+    })
+}
+
+/// what a known enum value does, where we know it (key, value, meaning)
+/// what a known enum value does, where we know it (key, value, meaning): from the reaction anims the sim and the
+/// measured recordings use; others have no hint rather than a guess
+pub const ENUM_HINTS: &[(&str, &str, &str)] = &[
+    ("DamageType", "Weak", "flinch (dm000 front weak)"),
+    ("DamageType", "Strong", "knocked back (dm001); blown off if launched"),
+    ("DamageType", "StrongBound", "knocks down: blown down, bounces off the ground (dm022)"),
+    ("DamageType", "Straight", "blown straight back (dm020)"),
+    ("DamageType", "NoAction", "no hit reaction"),
+    ("DamageType", "Grab", "a grab"),
+];
+
+pub fn enum_hint(key: &str, val: &str) -> Option<&'static str> {
+    ENUM_HINTS.iter().find(|(k, v, _)| *k == key && *v == val).map(|x| x.2)
+}
