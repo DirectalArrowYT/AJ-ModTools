@@ -240,7 +240,7 @@ Still to do in phase 2:
 - ActionAttackParam / CustomizeAttackParam panels.
 - Port dbedit/pakbuild into the app so export needs no Python.
 
-## 9d. Training stage: the editor mimics the game (planned 2026-12-14)
+## 9d. Training stage: the editor mimics the game (planned 2026-12-14, phase 1 built)
 
 The user wants to craft movesets without leaning on agents, and to test them
 **in the editor, not in the game**. So Studio gets a training stage. It is a
@@ -302,6 +302,54 @@ positions, states and timers. The results are stored as tables in the repo
 The GUI adds and removes that are CLI-only today go in alongside: DB rows,
 hitboxes, keys, projectiles and the ActionAttackParam/CustomizeAttackParam
 panels. That way a move can be built, tested and tuned without leaving the app.
+
+### Phase 1 status (2026-12-14): Lua runner + timeline
+
+Built on branch `studio-sim-p1` (`app/src/sim.rs`, `app/src/simview.rs`, `--sim` in AGENTS.md).
+
+What phase 1 does:
+- It loads the game's own scripts in the game's order: Common.Initial, PlNN.Initial, Common.Battle.Initial, then
+  PlNN.Battle.Initial. The Lua runs in mlua (Lua 5.4) with no file or OS access: no io/os/dofile/require, a
+  sandboxed `doscript` that only reads the exported script trees, and an instruction budget and memory cap.
+- The move's action runs through the game's own scheduler (ActionCommon Execute/Tick_ActionScript), one tick
+  per 60 fps frame, until the script ends (SetFinishAndShiftAction and the like) or the frame cap.
+- The Lua picks the AttackParam step (InitializeActionAttack and the step setters) and the montage (PlayAnimation,
+  sections, SetAnimationSpeed). The montage then advances piecewise across ANS_AnimSpeed regions, so montage
+  frames match the `--show` timeline. Instant notifies fire (AN_ChangeSection, AN_AnimEnd, AN_TurnAnimEnd,
+  AN_ReserveProjectileGenerate), and notify-state windows give the hit, cancel, combo and shift windows.
+- It applies root motion (bone 0 delta) and ActionAttackParam tracking (SetAttackSpeedHByDistance: a fixed
+  speed per step towards a static target, capped by 最大速度（水平）).
+- Every native the Lua calls is logged with its fidelity tag: db, model, approx or stub. Unknown natives get an
+  on-demand stub returning a neutral value (false for flag-like getters, since 0 is truthy in Lua). They show in
+  the timeline's stub lane and the natives table, never as silent guesses.
+- GUI: Training stage tab in the timeline, with inputs, play, pause, frame step and scrub. Lanes per game frame
+  show the montage, DB step/row, script events, stub calls and notify windows. The viewport poses the model at
+  the sim position and shows the step's hitboxes (red on hit frames) and the target spot.
+- CLI: `--sim`, one line per frame (AGENTS.md).
+- Checked against `--show`: the hit frames of Pl02 Melee ground and air, Pl03 Melee, and Pl166 Melee (a
+  Deluxe clone) land on the same montage frames. Pl02 Unique1/Unique2/PlusUltra1/ExMelee run to Idle with no
+  Lua errors.
+
+Not in phase 1:
+- No dummy (no hurtboxes, hit/block result, hitstun, knockback, hit stop). `--hit`/`--block` only set what the
+  script's hit checks answer. Nothing stops a root-motion rush either. Pl02's jab 4 travels about 15 m on its
+  own root track.
+- No projectile flight. Spawns show as events with their 弾名 only.
+- No AJBot calibration and no `--sim-check`. Nothing is measured from the game yet.
+- No input strings or combo replay. The button is mashed, pressed once, or pressed on given frames. There is no
+  frame data or advantage readout.
+
+Stand-ins (approx), to check against the game:
+- Montage sections with no next section play straight through. Facing is fixed (GetEnableWaitTurnUp is false,
+  since the target is always straight ahead). The target is static.
+- Air moves start 300 cm up with no gravity. The gravity args of SetAttackSpeedV are ignored, and the fall is
+  not modelled.
+- Root motion is added on top of the script speeds. Whether the game scales root motion out while a speed is
+  set is unmeasured.
+- Modded Lua is layered for the Attack folder only (the mod's, else the clone base's). The rest of the character
+  scripts come from the game.
+- Rows a step names that AttackParam lacks (e.g. Pl02 PlusUltra steps 2/3) show as "(no row)", the same as
+  the hitbox panel.
 
 ## 10. Phases
 

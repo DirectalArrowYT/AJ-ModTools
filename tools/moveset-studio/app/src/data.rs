@@ -527,6 +527,8 @@ pub struct Attack {
     pub anims: Vec<MoveAnim>,
     pub attack_param: Value,
     pub damage_param: Value,
+    /// ActionAttackParam.json (steps' tracking, turning, projectiles): what the sim's Lua reads
+    pub action_param: Value,
     /// projectile files the move fires (`弾名` in its ActionAttackParam): (name, DB file relative to DB/, contents)
     pub projectiles: Vec<(String, String, Value)>,
 }
@@ -593,7 +595,7 @@ pub fn build_attack(name: &str, db_rel: &str, lua: &str, attack_param: Value, da
             }
         }
     }
-    Attack { name: name.into(), db_rel: db_rel.into(), plan, anims, attack_param, damage_param, projectiles: Vec::new() }
+    Attack { name: name.into(), db_rel: db_rel.into(), plan, anims, attack_param, damage_param, action_param: Value::Null, projectiles: Vec::new() }
 }
 
 /// DA_AnimTable_PlNN json -> anim id -> /Game/... montage package path

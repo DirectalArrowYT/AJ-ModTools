@@ -38,6 +38,12 @@ moveset-studio --revert <project> all|<file> <path>|time <montage> <id>|add <N>
 moveset-studio --changes <project>                list the project's edits
 moveset-studio --base <project> mods|vanilla      edit on top of the installed mods (default) or the vanilla game
 moveset-studio --export <project>                 build out/zzz_<Name>loose_P.pak and/or out/zzz_<Name>_P.utoc
+moveset-studio --sim <PlNN> <Attack> [--frames N] [--air] [--no-press | --press f1,f2..] [--hold N]
+                [--hit] [--block] [--rising] [--dist cm] [--project <dir>]
+                                                  training stage: run the move's Lua on a 60 fps clock and print
+                                                  each frame (montage, montage frame, rate, DB step and row, hit
+                                                  window, open windows, events), the hit frames per step, and
+                                                  every native the script called tagged db/model/approx/stub
 moveset-studio --check <PlNN> [<Attack>]          smoke test
 moveset-studio --bones <PlNN> <Attack> <anim> [<filter>]
                                                   debug: detected helper bones and how each bone is keyed
@@ -76,6 +82,7 @@ pub fn run(args: &[String]) -> Option<i32> {
         "--clone-prj" if a.len() == 5 => clone_prj(a[0], a[1], a[2], a[3], a[4]),
         "--base" if a.len() == 2 && (a[1] == "mods" || a[1] == "vanilla") => base(a[0], a[1]),
         "--export" => export(a.first().copied().unwrap_or(".")),
+        "--sim" if a.len() >= 2 => sim(a[0], a[1], &a[2..]),
         "--check" => crate::check(a.first().copied().unwrap_or("Pl02"), a.get(1).copied()),
         c if c.starts_with("--") => {
             eprint!("{USAGE}");
@@ -111,6 +118,45 @@ fn attack_index(f: &Fighter, name: &str) -> Result<usize> {
         .iter()
         .position(|a| a.name.eq_ignore_ascii_case(name))
         .with_context(|| format!("no attack {name}; --list {} shows them", f.pl))
+}
+
+/// `--sim` options -> sim::Opts and the project dir
+pub fn sim_opts(rest: &[&str]) -> Result<(crate::sim::Opts, Option<String>)> {
+    use crate::sim::{Opts, Press};
+    let mut o = Opts::default();
+    let mut proj = None;
+    let mut it = rest.iter();
+    while let Some(&k) = it.next() {
+        let mut val = || it.next().copied().with_context(|| format!("{k} needs a value"));
+        match k {
+            "--frames" => o.max_frames = val()?.parse()?,
+            "--air" => o.ground = false,
+            "--no-press" => o.press = Press::None,
+            "--press" => o.press = Press::At(val()?.split(',').map(|f| f.trim_start_matches('f').parse()).collect::<Result<_, _>>()?),
+            "--hold" => o.hold = val()?.parse()?,
+            "--hit" => o.hit = true,
+            "--block" => o.blocked = true,
+            "--rising" => o.rising = true,
+            "--dist" => o.target_dist = val()?.parse()?,
+            "--project" => proj = Some(val()?.to_string()),
+            _ => bail!("unknown --sim option {k}"),
+        }
+    }
+    Ok((o, proj))
+}
+
+fn sim(pl: &str, attack: &str, rest: &[&str]) -> Result<()> {
+    let (opts, proj) = sim_opts(rest)?;
+    let p = proj.as_deref().map(|d| Project::open_or_new(Path::new(d))).transpose()?;
+    let (fm, f) = fighter(pl, p.as_ref())?;
+    let ai = attack_index(&f, attack)?;
+    let empty = Project { dir: PathBuf::new(), name: String::new(), edits: Vec::new(), timing: Vec::new(), adds: Vec::new(), vanilla: false };
+    let r = crate::run_sim(&fm, &f, p.as_ref().unwrap_or(&empty), ai, opts, &log)?;
+    print!("{}", r.text(pl));
+    for l in &r.log {
+        eprintln!("lua: {l}");
+    }
+    Ok(())
 }
 
 /// which skeleton bones a move's first clip keys, and how far each strays from the bind pose (debugging posing)

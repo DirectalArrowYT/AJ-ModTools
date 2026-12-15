@@ -12,6 +12,8 @@ mod roster;
 mod skel;
 mod zen;
 mod ueformat;
+mod sim;
+mod simview;
 
 use data::{Attack, Montage, Notify, Segment};
 use egui::{Color32, Sense, Stroke};
@@ -43,6 +45,10 @@ struct Fighter {
     mods: Vec<String>,
     /// with mods: every mod IoStore container (highest priority first), for montages and clips a mod replaces or adds
     containers: Arc<Vec<modpaks::Container>>,
+    /// Lua script roots for the training-stage sim, highest priority first
+    script_roots: Vec<PathBuf>,
+    /// a Deluxe clone's base fighter (its scripts fill in the clone's missing ones)
+    clone_base: Option<String>,
 }
 
 fn collect_choices(v: &serde_json::Value, key: &str, out: &mut BTreeMap<String, std::collections::BTreeSet<String>>) {
@@ -85,6 +91,8 @@ enum Msg {
     Roster(Vec<(String, String)>),
     /// fighters some installed mod changes
     Modded(std::collections::BTreeSet<String>),
+    /// a training-stage run finished: (attack index, run)
+    Sim(anyhow::Result<(usize, sim::Run)>),
 }
 
 struct App {
@@ -129,6 +137,14 @@ struct App {
     full: bool,
     /// MS_AUTOSHOT="Attack:anim index:seconds:out.png": open, pick, screenshot, quit (for tests)
     autoshot: Option<(String, usize, f32, String, u32)>,
+    /// training stage (DESIGN.md 9d): the timeline plays the move's Lua run frame by frame
+    sim_on: bool,
+    sim: Option<(usize, sim::Run)>,
+    /// position in sim.frames (fraction = between frames while playing)
+    sim_f: f32,
+    sim_opts: sim::Opts,
+    sim_dirty: bool,
+    sim_busy: bool,
 }
 
 fn default_project_dir() -> PathBuf {
@@ -536,8 +552,10 @@ fn load_fighter(fm: &Fmcli, pl: &str, force: bool, base: Option<&Project>, log: 
         }
     }
     let mut luas: Vec<PathBuf> = import::find_files(&root.join("lua"), ".lua").collect();
+    let mut script_roots = import::script_roots(fm, pl, &root);
+    let clone_base = roster::clone_base(roster::paks_dir(&fm.exe).as_deref(), pl);
     // a Deluxe clone runs its base's Lua for every script it doesn't ship (ajclone falls back by file name)
-    if let Some(cb) = roster::clone_base(roster::paks_dir(&fm.exe).as_deref(), pl) {
+    if let Some(cb) = clone_base.clone() {
         log(format!("{pl}: {cb}'s Lua (Deluxe clone base)"));
         match import::import_fighter(fm, &cb, force, log) {
             Ok(()) => {
@@ -545,6 +563,10 @@ fn load_fighter(fm: &Fmcli, pl: &str, force: bool, base: Option<&Project>, log: 
                 let (broot, _) = modpaks::fighter_root(fm, &cb, with_mods, &skip, log);
                 let own: Vec<std::ffi::OsString> = luas.iter().filter_map(|p| p.file_name().map(|f| f.to_owned())).collect();
                 luas.extend(import::find_files(&broot.join("lua"), ".lua").filter(|p| p.file_name().is_some_and(|f| !own.iter().any(|o| o == f))));
+                let n = script_roots.len() - 2;
+                for (i, r) in import::script_roots(fm, &cb, &broot).into_iter().filter(|r| !r.starts_with(fm.dir("_common"))).enumerate() {
+                    script_roots.insert(n + i, r);
+                }
             }
             Err(e) => log(format!("{cb}: not read ({e:#})")),
         }
@@ -571,6 +593,7 @@ fn load_fighter(fm: &Fmcli, pl: &str, force: bool, base: Option<&Project>, log: 
             .unwrap_or_default();
         let db_rel = format!("Character/Player/{pl}/Attack/{name}");
         let mut a = data::build_attack(&name, &db_rel, &lua, data::read_db(&ap), data::read_db(&adir.join("DamageParam.json")));
+        a.action_param = data::read_db(&adir.join("ActionAttackParam.json"));
         // shared `EBattleAnimId` names the fighter's table lacks are other fighters' (the target's damage reactions)
         // or common ones: not this move's anims
         a.anims.retain(|m| table.contains_key(&m.key) || lua.contains(&format!("AnimationId::{}", m.key)) || !lua.contains(&format!("AnimId::{}", m.key)));
@@ -629,11 +652,19 @@ fn load_fighter(fm: &Fmcli, pl: &str, force: bool, base: Option<&Project>, log: 
         collect_choices(&a.damage_param, "", &mut ch);
     }
     let choices = ch.into_iter().map(|(k, v)| (k, v.into_iter().collect())).collect();
-    Ok(Fighter { pl: pl.into(), attacks, table, model, textures, visible, skel, choices, moves, cancels, mods, containers: Arc::new(containers) })
+    Ok(Fighter { pl: pl.into(), attacks, table, model, textures, visible, skel, choices, moves, cancels, mods, containers: Arc::new(containers), script_roots, clone_base })
 }
 
 fn load_move(fm: &Fmcli, f: &Fighter, attack: usize, anim: usize, log: &dyn Fn(String)) -> anyhow::Result<Move> {
     let key = &f.attacks.get(attack).and_then(|a| a.anims.get(anim)).ok_or_else(|| anyhow::anyhow!("no anim {anim} in that move"))?.key;
+    let mut m = load_montage(fm, f, key, log)?;
+    m.attack = attack;
+    m.anim = anim;
+    Ok(m)
+}
+
+/// a montage by anim-table key, with its clips and their notifies (attack/anim left at 0)
+fn load_montage(fm: &Fmcli, f: &Fighter, key: &str, log: &dyn Fn(String)) -> anyhow::Result<Move> {
     let path = f.table.get(key).ok_or_else(|| anyhow::anyhow!("{key}: {}", roster::missing_anim(key)))?;
     log(format!("montage {}", import::slug(path)));
     let mut montage = match modpaks::mod_json(fm, &f.containers, &f.pl, "am", path)? {
@@ -681,7 +712,7 @@ fn load_move(fm: &Fmcli, f: &Fighter, attack: usize, anim: usize, log: &dyn Fn(S
     if montage.unknown_speed() {
         warnings.push("some ANS_AnimSpeed values are the class default (unknown): counted as 1.0".into());
     }
-    Ok(Move { attack, anim, montage, notifies, clips, warnings })
+    Ok(Move { attack: 0, anim: 0, montage, notifies, clips, warnings })
 }
 
 impl App {
@@ -729,6 +760,13 @@ impl App {
                 let ni = if p.get(1) == Some(&"db") { usize::MAX } else { p.get(1)?.parse().ok()? };
                 Some((p.first()?.to_string(), ni, p.get(2)?.parse().ok()?, p.get(3)?.to_string(), 0))
             }),
+            // MS_AUTOSHOT_SIM=<frame>: the autoshot shows that training-stage frame instead
+            sim_on: std::env::var_os("MS_AUTOSHOT_SIM").is_some(),
+            sim: None,
+            sim_f: 0.0,
+            sim_opts: sim::Opts::default(),
+            sim_dirty: true,
+            sim_busy: false,
         }
     }
 
@@ -797,6 +835,7 @@ impl App {
 
     fn save_project(&mut self) {
         if self.dirty {
+            self.sim_dirty = true;
             if let Err(e) = self.project.save() {
                 self.status = format!("save failed: {e:#}");
             }
@@ -861,8 +900,23 @@ impl App {
                         }
                     }
                 }
+                Msg::Sim(r) => {
+                    self.sim_busy = false;
+                    match r {
+                        Ok(r) => {
+                            self.status = format!("training stage: {} frames, end: {}", r.1.frames.len(), r.1.end);
+                            self.sim_f = self.sim_f.min(r.1.frames.len().saturating_sub(1) as f32);
+                            self.sim = Some(r);
+                        }
+                        Err(e) => {
+                            self.status = format!("training stage: {e:#}");
+                            self.sim = None;
+                        }
+                    }
+                }
                 Msg::Move(r) => {
                     self.busy = false;
+                    self.sim_dirty = true;
                     match r {
                         Ok(m) => {
                             self.status = format!(
@@ -1412,10 +1466,23 @@ impl App {
     }
 
     fn timeline(&mut self, ui: &mut egui::Ui) {
-        let Some(m) = self.mv.as_ref() else {
+        if self.mv.is_none() {
             ui.label("Timeline");
             return;
-        };
+        }
+        ui.horizontal(|ui| {
+            ui.selectable_value(&mut self.sim_on, false, "Montage").on_hover_text("the open anim's notifies, in anim time");
+            ui.selectable_value(&mut self.sim_on, true, "Training stage")
+                .on_hover_text("run the move's Lua the way the game does and play it frame by frame (60 fps)");
+        });
+        if self.sim_on {
+            if self.sim_dirty && !self.sim_busy {
+                self.start_sim(ui.ctx());
+            }
+            self.sim_timeline(ui);
+            return;
+        }
+        let Some(m) = self.mv.as_ref() else { return };
         let len = m.montage.length.max(1e-3);
         ui.horizontal(|ui| {
             if ui.button(if self.playing { "Pause" } else { "Play" }).clicked() {
@@ -1659,6 +1726,10 @@ impl App {
             return;
         };
         let hitboxes = self.hitboxes().1;
+        let sim_pose = match (&self.fighter, self.sim_on) {
+            (Some(f), true) => self.sim_pose(f),
+            _ => None,
+        };
         let vp = self.viewport.get_or_insert_with(|| render::Viewport::new(&rs.device));
         let Some(f) = self.fighter.clone() else {
             ui.centered_and_justified(|ui| ui.label("Open a fighter"));
@@ -1685,7 +1756,23 @@ impl App {
         // pose
         let mut pose = f.skel.bind_global.clone();
         let mut spheres = Vec::new();
-        if let Some(m) = &self.mv {
+        if let Some((p, hb, open, pos)) = sim_pose {
+            pose = p;
+            if self.show_hitboxes {
+                for h in hb {
+                    if let Some(x) = f.skel.locate(&pose, &h.socket) {
+                        let c = if open { Vec4::new(1.0, 0.15, 0.1, 0.55) } else { Vec4::new(1.0, 0.6, 0.2, 0.12) };
+                        spheres.push(render::sphere_instance(x.transform_point3(h.offset), h.radius, c));
+                    }
+                }
+            }
+            // the (static) opponent spot the script measures distances to
+            let tgt = sim::FWD * self.sim_opts.target_dist + Vec3::new(0.0, 0.0, 90.0);
+            spheres.push(render::sphere_instance(tgt, 12.0, Vec4::new(0.3, 1.0, 0.4, 0.5)));
+            spheres.push(render::sphere_instance(Vec3::new(pos.x, pos.y, 0.0), 6.0, Vec4::new(1.0, 1.0, 1.0, 0.35)));
+            // the view mirrors Y (render::Camera): follow the mirrored spot
+            self.cam.target = Vec3::new(pos.x, -pos.y, self.cam.target.z);
+        } else if let Some(m) = &self.mv {
             if let Some(ci) = m.clips.iter().position(|c| {
                 self.t >= c.seg.start_pos && self.t < c.seg.start_pos + c.seg.len()
             }).or(if m.clips.is_empty() { None } else { Some(m.clips.len() - 1) }) {
@@ -1808,6 +1895,13 @@ impl App {
             return;
         }
         self.t = t;
+        if self.sim_on {
+            // wait for the run, then show the asked frame (one-based)
+            if self.sim.is_none() {
+                return;
+            }
+            self.sim_f = std::env::var("MS_AUTOSHOT_SIM").ok().and_then(|v| v.parse::<f32>().ok()).unwrap_or(1.0) - 1.0;
+        }
         let a = self.autoshot.as_mut().unwrap();
         a.4 += 1;
         if a.4 == 8 {
@@ -1840,7 +1934,16 @@ impl eframe::App for App {
             self.open(&ctx, false);
         }
         self.autoshot_step(ui);
-        if self.playing {
+        if self.playing && self.sim_on {
+            if let Some((_, r)) = &self.sim {
+                let dt = ui.input(|i| i.stable_dt).min(0.1);
+                self.sim_f += dt * 60.0 * self.rate;
+                if self.sim_f >= r.frames.len() as f32 {
+                    self.sim_f = 0.0;
+                }
+            }
+            ui.ctx().request_repaint();
+        } else if self.playing {
             if let Some(m) = &self.mv {
                 let dt = ui.input(|i| i.stable_dt).min(0.1);
                 self.t += dt * self.rate * m.montage.speed_at(self.t);
@@ -2012,6 +2115,30 @@ fn apply_timing(p: &project::Project, m: &mut Move) {
         }
     }
     m.montage.refresh_speeds();
+}
+
+/// the training-stage sim for `attack` with the project's edits (DB values and notify timing)
+fn run_sim(fm: &Fmcli, f: &Fighter, p: &project::Project, attack: usize, opts: sim::Opts, log: &dyn Fn(String)) -> anyhow::Result<sim::Run> {
+    let a = f.attacks.get(attack).ok_or_else(|| anyhow::anyhow!("no move {attack}"))?;
+    let setup = sim::Setup {
+        pl: f.pl.clone(),
+        attack: a.name.clone(),
+        roots: f.script_roots.clone(),
+        clone_of: f.clone_base.clone().map(|b| (f.pl.clone(), b)),
+        action_param: p.apply(&format!("{}/ActionAttackParam.json", a.db_rel), &a.action_param),
+        attack_param: p.apply(&format!("{}/AttackParam.json", a.db_rel), &a.attack_param),
+        table: f.table.clone(),
+        opts,
+    };
+    let mut loader = |key: &str| -> anyhow::Result<Arc<sim::Loaded>> {
+        let mut m = load_montage(fm, f, key, log)?;
+        apply_timing(p, &mut m);
+        for w in &m.warnings {
+            log(format!("{key}: {w}"));
+        }
+        Ok(Arc::new(sim::Loaded { key: key.to_string(), montage: m.montage, notifies: m.notifies, clips: m.clips }))
+    };
+    sim::run(&setup, &mut loader)
 }
 
 /// a notify's current timing as its asset stores it (clip seconds for clip notifies)

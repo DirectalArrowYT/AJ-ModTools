@@ -140,9 +140,29 @@ pub fn import_fighter(fm: &Fmcli, pl: &str, force: bool, log: &dyn Fn(String)) -
     }
     log(format!("{pl}: attack Lua"));
     fm.export(pl, "raw", &format!("{C}/Script/Character/Player/{pl}/Battle/Action/Attack/**"), "lua", force)?;
+    log(format!("{pl}: battle scripts"));
+    import_scripts(fm, pl, force)?;
     log(format!("{pl}: anim table"));
     fm.export(pl, "json", &format!("{C}/Character/Common/AnimTable/DA_AnimTable_{pl}.uasset"), "table", force)?;
     ensure_mesh(fm, pl, force, log)
+}
+
+/// the script trees the training-stage sim loads (DESIGN.md 9d): the fighter's whole Script folder, and the
+/// shared Common ones in <cache>/_common
+pub fn import_scripts(fm: &Fmcli, pl: &str, force: bool) -> Result<()> {
+    fm.export(pl, "raw", &format!("{C}/Script/Character/Player/{pl}/**"), "scripts", force)?;
+    fm.export("_common", "raw", &format!("{C}/Script/Character/Player/Common/**"), "scripts", force)?;
+    fm.export("_common", "raw", &format!("{C}/Script/Common/**"), "basic", force)?;
+    Ok(())
+}
+
+/// script roots for `pl`, highest priority first (each holds HeroGame/Content/Script/...)
+pub fn script_roots(fm: &Fmcli, pl: &str, fighter_root: &Path) -> Vec<PathBuf> {
+    let mut v = vec![fighter_root.join("lua"), fm.dir(pl).join("lua"), fm.dir(pl).join("scripts")];
+    v.dedup();
+    v.push(fm.dir("_common").join("scripts"));
+    v.push(fm.dir("_common").join("basic"));
+    v
 }
 
 /// export the fighter's main costume mesh once (or note in mesh/none.txt that it has none)

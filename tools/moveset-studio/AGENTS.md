@@ -63,6 +63,29 @@ $MS --add-item $P <file> 'Melee_Ground_1.コリジョン[0]'          # a new hi
 $MS --add-file $P <file> <new file>                              # any DB file copied under a new path
 ```
 
+### Training stage run (`--sim`)
+
+```bash
+$MS --sim Pl02 Melee --frames 240               # run the move's Lua like the game: one line per 60 fps frame
+$MS --sim Pl02 Melee --air --no-press           # air version, button pressed once (no combo follow-ups)
+$MS --sim Pl02 Unique1 --hold 30 --hit --dist 500 --project $P   # held 30f, hit checks say yes, target 5 m, edits applied
+```
+
+- Inputs: `--air`, `--no-press` (pressed once) or `--press 1,12,20` (pressed on those frames; default: mashed every
+  frame), `--hold N` (button held N frames), `--hit` / `--block` (what the script's hit checks answer; there is no
+  dummy yet), `--rising`, `--dist cm` (opponent straight ahead, static; default 200), `--frames N` (cap, default 600).
+- Each line: frame, montage, montage frame (the same numbering as `--show`), montage time, play rate, DB step and
+  AttackParam row, HIT when an attack window overlaps that frame, position (forward/up, cm), open notify windows,
+  then events (montage changes, step changes, cancels set by the script, projectile spawns, notifies) and the count of
+  stub calls. After the frames: the montages with their sim frames, the hit windows per montage, and the natives
+  table. Each native is tagged `db` (reads the DB), `model` (the game's rule, written from the Lua/decomp),
+  `approx` (a stand-in, not measured) or `stub` (unknown: returns a neutral value). Read stub and approx results as
+  "not known", never as what the game does. Lua prints and errors go to stderr.
+- The scripts (`Script/Character/Player/<Pl>`, the shared `Common` actions, `Script/Common`) are exported into the
+  cache on first use. The modded Attack Lua (the mod's copy, else the clone base's) is used first.
+- The GUI has the same run: the timeline's **Training stage** tab (inputs, Play/Pause, frame step, scrub, lanes per
+  game frame, the natives table). `MS_AUTOSHOT_SIM=<frame>` with `MS_AUTOSHOT` screenshots that sim frame.
+
 - Copy `<file>` and `<path>` from `--show` output. Quote paths, since they contain Japanese and `[ ]`.
 - `--set` checks the path exists and the type matches, and puts the vanilla value in the project. Setting a value
   back to vanilla removes the edit.

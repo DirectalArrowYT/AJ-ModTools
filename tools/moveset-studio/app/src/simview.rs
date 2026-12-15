@@ -1,0 +1,294 @@
+//! Training stage in the window (DESIGN.md 9d, phase 1): run the open move's Lua in the background, then
+//! play / step / scrub the result frame by frame. The timeline shows one column per game frame (60 fps):
+//! which montage plays, the DB step, hit frames, notify windows, script events and stub calls.
+
+use crate::sim::{self, Fid, Press, Run, DT};
+use crate::{data, simple_lane, App, Msg};
+use egui::{Color32, Sense, Stroke};
+use glam::{Mat4, Vec3};
+
+impl App {
+    /// start a run of the open move with the current inputs (background thread)
+    pub(crate) fn start_sim(&mut self, ctx: &egui::Context) {
+        let (Some(f), Some(m)) = (self.fighter.clone(), self.mv.as_ref()) else { return };
+        let attack = m.attack;
+        let (fm, tx, ctx, p, opts) = (self.fm.clone(), self.tx.clone(), ctx.clone(), self.project.clone(), self.sim_opts.clone());
+        self.sim_dirty = false;
+        self.sim_busy = true;
+        std::thread::spawn(move || {
+            let log = |s: String| {
+                let _ = tx.send(Msg::Log(s));
+                ctx.request_repaint();
+            };
+            let r = crate::run_sim(&fm, &f, &p, attack, opts, &log).map(|r| (attack, r));
+            let _ = tx.send(Msg::Sim(r));
+            ctx.request_repaint();
+        });
+    }
+
+    pub(crate) fn sim_frame(&self) -> Option<(&Run, &sim::Frame)> {
+        let (_, r) = self.sim.as_ref()?;
+        let i = (self.sim_f.max(0.0) as usize).min(r.frames.len().checked_sub(1)?);
+        Some((r, &r.frames[i]))
+    }
+
+    /// the pose for the current sim frame: (bone globals with the sim position applied, hitboxes, hit open)
+    pub(crate) fn sim_pose(&self, f: &crate::Fighter) -> Option<(Vec<Mat4>, Vec<data::Hitbox>, bool, Vec3)> {
+        let (r, fr) = self.sim_frame()?;
+        let mut pose = f.skel.bind_global.clone();
+        let mut root = Vec3::ZERO;
+        if let Some(l) = fr.anim.and_then(|i| r.montages.get(i)) {
+            // between frames: ease through the frame's montage time for smooth playback
+            let mt = fr.mt + self.sim_f.fract() * fr.rate * DT;
+            if let Some(ci) = l.clips.iter().position(|c| mt >= c.seg.start_pos && mt < c.seg.start_pos + c.seg.len()).or(l.clips.len().checked_sub(1)) {
+                let c = &l.clips[ci];
+                if let Some((a, map)) = &c.anim {
+                    let ct = c.seg.clip_time(mt.min(c.seg.start_pos + c.seg.len()));
+                    pose = f.skel.pose(Some((a, map)), ct * a.fps);
+                }
+            }
+            if let Some((_, p)) = l.root_at(mt) {
+                // root motion is in the sim position already: take it out of the pose (keep its height)
+                root = Vec3::new(p.x, p.y, 0.0);
+            }
+        }
+        let off = Mat4::from_translation(fr.pos - root);
+        for m in pose.iter_mut() {
+            *m = off * *m;
+        }
+        let mut hb = Vec::new();
+        if let (Some(step), Some(a)) = (fr.step, self.sim.as_ref().and_then(|(ai, _)| f.attacks.get(*ai))) {
+            let mut a = a.clone();
+            a.attack_param = self.project.apply(&format!("{}/AttackParam.json", a.db_rel), &a.attack_param);
+            hb = a.hitboxes(step, !r.opts.ground).1;
+        }
+        Some((pose, hb, fr.hit, fr.pos))
+    }
+
+    pub(crate) fn sim_timeline(&mut self, ui: &mut egui::Ui) {
+        let before = self.sim_opts.clone();
+        ui.horizontal_wrapped(|ui| {
+            let o = &mut self.sim_opts;
+            ui.selectable_value(&mut o.ground, true, "ground");
+            ui.selectable_value(&mut o.ground, false, "air");
+            ui.separator();
+            ui.label("button:");
+            let mash = o.press == Press::Mash;
+            if ui.selectable_label(mash, "mash").on_hover_text("pressed every frame: combo strings play through").clicked() {
+                o.press = Press::Mash;
+            }
+            if ui.selectable_label(o.press == Press::None, "once").on_hover_text("pressed once: the first part only").clicked() {
+                o.press = Press::None;
+            }
+            ui.add(egui::DragValue::new(&mut o.hold).range(0..=600).prefix("hold ").suffix("f"))
+                .on_hover_text("frames the button stays held (charge / hold moves)");
+            ui.separator();
+            ui.checkbox(&mut o.hit, "on hit").on_hover_text("the script's hit checks answer yes (no dummy yet)");
+            ui.checkbox(&mut o.blocked, "blocked");
+            ui.checkbox(&mut o.rising, "Rising");
+            ui.add(egui::DragValue::new(&mut o.target_dist).range(0.0..=3000.0).speed(5.0).prefix("target ").suffix(" cm"))
+                .on_hover_text("opponent distance straight ahead (tracking, approach moves)");
+            ui.separator();
+            if ui.add_enabled(!self.sim_busy, egui::Button::new(if self.sim_busy { "running.." } else { "Run" })).clicked() {
+                self.sim_dirty = true;
+            }
+        });
+        if self.sim_opts != before {
+            self.sim_dirty = true;
+        }
+        if self.sim.as_ref().is_some_and(|(ai, _)| Some(*ai) != self.mv.as_ref().map(|m| m.attack)) {
+            self.sim = None;
+            self.sim_dirty = true;
+        }
+        let Some((_, run)) = self.sim.as_ref() else {
+            ui.label(if self.sim_busy { "running the move's Lua.." } else { "Run plays the move's Lua frame by frame (60 fps), with the inputs above." });
+            return;
+        };
+        let n = run.frames.len().max(1);
+        let cur = (self.sim_f.max(0.0) as usize).min(n - 1);
+        let fr = &run.frames[cur];
+        ui.horizontal(|ui| {
+            if ui.button(if self.playing { "Pause" } else { "Play" }).clicked() {
+                self.playing = !self.playing;
+            }
+            if ui.button("|<").clicked() {
+                self.sim_f = 0.0;
+            }
+            if ui.button("< frame").clicked() {
+                self.sim_f = (cur as f32 - 1.0).max(0.0);
+                self.playing = false;
+            }
+            if ui.button("frame >").clicked() {
+                self.sim_f = (cur as f32 + 1.0).min(n as f32 - 1.0);
+                self.playing = false;
+            }
+            ui.add(egui::Slider::new(&mut self.rate, 0.05..=2.0).text("rate"));
+            ui.checkbox(&mut self.show_hitboxes, "hitboxes");
+            ui.label(format!(
+                "frame {} / {}   {} f{}   step {}{}",
+                fr.n,
+                run.frames.len(),
+                run.montage_name(fr),
+                fr.mframe,
+                fr.step.map(|s| s.to_string()).unwrap_or("-".into()),
+                if fr.hit { "   HIT" } else { "" }
+            ));
+        });
+        // lanes
+        let full = self.full || self.tl_advanced;
+        let mut lanes: Vec<(u8, String)> = Vec::new();
+        let windows_at = |f: &sim::Frame| -> Vec<(u8, String, String)> {
+            let Some(l) = f.anim.and_then(|i| run.montages.get(i)) else { return Vec::new() };
+            let (a, b) = (f.mt, f.mt + (f.rate * DT).max(1e-5));
+            l.notifies
+                .iter()
+                .filter(|x| !x.removed && x.dur > 0.0 && x.t < b && x.t + x.dur > a)
+                .filter_map(|x| match simple_lane(&x.name) {
+                    Some((o, lane)) if o != 4 && o != 5 && (o != 6 || full) => Some((o, lane.to_string(), x.name.clone())),
+                    None if full => Some((7, x.name.trim_start_matches("ANS_").to_string(), x.name.clone())),
+                    _ => None,
+                })
+                .collect()
+        };
+        for f in &run.frames {
+            for (o, l, _) in windows_at(f) {
+                if !lanes.iter().any(|x| x.1 == l) {
+                    lanes.push((o, l));
+                }
+            }
+        }
+        lanes.sort();
+        let fixed = ["Montage", "DB step", "Script events", "Stub calls"];
+        let row_h = 16.0;
+        let label_w = 150.0;
+        let rows = fixed.len() + lanes.len();
+        let h = (rows as f32 + 1.2) * row_h;
+        let mut seek: Option<f32> = None;
+        egui::ScrollArea::vertical().id_salt("sim_tl").show(ui, |ui| {
+            let (resp, p) = ui.allocate_painter(egui::vec2(ui.available_width(), h), Sense::click_and_drag());
+            let r = resp.rect;
+            let x0 = r.left() + label_w;
+            let w = (r.width() - label_w - 8.0).max(10.0);
+            let fw = w / n as f32;
+            let tx = |i: usize| x0 + i as f32 * fw;
+            p.rect_filled(r, 0.0, Color32::from_gray(24));
+            let mut fr_i = 0;
+            while fr_i < n {
+                let x = tx(fr_i);
+                p.line_segment([egui::pos2(x, r.top()), egui::pos2(x, r.bottom())], Stroke::new(1.0_f32, Color32::from_gray(38)));
+                p.text(egui::pos2(x + 2.0, r.top() + 1.0), egui::Align2::LEFT_TOP, format!("{}", fr_i + 1), egui::FontId::monospace(10.0), Color32::GRAY);
+                fr_i += if n > 300 { 30 } else { 10 };
+            }
+            let row_y = |ri: usize| r.top() + (ri as f32 + 1.0) * row_h;
+            for ri in 0..rows {
+                let y = row_y(ri);
+                if ri % 2 == 1 {
+                    p.rect_filled(egui::Rect::from_min_size(egui::pos2(r.left(), y), egui::vec2(r.width(), row_h)), 0.0, Color32::from_gray(28));
+                }
+                let name = if ri < fixed.len() { fixed[ri].to_string() } else { lanes[ri - fixed.len()].1.clone() };
+                p.text(egui::pos2(r.left() + 4.0, y + row_h / 2.0), egui::Align2::LEFT_CENTER, name, egui::FontId::proportional(11.0), Color32::from_gray(200));
+            }
+            let cell = |i: usize, ri: usize, len: usize| {
+                let y = row_y(ri);
+                egui::Rect::from_min_max(egui::pos2(tx(i), y + 2.0), egui::pos2(tx(i + len).max(tx(i) + 1.5), y + row_h - 2.0))
+            };
+            // montage and step runs, labelled
+            let runs = |key: &dyn Fn(&sim::Frame) -> Option<String>| {
+                let mut v: Vec<(usize, usize, String)> = Vec::new();
+                for (i, f) in run.frames.iter().enumerate() {
+                    let k = key(f);
+                    match (v.last_mut(), k) {
+                        (Some(l), Some(k)) if l.2 == k && l.0 + l.1 == i && f.mframe != 1 => l.1 += 1,
+                        (_, Some(k)) => v.push((i, 1, k)),
+                        _ => {}
+                    }
+                }
+                v
+            };
+            let palette = [Color32::from_rgb(70, 110, 160), Color32::from_rgb(110, 80, 150), Color32::from_rgb(60, 130, 120), Color32::from_rgb(140, 100, 60)];
+            for (j, (i, len, k)) in runs(&|f: &sim::Frame| f.anim.map(|_| run.montage_name(f))).into_iter().enumerate() {
+                let rc = cell(i, 0, len);
+                p.rect_filled(rc, 2.0, palette[j % palette.len()]);
+                p.text(rc.left_center() + egui::vec2(3.0, 0.0), egui::Align2::LEFT_CENTER, k.trim_start_matches("AM_"), egui::FontId::proportional(10.0), Color32::WHITE);
+            }
+            for (j, (i, len, k)) in runs(&|f: &sim::Frame| f.step.map(|s| format!("{s}  {}", f.row))).into_iter().enumerate() {
+                let rc = cell(i, 1, len);
+                p.rect_filled(rc, 2.0, palette[(j + 2) % palette.len()]);
+                p.text(rc.left_center() + egui::vec2(3.0, 0.0), egui::Align2::LEFT_CENTER, k, egui::FontId::proportional(10.0), Color32::WHITE);
+            }
+            for (i, f) in run.frames.iter().enumerate() {
+                let interesting: Vec<&String> = f.events.iter().filter(|e| !e.starts_with("notify ")).collect();
+                if !interesting.is_empty() {
+                    p.rect_filled(cell(i, 2, 1), 0.0, Color32::from_rgb(220, 220, 120));
+                }
+                if !f.stubs.is_empty() {
+                    p.rect_filled(cell(i, 3, 1), 0.0, Color32::from_rgb(200, 120, 50));
+                }
+                for (_, l, raw) in windows_at(f) {
+                    let Some(li) = lanes.iter().position(|x| x.1 == l) else { continue };
+                    let c = match raw.as_str() {
+                        s if s.starts_with("ANS_AttackMelee") => Color32::from_rgb(220, 70, 60),
+                        s if s.contains("Cancel") => Color32::from_rgb(70, 140, 220),
+                        s if s.contains("Speed") => Color32::from_rgb(200, 170, 60),
+                        s if s.contains("Shift") || s.contains("Combo") => Color32::from_rgb(170, 110, 220),
+                        _ => Color32::from_gray(150),
+                    };
+                    p.rect_filled(cell(i, fixed.len() + li, 1), 0.0, c);
+                }
+            }
+            // cursor
+            let x = tx(cur) + fw * self.sim_f.fract();
+            p.line_segment([egui::pos2(x, r.top()), egui::pos2(x, r.bottom())], Stroke::new(1.5_f32, Color32::WHITE));
+            if let Some(pos) = resp.interact_pointer_pos() {
+                if pos.x >= x0 && (resp.clicked() || resp.dragged()) {
+                    seek = Some(((pos.x - x0) / fw).floor().clamp(0.0, n as f32 - 1.0));
+                    self.playing = false;
+                }
+            }
+            if let Some(pos) = resp.hover_pos() {
+                if pos.x >= x0 {
+                    let i = (((pos.x - x0) / fw) as usize).min(n - 1);
+                    let f = &run.frames[i];
+                    let mut tip = format!("frame {}: {} f{}  (montage {:.4}s, rate {:.2})", f.n, run.montage_name(f), f.mframe, f.mt, f.rate);
+                    for e in &f.events {
+                        tip.push_str(&format!("\n{e}"));
+                    }
+                    if !f.stubs.is_empty() {
+                        tip.push_str(&format!("\nstub calls: {}", f.stubs.join(", ")));
+                    }
+                    resp.on_hover_text(tip);
+                }
+            }
+            // what the run means
+            ui.label(format!("end: {}", run.end));
+            for e in &run.errors {
+                ui.colored_label(Color32::from_rgb(240, 110, 90), e);
+            }
+            for n in &run.notes {
+                ui.colored_label(Color32::from_rgb(230, 190, 90), format!("note: {n}"));
+            }
+            let stubs = run.calls.iter().filter(|c| c.1.fid == Fid::Stub).count();
+            let approx = run.calls.iter().filter(|c| c.1.fid == Fid::Approx).count();
+            egui::CollapsingHeader::new(format!("natives: {} called, {stubs} stub (unknown), {approx} approx (not measured)", run.calls.len()))
+                .id_salt("sim_natives")
+                .show(ui, |ui| {
+                    egui::Grid::new("sim_calls").striped(true).show(ui, |ui| {
+                        for (name, c) in &run.calls {
+                            let col = match c.fid {
+                                Fid::Stub => Color32::from_rgb(220, 130, 60),
+                                Fid::Approx => Color32::from_rgb(220, 200, 90),
+                                _ => Color32::from_gray(190),
+                            };
+                            ui.colored_label(col, c.fid.tag());
+                            ui.monospace(name);
+                            ui.label(format!("x{}  from f{}  -> {}", c.count, c.first, c.ret));
+                            ui.end_row();
+                        }
+                    });
+                });
+        });
+        if let Some(s) = seek {
+            self.sim_f = s;
+        }
+    }
+}

@@ -1,0 +1,1296 @@
+//! Training stage, phase 1 (DESIGN.md 9d): run a move's Lua the way the game does, on a 60 fps clock.
+//!
+//! The VM is sandboxed (no io/os/debug/package, no file loading from Lua; `doscript` only reads the game
+//! scripts from the cache). It loads Common/Battle/Initial.lua and the fighter's Battle/Initial.lua like the
+//! game, calls `OnBeginFunction_ActionAttack<X>`, then the game's own scheduler (`Tick_ActionScript` from
+//! ActionCommon.lua) once per frame. Native calls are answered by the stand-in API below. Every native is
+//! tagged with how much we know about it: `db` (reads the move's DB), `model` (behaviour known from the
+//! data or the research notes), `approx` (our own model, not measured against the game) or `stub` (unknown:
+//! returns a default, and is listed as such). Nothing unknown is answered silently.
+
+use crate::data::{Montage, Notify};
+use anyhow::{bail, Result};
+use glam::Vec3;
+use mlua::{HookTriggers, Lua, LuaOptions, MultiValue, StdLib, Table, Value as LV, VmState};
+use serde_json::Value;
+use std::cell::{Cell, RefCell};
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+use std::rc::Rc;
+use std::sync::Arc;
+
+/// mlua errors aren't Send (no `send` feature): carry them as text
+trait Lx<T> {
+    fn lx(self) -> Result<T>;
+}
+
+impl<T> Lx<T> for mlua::Result<T> {
+    fn lx(self) -> Result<T> {
+        self.map_err(|e| anyhow::anyhow!("{e}"))
+    }
+}
+
+pub const DT: f32 = 1.0 / 60.0;
+/// facing direction in mesh space (UE fighters face +Y in their mesh; root motion of a forward jab grows +Y)
+pub const FWD: Vec3 = Vec3::Y;
+/// instructions one frame may run before the sim calls it a runaway loop
+const BUDGET: u64 = 5_000_000;
+
+/// one montage the move played, with what the viewport needs to pose it
+pub struct Loaded {
+    pub key: String,
+    pub montage: Montage,
+    /// montage + clip notifies in montage time (with the project's timing edits)
+    pub notifies: Vec<Notify>,
+    pub clips: Vec<crate::Clip>,
+}
+
+impl Loaded {
+    fn name(&self) -> String {
+        crate::import::slug(&self.montage.path)
+    }
+    /// root bone translation (mesh space) at montage time t: (segment index, position); None when the clip
+    /// keys no root motion
+    pub fn root_at(&self, t: f32) -> Option<(usize, Vec3)> {
+        let i = self.clips.iter().position(|c| t >= c.seg.start_pos && t < c.seg.start_pos + c.seg.len())
+            .or(if self.clips.is_empty() { None } else { Some(self.clips.len() - 1) })?;
+        let c = &self.clips[i];
+        let (a, map) = c.anim.as_ref()?;
+        let tr = &a.tracks[map.first().copied().flatten()?];
+        if tr.pos.len() < 2 {
+            return None;
+        }
+        let ct = c.seg.clip_time(t.min(c.seg.start_pos + c.seg.len()));
+        Some((i, tr.sample_pos(ct * a.fps)?))
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Press {
+    /// the move's button pressed every frame (combo strings play through)
+    Mash,
+    None,
+    /// pressed on these sim frames (one-based)
+    At(Vec<u32>),
+}
+
+/// the inputs scripts branch on (DESIGN.md section 4)
+#[derive(Clone, Debug, PartialEq)]
+pub struct Opts {
+    pub ground: bool,
+    pub press: Press,
+    /// frames the move's button stays held (IsReleaseLawButton turns true after)
+    pub hold: u32,
+    pub hit: bool,
+    pub blocked: bool,
+    pub rising: bool,
+    /// opponent distance in cm, straight ahead (no dummy yet: it doesn't move)
+    pub target_dist: f32,
+    pub max_frames: u32,
+}
+
+impl Default for Opts {
+    fn default() -> Self {
+        Opts { ground: true, press: Press::Mash, hold: 0, hit: false, blocked: false, rising: false, target_dist: 200.0, max_frames: 600 }
+    }
+}
+
+impl Opts {
+    pub fn describe(&self) -> String {
+        let press = match &self.press {
+            Press::Mash => "mash".to_string(),
+            Press::None => "none".to_string(),
+            Press::At(v) => v.iter().map(|f| format!("f{f}")).collect::<Vec<_>>().join(","),
+        };
+        format!(
+            "{}, press {press}, hold {}f, {}{}, target {} cm",
+            if self.ground { "ground" } else { "air" },
+            self.hold,
+            if self.hit { "on hit" } else if self.blocked { "on block" } else { "whiff" },
+            if self.rising { ", Rising" } else { "" },
+            self.target_dist
+        )
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Fid {
+    Db,
+    Model,
+    Approx,
+    Stub,
+}
+
+impl Fid {
+    pub fn tag(self) -> &'static str {
+        match self {
+            Fid::Db => "db",
+            Fid::Model => "model",
+            Fid::Approx => "approx",
+            Fid::Stub => "stub",
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct Call {
+    pub fid: Fid,
+    pub count: u32,
+    pub first: u32,
+    pub ret: String,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct Frame {
+    /// one-based sim frame
+    pub n: u32,
+    /// index into Run::montages
+    pub anim: Option<usize>,
+    /// montage time at the start of the frame, and the frame's one-based number inside the montage
+    pub mt: f32,
+    pub mframe: u32,
+    /// montage seconds per game frame / DT (play rate x ANS_AnimSpeed x SetAnimationSpeed)
+    pub rate: f32,
+    pub step: Option<i32>,
+    /// AttackParam row the step reads (`<X>_Ground_<step+1>`)
+    pub row: String,
+    /// an ANS_AttackMelee window overlaps this frame
+    pub hit: bool,
+    /// notify windows (ANS_*) overlapping this frame
+    pub windows: Vec<String>,
+    /// what happened: Lua calls of interest, notifies fired
+    pub events: Vec<String>,
+    /// stub natives called this frame
+    pub stubs: Vec<String>,
+    pub pos: Vec3,
+    pub ground: bool,
+}
+
+pub struct Run {
+    pub attack: String,
+    pub opts: Opts,
+    pub frames: Vec<Frame>,
+    pub montages: Vec<Arc<Loaded>>,
+    pub calls: Vec<(String, Call)>,
+    pub log: Vec<String>,
+    pub errors: Vec<String>,
+    pub notes: Vec<String>,
+    pub end: String,
+}
+
+/// everything a run reads
+pub struct Setup {
+    pub pl: String,
+    pub attack: String,
+    /// script roots, highest priority first; each holds HeroGame/Content/Script/...
+    pub roots: Vec<PathBuf>,
+    /// a Deluxe clone: (clone PlNN, base PlNN); the clone's missing scripts come from the base
+    pub clone_of: Option<(String, String)>,
+    pub action_param: Value,
+    pub attack_param: Value,
+    pub table: BTreeMap<String, String>,
+    pub opts: Opts,
+}
+
+pub type Loader<'a> = dyn FnMut(&str) -> Result<Arc<Loaded>> + 'a;
+
+#[derive(Clone, Copy)]
+struct Ramp {
+    a: f32,
+    b: f32,
+    time: f32,
+    t0: f32,
+}
+
+impl Ramp {
+    fn at(&self, e: f32) -> f32 {
+        if self.time <= 0.0 {
+            self.b
+        } else {
+            self.a + (self.b - self.a) * ((e - self.t0) / self.time).clamp(0.0, 1.0)
+        }
+    }
+    fn same(&self, a: f32, b: f32, time: f32) -> bool {
+        self.a == a && self.b == b && self.time == time
+    }
+}
+
+struct St {
+    opts: Opts,
+    attack: String,
+    action_param: Value,
+    attack_param: Value,
+    table: BTreeMap<String, String>,
+    n: u32,
+    elapsed: f32,
+    /// montage keys -> loaded index; requests the loader must serve between ticks
+    want: Option<String>,
+    montages: Vec<Arc<Loaded>>,
+    keys: BTreeMap<String, usize>,
+    cur: Option<usize>,
+    mt: f32,
+    mframe: u32,
+    finished: bool,
+    anim_override: Option<f32>,
+    play_rate: f32,
+    // one-tick flags set by the previous frame's montage advance
+    change_section: bool,
+    turn_end: bool,
+    step: Option<i32>,
+    attack_count: i32,
+    pos: Vec3,
+    start: Vec3,
+    on_ground: bool,
+    h: Option<Ramp>,
+    v: Option<Ramp>,
+    pressed_pending: bool,
+    /// tracking speed of the current step (SetAttackSpeedHByDistance)
+    track_v: Option<f32>,
+    finish: Option<String>,
+    events: Vec<String>,
+    stubs_now: Vec<String>,
+    calls: BTreeMap<String, Call>,
+    log: Vec<String>,
+    errors: Vec<String>,
+    notes: Vec<String>,
+}
+
+impl St {
+    fn note_call(&mut self, name: &str, fid: Fid, ret: &str) {
+        let n = self.n;
+        let c = self.calls.entry(name.to_string()).or_insert(Call { fid, count: 0, first: n, ret: ret.to_string() });
+        c.count += 1;
+        if fid == Fid::Stub && !self.stubs_now.iter().any(|s| s == name) {
+            self.stubs_now.push(name.to_string());
+        }
+    }
+    fn note(&mut self, s: impl Into<String>) {
+        let s = s.into();
+        if !self.notes.contains(&s) {
+            self.notes.push(s);
+        }
+    }
+    fn dist(&self) -> f32 {
+        (self.start + FWD * self.opts.target_dist - self.pos).dot(FWD)
+    }
+    /// the move's current ActionAttackParam step (`<X>.地上[i]` / `<X>.空中[i]`)
+    fn aap_step(&self) -> Option<&Value> {
+        let s = self.step.unwrap_or(0).max(0) as usize;
+        let root = self.action_param.get(&self.attack)?;
+        let order = if self.opts.ground { ["地上", "空中"] } else { ["空中", "地上"] };
+        order.iter().find_map(|k| root.get(*k).and_then(|l| l.get(s)))
+    }
+    fn tracking(&self, key: &str) -> Option<&Value> {
+        self.aap_step()?.get("追従")?.get(key)
+    }
+    fn row(&self) -> String {
+        let Some(s) = self.step else { return String::new() };
+        let order = if self.opts.ground { ["Ground", "Air"] } else { ["Air", "Ground"] };
+        for g in order {
+            let k = format!("{}_{}_{}", self.attack, g, s + 1);
+            if self.attack_param.get(&k).is_some() {
+                return k;
+            }
+        }
+        format!("{}_{}_{} (no row)", self.attack, order[0], s + 1)
+    }
+    fn montage(&self) -> Option<&Arc<Loaded>> {
+        self.cur.map(|i| &self.montages[i])
+    }
+    /// montage seconds advanced per game frame
+    /// montage time one game frame after `self.mt`: real time runs at 60 fps and each ANS_AnimSpeed edge
+    /// changes the rate mid-frame (as the timeline's frame numbers do). A SetAnimationSpeed override holds until
+    /// the next ANS_AnimSpeed edge. Returns (time, the override ended)
+    fn next_mt(&self) -> (f32, bool) {
+        let Some(m) = self.montage() else { return (self.mt, false) };
+        let mo = &m.montage;
+        let (mut t, mut left, mut ov, mut ended) = (self.mt, DT, self.anim_override, false);
+        for _ in 0..32 {
+            let r = self.play_rate * ov.unwrap_or(mo.speed_at(t + 1e-6));
+            if r <= 0.0 {
+                break;
+            }
+            let edge = mo.speeds.iter().flat_map(|&(a, b, _)| [a, b]).filter(|&e| e > t + 1e-6).fold(f32::INFINITY, f32::min);
+            let need = (edge - t) / r;
+            if left <= need {
+                t += left * r;
+                break;
+            }
+            t = edge;
+            left -= need;
+            if ov.take().is_some() {
+                ended = true;
+            }
+        }
+        (t, ended)
+    }
+    fn button_pressed(&self) -> bool {
+        match &self.opts.press {
+            Press::Mash => true,
+            Press::None => false,
+            Press::At(v) => v.contains(&self.n),
+        }
+    }
+    /// a notify state is open when the script ticks: its begin fired during an earlier frame's anim advance
+    /// (the game ticks Lua, then advances the anim) and its end has not
+    fn window_open(&self, name: &str) -> bool {
+        let Some(m) = self.montage() else { return false };
+        let t = self.mt;
+        m.notifies.iter().any(|n| !n.removed && n.name == name && n.t <= t + 1e-6 && n.t + n.dur > t + 1e-6)
+    }
+}
+
+fn num(a: &[LV], i: usize) -> f32 {
+    match a.get(i) {
+        Some(LV::Integer(n)) => *n as f32,
+        Some(LV::Number(n)) => *n as f32,
+        Some(LV::String(s)) => s.to_string_lossy().trim().parse().unwrap_or(0.0),
+        Some(LV::Boolean(b)) => *b as i32 as f32,
+        _ => 0.0,
+    }
+}
+
+fn text(a: &[LV], i: usize) -> String {
+    match a.get(i) {
+        Some(LV::String(s)) => s.to_string_lossy(),
+        Some(LV::Integer(n)) => n.to_string(),
+        Some(LV::Number(n)) => n.to_string(),
+        Some(LV::Boolean(b)) => b.to_string(),
+        Some(LV::Nil) | None => "nil".into(),
+        Some(v) => v.type_name().to_string(),
+    }
+}
+
+fn args_text(a: &[LV]) -> String {
+    a.iter()
+        .enumerate()
+        .map(|(i, v)| match v {
+            LV::String(_) => format!("\"{}\"", text(a, i)),
+            _ => text(a, i),
+        })
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+/// what a stub returns: Is*/Check*/Can* -> false, Get* -> 0, else nothing
+fn stub_default(name: &str) -> LV {
+    // Lua treats 0 as true: flag-like getters (GetEnable*, GetIs*, ..) must default to false, not 0
+    let flag = |n: &str| ["Is", "Check", "Can", "Has", "Enable", "Disable", "Use"].iter().any(|p| n.starts_with(p));
+    if flag(name) || name.strip_prefix("Get").is_some_and(flag) {
+        LV::Boolean(false)
+    } else if name.starts_with("Get") {
+        LV::Number(0.0)
+    } else {
+        LV::Nil
+    }
+}
+
+fn lv_text(v: &LV) -> String {
+    match v {
+        LV::Nil => "nil".into(),
+        LV::Boolean(b) => b.to_string(),
+        LV::Number(n) => format!("{n}"),
+        LV::Integer(n) => n.to_string(),
+        LV::String(s) => format!("\"{}\"", s.to_string_lossy()),
+        v => v.type_name().into(),
+    }
+}
+
+/// a DB value by Lua path `Melee.地上[1].速度.垂直.初期速度`
+fn db_path<'a>(v: &'a Value, path: &str) -> Option<&'a Value> {
+    let mut cur = v;
+    for part in path.split('.') {
+        let (key, idx) = match part.find('[') {
+            Some(p) => (&part[..p], Some(&part[p..])),
+            None => (part, None),
+        };
+        if !key.is_empty() {
+            cur = cur.get(key)?;
+        }
+        if let Some(idx) = idx {
+            for i in idx.split('[').filter(|s| !s.is_empty()) {
+                cur = cur.get(i.trim_end_matches(']').parse::<usize>().ok()?)?;
+            }
+        }
+    }
+    Some(cur)
+}
+
+fn json_num(v: &Value) -> Option<f32> {
+    match v {
+        Value::Number(n) => n.as_f64().map(|x| x as f32),
+        Value::String(s) => s.trim().parse().ok().or(match s.as_str() {
+            "True" | "true" => Some(1.0),
+            "False" | "false" => Some(0.0),
+            _ => None,
+        }),
+        Value::Bool(b) => Some(*b as i32 as f32),
+        _ => None,
+    }
+}
+
+type Native = Box<dyn Fn(&Lua, &mut St, &[LV]) -> mlua::Result<LV>>;
+
+struct Api {
+    lua: Lua,
+    st: Rc<RefCell<St>>,
+}
+
+impl Api {
+    fn table(&self, name: &str) -> mlua::Result<Table> {
+        let g = self.lua.globals();
+        if let Ok(t) = g.raw_get::<Table>(name) {
+            return Ok(t);
+        }
+        let t = self.lua.create_table()?;
+        stub_meta(&self.lua, &t, name, &self.st)?;
+        g.raw_set(name, &t)?;
+        Ok(t)
+    }
+
+    fn def(&self, tname: &str, name: &str, fid: Fid, f: impl Fn(&Lua, &mut St, &[LV]) -> mlua::Result<LV> + 'static) -> mlua::Result<()> {
+        let t = self.table(tname)?;
+        let st = self.st.clone();
+        let full = if tname.is_empty() { name.to_string() } else { format!("{tname}.{name}") };
+        let f: Native = Box::new(f);
+        let func = self.lua.create_function(move |lua, args: MultiValue| {
+            let args: Vec<LV> = args.into_iter().collect();
+            let mut s = st.borrow_mut();
+            let r = f(lua, &mut s, &args)?;
+            let rt = lv_text(&r);
+            s.note_call(&full, fid, &rt);
+            Ok(r)
+        })?;
+        t.raw_set(name, func)
+    }
+
+    /// a function returning a fixed value
+    fn konst(&self, tname: &str, name: &str, fid: Fid, v: LV) -> mlua::Result<()> {
+        self.def(tname, name, fid, move |_, _, _| Ok(v.clone()))
+    }
+}
+
+/// unknown functions on an API table: logged stubs with a default return
+fn stub_meta(lua: &Lua, t: &Table, tname: &str, st: &Rc<RefCell<St>>) -> mlua::Result<()> {
+    let mt = lua.create_table()?;
+    let st = st.clone();
+    let tname = tname.to_string();
+    mt.raw_set(
+        "__index",
+        lua.create_function(move |lua, (t, k): (Table, String)| {
+            let full = format!("{tname}.{k}");
+            let st2 = st.clone();
+            let kk = k.clone();
+            let f = lua.create_function(move |_, args: MultiValue| {
+                let args: Vec<LV> = args.into_iter().collect();
+                let r = stub_default(&kk);
+                let mut s = st2.borrow_mut();
+                let rt = lv_text(&r);
+                s.note_call(&full, Fid::Stub, &rt);
+                let _ = args;
+                Ok(r)
+            })?;
+            t.raw_set(k, &f)?;
+            Ok(f)
+        })?,
+    )?;
+    t.set_metatable(Some(mt));
+    Ok(())
+}
+
+fn b(v: bool) -> LV {
+    LV::Boolean(v)
+}
+fn n(v: f32) -> LV {
+    LV::Number(v as f64)
+}
+
+/// the stand-in engine API
+fn install(api: &Api, setup: &Setup) -> mlua::Result<()> {
+    let lua = &api.lua;
+    let g = lua.globals();
+    // sandbox: nothing that touches files or the OS
+    for k in ["dofile", "loadfile", "load", "require", "collectgarbage"] {
+        g.raw_set(k, LV::Nil)?;
+    }
+    let pkg = lua.create_table()?;
+    pkg.raw_set("path", "")?;
+    pkg.raw_set("loaded", lua.create_table()?)?;
+    g.raw_set("package", pkg)?;
+    g.raw_set("str", lua.create_function(|lua, v: LV| -> mlua::Result<String> {
+        Ok(match v {
+            LV::String(s) => s.to_string_lossy(),
+            v => lua.globals().get::<mlua::Function>("tostring")?.call::<String>(v)?,
+        })
+    })?)?;
+    {
+        let st = api.st.clone();
+        g.raw_set("printf", lua.create_function(move |_, a: MultiValue| {
+            let a: Vec<LV> = a.into_iter().collect();
+            let mut s = st.borrow_mut();
+            if s.log.len() < 2000 {
+                let n = s.n;
+                s.log.push(format!("f{n} printf {}", args_text(&a)));
+            }
+            Ok(())
+        })?)?;
+    }
+    // undefined globals read as nil, as in the game; Pl<N><Name> class tables are fighters' native APIs: stubs
+    {
+        let st = api.st.clone();
+        let mt = lua.create_table()?;
+        mt.raw_set("__index", lua.create_function(move |lua, (_g, k): (Table, LV)| {
+            let LV::String(k) = k else { return Ok(LV::Nil) };
+            let k = k.to_string_lossy();
+            let is_class = k.starts_with("Pl") && k[2..].chars().next().is_some_and(|c| c.is_ascii_digit());
+            if is_class {
+                let t = lua.create_table()?;
+                stub_meta(lua, &t, &k, &st)?;
+                lua.globals().raw_set(k.as_str(), &t)?;
+                return Ok(LV::Table(t));
+            }
+            Ok(LV::Nil)
+        })?)?;
+        g.set_metatable(Some(mt));
+    }
+
+    let pl = setup.pl.clone();
+    let chara = format!("Character.Player.{pl}.");
+    api.konst("characterbase", "GetCharaScriptPath", Fid::Model, LV::String(lua.create_string(&chara)?))?;
+    api.konst("characterbase", "GetCommonScriptPath", Fid::Model, LV::String(lua.create_string("Character.Player.Common.")?))?;
+    api.konst("characterbase", "IsSidekick", Fid::Model, b(false))?;
+    api.def("characterbase", "EnsureMessage", Fid::Model, |_, s, a| {
+        let n = s.n;
+        s.errors.push(format!("f{n}: script error: {}", text(a, 0)));
+        Ok(LV::Nil)
+    })?;
+    api.konst("core", "GetContentRoot", Fid::Model, LV::String(lua.create_string("")?))?;
+    api.def("core", "Print", Fid::Model, |_, s, a| {
+        if s.log.len() < 2000 {
+            let n = s.n;
+            s.log.push(format!("f{n} {}", text(a, 0)));
+        }
+        Ok(LV::Nil)
+    })?;
+    api.def("action", "LogPrint", Fid::Model, |_, s, a| {
+        if s.log.len() < 2000 {
+            let n = s.n;
+            s.log.push(format!("f{n} {}", text(a, 0)));
+        }
+        Ok(LV::Nil)
+    })?;
+
+    // ---- the move: DB step and montage
+    api.def("Attack", "InitializeActionAttack", Fid::Model, |_, s, a| {
+        let i = num(a, 0) as i32;
+        s.step = Some(i);
+        s.attack_count += 1;
+        s.track_v = None;
+        let row = s.row();
+        s.events.push(format!("step {i} -> {row}"));
+        Ok(LV::Nil)
+    })?;
+    for (t, f) in [("Attack", "PlayAnimation"), ("animation", "PlaySimple"), ("animation", "PlayAnimationWithSpecifyBlendInTime")] {
+        api.def(t, f, Fid::Model, move |_, s, a| {
+            let id = text(a, 0);
+            let key = id.rsplit("::").next().unwrap_or(&id).to_string();
+            s.want = Some(key);
+            Ok(LV::Nil)
+        })?;
+    }
+    api.def("Attack", "GetChangeSection", Fid::Model, |_, s, _| Ok(b(s.change_section)))?;
+    api.def("Attack", "CheckTrackingChangeSection", Fid::Approx, |_, s, _| Ok(b(s.change_section)))?;
+    api.def("Attack", "IsTurnAnimEnd", Fid::Model, |_, s, _| Ok(b(s.turn_end || s.finished)))?;
+    api.def("animation", "IsFinished", Fid::Model, |_, s, _| Ok(b(s.finished || s.cur.is_none())))?;
+    api.def("animation", "SetAnimationSpeed", Fid::Approx, |_, s, a| {
+        let v = num(a, 0);
+        s.anim_override = Some(v);
+        s.events.push(format!("anim speed {v}"));
+        Ok(LV::Nil)
+    })?;
+    api.def("Attack", "SetAnimPlayRate", Fid::Approx, |_, s, a| {
+        s.play_rate = num(a, 0);
+        let r = s.play_rate;
+        s.events.push(format!("play rate {r}"));
+        Ok(LV::Nil)
+    })?;
+    api.def("Attack", "GetBeginOnGround", Fid::Model, |_, s, _| Ok(b(s.opts.ground)))?;
+    api.def("Attack", "GetAttackCount", Fid::Approx, |_, s, _| Ok(n(s.attack_count as f32)))?;
+    for f in ["GetAttackParamAsFloat", "GetAttackParamAsInt"] {
+        let int = f.ends_with("Int");
+        api.def("Attack", f, Fid::Db, move |_, s, a| {
+            let p = text(a, 0);
+            let v = db_path(&s.action_param, &p).or_else(|| db_path(&s.attack_param, &p)).and_then(json_num);
+            if v.is_none() {
+                s.note(format!("DB path not found, read as 0: {p}"));
+            }
+            let v = v.unwrap_or(0.0);
+            Ok(if int { LV::Integer(v as i64) } else { n(v) })
+        })?;
+    }
+    api.def("action", "SetFinishAndShiftAction", Fid::Model, |_, s, a| {
+        if s.finish.is_none() {
+            s.finish = Some(text(a, 0));
+        }
+        Ok(LV::Nil)
+    })?;
+    api.def("action", "GetPastTimeAfterTick", Fid::Model, |_, s, _| Ok(n(s.elapsed + DT)))?;
+    api.def("action", "GetPastTimeBeforeTick", Fid::Model, |_, s, _| Ok(n(s.elapsed)))?;
+
+    // ---- inputs (the toggles)
+    for f in ["CheckAnimChangeCustomizeCommand", "CheckAnimChangeCommand"] {
+        api.def("Attack", f, Fid::Approx, |_, s, _| {
+            if s.button_pressed() {
+                s.pressed_pending = true;
+            }
+            let ok = s.pressed_pending && s.window_open("ANS_ShiftChangeAnimation");
+            if ok {
+                s.pressed_pending = false;
+                s.events.push("combo input taken (ANS_ShiftChangeAnimation open)".into());
+            }
+            Ok(b(ok))
+        })?;
+    }
+    api.def("Attack", "CheckPushCommand", Fid::Approx, |_, s, _| Ok(b(s.button_pressed())))?;
+    for f in ["IsReleaseLawButton", "IsReleaseHold"] {
+        api.def("Attack", f, Fid::Approx, |_, s, _| Ok(b(s.n > s.opts.hold)))?;
+    }
+    api.def("Awaking", "IsAwaking", Fid::Model, |_, s, _| Ok(b(s.opts.rising)))?;
+    api.def("state", "IsHitMyAttack", Fid::Approx, |_, s, _| Ok(b(s.opts.hit && s.attack_count > 0)))?;
+    api.def("state", "IsBlockedMyAttack", Fid::Approx, |_, s, _| Ok(b(s.opts.blocked && s.attack_count > 0)))?;
+    api.konst("state", "IsHitSlow", Fid::Approx, b(false))?;
+    api.def("Attack", "CheckPrevAttackHit", Fid::Approx, |_, s, _| Ok(b(s.opts.hit && s.attack_count > 1)))?;
+
+    // ---- facing: fixed toward the target straight ahead (no turning in phase 1)
+    for (t, f) in [
+        ("character", "GetAdjustTargetDirection"),
+        ("character", "GetTargetDirection"),
+        ("character", "GetForwardDirection"),
+        ("action", "GetMoveDirection"),
+        ("Attack", "GetLastTurnDirection"),
+        ("Attack", "GetInitialTurnDirection"),
+        ("character", "GetAngleUpToTargetDirection"),
+    ] {
+        api.konst(t, f, Fid::Approx, n(0.0))?;
+    }
+    api.konst("action", "UpdateTurnToDirection", Fid::Approx, b(true))?;
+    // the target is straight ahead, so there is never a turn to wait for
+    api.konst("Attack", "GetEnableWaitTurnUp", Fid::Approx, b(false))?;
+    api.konst("Attack", "GetViewingAngle", Fid::Approx, n(180.0))?;
+    api.konst("Attack", "GetTurnRate", Fid::Approx, n(1.0))?;
+    for (t, f) in [("Attack", "SetInitialTurnDirection"), ("Attack", "SetLastTurnDirection"), ("Attack", "UpdateMoveDirection"), ("action", "SetTurnToDirection"), ("action", "SetMoveDirection")] {
+        api.konst(t, f, Fid::Approx, LV::Nil)?;
+    }
+
+    // ---- distance, tracking (ActionAttackParam 追従)
+    for f in ["GetAdjustTargetDistance", "GetTargetDistance", "GetAdjustTargetDistanceAtGroundState"] {
+        api.def("character", f, Fid::Approx, |_, s, _| Ok(n(s.dist())))?;
+    }
+    api.def("character", "GetGroundDistance", Fid::Approx, |_, s, _| Ok(n(s.pos.z.max(0.0))))?;
+    for (f, key) in [
+        ("GetTrackingInitialSpeedV", "初期速度（垂直）"),
+        ("GetTrackingLastSpeedV", "最終速度（垂直）"),
+        ("GetTrackingGravity", "重力"),
+        ("GetTrackingTimeV", "速度変化時間（垂直）"),
+        ("GetTrackingTimeH", "移動時間（水平）"),
+        ("GetTrackingMaxDistance", "最大距離"),
+        ("GetTrackingStopDistance", "停止距離"),
+        ("GetMinimumTrackingTime", "最低追従時間"),
+    ] {
+        api.def("Attack", f, Fid::Db, move |_, s, _| Ok(n(s.tracking(key).and_then(json_num).unwrap_or(0.0))))?;
+    }
+    for (f, key) in [
+        ("IsTrackingEnableOutOfRange", "追従範囲外でも移動はさせる"),
+        ("IsTrackingEnableStartWaitTime", "追従開始時に待ち時間を作るか"),
+        ("GetDisableCheckPrevAttackHit", "攻撃がヒットしなくても追従する"),
+    ] {
+        api.def("Attack", f, Fid::Db, move |_, s, _| Ok(b(s.tracking(key).and_then(json_num).unwrap_or(0.0) != 0.0)))?;
+    }
+    api.def("Attack", "CheckTrackingStart", Fid::Approx, |_, s, _| {
+        let max = s.tracking("最大距離").and_then(json_num).unwrap_or(0.0);
+        Ok(b(s.dist() <= max))
+    })?;
+    api.def("Attack", "SetAttackSpeedHByDistance", Fid::Approx, |_, s, a| {
+        // cover (distance - stop distance) in `time`, capped by 最大速度（水平） when it is set
+        // the speed is set once per step from the distance left, then held until the stop distance
+        let (time, stop) = (num(a, 0), num(a, 2));
+        let left = (s.dist() - stop).max(0.0);
+        if left <= 0.5 {
+            s.h = None;
+            return Ok(b(true));
+        }
+        if s.track_v.is_none() {
+            let mut v = if time > 0.0 { left / time } else { 0.0 };
+            let cap = s.tracking("最大速度（水平）").and_then(json_num).unwrap_or(0.0);
+            if cap > 0.0 {
+                v = v.min(cap);
+            }
+            s.track_v = Some(v);
+        }
+        let (v, e) = (s.track_v.unwrap_or(0.0), s.elapsed);
+        s.h = Some(Ramp { a: v, b: v, time: 0.0, t0: e });
+        Ok(b(false))
+    })?;
+    api.def("Attack", "CheckTrackingFinish", Fid::Approx, |_, s, a| {
+        let (enable, min) = (num(a, 2), num(a, 3));
+        let stop = s.tracking("停止距離").and_then(json_num).unwrap_or(0.0);
+        let done = (enable <= 0.0 || s.dist() <= stop + 0.5) && min <= 0.0;
+        if done {
+            s.h = None;
+        }
+        Ok(b(done))
+    })?;
+
+    // ---- movement
+    api.def("Attack", "SetAttackSpeedHBySpeed", Fid::Approx, |_, s, a| {
+        let (x, y, t) = (num(a, 0), num(a, 1), num(a, 2));
+        if !s.h.is_some_and(|r| r.same(x, y, t)) {
+            let e = s.elapsed;
+            s.h = Some(Ramp { a: x, b: y, time: t, t0: e });
+        }
+        Ok(LV::Nil)
+    })?;
+    api.def("Attack", "SetAttackSpeedV", Fid::Approx, |_, s, a| {
+        // (initial, last, gravity, gravity, ?, ?, time): the gravity arguments are not modelled
+        let (x, y, t) = (num(a, 0), num(a, 1), num(a, 6));
+        if !s.v.is_some_and(|r| r.same(x, y, t)) {
+            let e = s.elapsed;
+            s.v = Some(Ramp { a: x, b: y, time: t, t0: e });
+            if x != 0.0 || y != 0.0 {
+                s.on_ground = false;
+            }
+        }
+        Ok(LV::Nil)
+    })?;
+    for f in ["ClearAllSpeeds", "ClearSpeed"] {
+        api.def("move", f, Fid::Approx, |_, s, _| {
+            s.h = None;
+            s.v = None;
+            Ok(LV::Nil)
+        })?;
+    }
+    api.def("move", "SetSpeedH", Fid::Approx, |_, s, a| {
+        let v = num(a, 0);
+        let e = s.elapsed;
+        s.h = if v == 0.0 { None } else { Some(Ramp { a: v, b: v, time: 0.0, t0: e }) };
+        Ok(LV::Nil)
+    })?;
+    api.def("move", "SetSpeedV", Fid::Approx, |_, s, a| {
+        let v = num(a, 0);
+        let e = s.elapsed;
+        s.v = if v == 0.0 { None } else { Some(Ramp { a: v, b: v, time: 0.0, t0: e }) };
+        Ok(LV::Nil)
+    })?;
+    api.def("move", "IsTouchGround", Fid::Approx, |_, s, _| Ok(b(s.on_ground)))?;
+    api.def("state", "IsOnGround", Fid::Approx, |_, s, _| Ok(b(s.on_ground)))?;
+    api.def("state", "SetGroundState", Fid::Approx, |_, s, _| {
+        s.on_ground = true;
+        s.pos.z = 0.0;
+        s.v = None;
+        s.events.push("ground state".into());
+        Ok(LV::Nil)
+    })?;
+    api.def("state", "SetAirialState", Fid::Approx, |_, s, _| {
+        s.on_ground = false;
+        s.events.push("air state".into());
+        Ok(LV::Nil)
+    })?;
+
+    // ---- markers for the timeline
+    api.def("Projectile", "ReserveProjectileGenerate", Fid::Model, |_, s, a| {
+        let i = num(a, 0) as usize;
+        let name = s.aap_step().and_then(|v| v.get("弾")).and_then(|l| l.get(i)).and_then(|e| e.get("弾名")).and_then(|v| v.as_str()).map(String::from);
+        s.events.push(format!("projectile {i}{}", name.map(|x| format!(" ({x})")).unwrap_or_default()));
+        Ok(LV::Nil)
+    })?;
+    for f in [
+        "SetHitAttackCancel",
+        "SetDefaultAttackCancel",
+        "SetHitCustomizeAttackCancel",
+        "SetDefaultCustomizeAttackCancel",
+        "SetNotBlockedAttackCancel",
+        "SetEnableActionToShift",
+    ] {
+        api.def("action", f, Fid::Model, move |_, s, a| {
+            s.events.push(format!("{f}({})", args_text(a)));
+            Ok(LV::Nil)
+        })?;
+    }
+    api.def("Attack", "SetAttack", Fid::Model, |_, s, a| {
+        s.events.push(format!("SetAttack({}): switching moves is not simulated", args_text(a)));
+        s.note("Attack.SetAttack switches to another move: the sim stays in this one");
+        Ok(LV::Nil)
+    })?;
+    for (t, f) in [("state", "SetInvincible"), ("state", "ClearInvincible"), ("state", "SetSuperArmorForAttack"), ("state", "SetCounterState")] {
+        api.def(t, f, Fid::Model, move |_, s, a| {
+            s.events.push(format!("{t}.{f}({})", args_text(a)));
+            Ok(LV::Nil)
+        })?;
+    }
+    // make sure the tables a script may nil-check exist (their unknown functions are stubs)
+    for t in ["Attack", "action", "state", "character", "move", "animation", "command", "Awaking", "Projectile", "UseAttack", "ParkourEffect"] {
+        api.table(t)?;
+    }
+    // doscript: run a game script by module name from the cache (nothing else is readable)
+    {
+        let roots = setup.roots.clone();
+        let clone_of = setup.clone_of.clone();
+        let st = api.st.clone();
+        g.raw_set(
+            "doscript",
+            lua.create_function(move |lua, m: String| {
+                match resolve(&roots, clone_of.as_ref(), &m) {
+                    Some(p) => {
+                        let src = std::fs::read(&p).map_err(mlua::Error::external)?;
+                        let src = String::from_utf8_lossy(&src);
+                        let src = src.trim_start_matches('\u{feff}');
+                        if let Err(e) = lua.load(src).set_name(format!("@{m}")).exec() {
+                            st.borrow_mut().errors.push(format!("load {m}: {e}"));
+                        }
+                    }
+                    None => st.borrow_mut().note(format!("doscript: no file for {m} (the game would show a load error)")),
+                }
+                Ok(())
+            })?,
+        )?;
+    }
+    Ok(())
+}
+
+/// module name -> cached file
+pub fn resolve(roots: &[PathBuf], clone_of: Option<&(String, String)>, m: &str) -> Option<PathBuf> {
+    let rel = format!("{}/Script/{}.lua", crate::import::C, m.replace('.', "/"));
+    let mut cands = vec![rel.clone()];
+    if let Some((c, base)) = clone_of {
+        let from = format!("/Player/{c}/");
+        if rel.contains(&from) {
+            cands.push(rel.replace(&from, &format!("/Player/{base}/")));
+        }
+    }
+    cands.iter().find_map(|r| roots.iter().map(|d| d.join(r)).find(|p| p.is_file()))
+}
+
+/// run the move until its action ends, its script stops, or `opts.max_frames`
+pub fn run(setup: &Setup, loader: &mut Loader) -> Result<Run> {
+    let lua = Lua::new_with(StdLib::COROUTINE | StdLib::TABLE | StdLib::STRING | StdLib::MATH | StdLib::UTF8, LuaOptions::new()).lx()?;
+    lua.set_memory_limit(512 << 20).lx()?;
+    let budget = Rc::new(Cell::new(0u64));
+    {
+        let budget = budget.clone();
+        lua.set_hook(HookTriggers::new().every_nth_instruction(1000), move |_, _| {
+            budget.set(budget.get() + 1000);
+            if budget.get() > BUDGET {
+                return Err(mlua::Error::runtime(format!("runaway: over {BUDGET} instructions in one frame")));
+            }
+            Ok(VmState::Continue)
+        });
+    }
+    let st = Rc::new(RefCell::new(St {
+        opts: setup.opts.clone(),
+        attack: setup.attack.clone(),
+        action_param: setup.action_param.clone(),
+        attack_param: setup.attack_param.clone(),
+        table: setup.table.clone(),
+        n: 0,
+        elapsed: 0.0,
+        want: None,
+        montages: Vec::new(),
+        keys: BTreeMap::new(),
+        cur: None,
+        mt: 0.0,
+        mframe: 0,
+        finished: false,
+        anim_override: None,
+        play_rate: 1.0,
+        change_section: false,
+        turn_end: false,
+        step: None,
+        attack_count: 0,
+        pos: Vec3::ZERO,
+        start: Vec3::ZERO,
+        on_ground: setup.opts.ground,
+        h: None,
+        v: None,
+        pressed_pending: false,
+        track_v: None,
+        finish: None,
+        events: Vec::new(),
+        stubs_now: Vec::new(),
+        calls: BTreeMap::new(),
+        log: Vec::new(),
+        errors: Vec::new(),
+        notes: Vec::new(),
+    }));
+    if !setup.opts.ground {
+        st.borrow_mut().pos.z = 300.0;
+        st.borrow_mut().note("air start: 300 cm up, no gravity (fall speed is unmeasured)");
+    }
+    let api = Api { lua, st: st.clone() };
+    install(&api, setup).lx()?;
+    let lua = &api.lua;
+    let g = lua.globals();
+    let doscript: mlua::Function = g.raw_get("doscript").lx()?;
+    let x = &setup.attack;
+    // load like the game: Common Initial, the fighter's Initial (its attack scripts, then CallBattleSetting)
+    let pl = &setup.pl;
+    for m in [
+        "Character.Player.Common.Initial".to_string(),
+        format!("Character.Player.{pl}.Initial"),
+        "Character.Player.Common.Battle.Initial".to_string(),
+        format!("Character.Player.{pl}.Battle.Initial"),
+    ] {
+        if resolve(&setup.roots, setup.clone_of.as_ref(), &m).is_none() {
+            st.borrow_mut().note(format!("{m} not in the cache"));
+        }
+        budget.set(0);
+        doscript.call::<()>(m).lx()?;
+    }
+    let begin = format!("OnBeginFunction_ActionAttack{x}");
+    if g.raw_get::<LV>(begin.as_str()).lx()?.is_nil() {
+        let m = format!("Character.Player.{}.Battle.Action.Attack.ActionAttack{x}", setup.pl);
+        st.borrow_mut().note(format!("the fighter's Initial.lua doesn't load ActionAttack{x}: loaded it directly"));
+        doscript.call::<()>(m).lx()?;
+    }
+    if g.raw_get::<LV>("Tick_ActionScript").lx()?.is_nil() {
+        bail!("Tick_ActionScript is not defined: Common/Battle/Action/ActionCommon.lua didn't load (see the import log)");
+    }
+    let begin_f: mlua::Function = match g.raw_get::<LV>(begin.as_str()).lx()? {
+        LV::Function(f) => f,
+        _ => bail!("{begin} is not defined: no Lua for {x}"),
+    };
+    if let LV::Function(f) = g.raw_get::<LV>(format!("LoadJsonParam_ActionAttack{x}").as_str()).lx()? {
+        budget.set(0);
+        f.call::<()>(()).lx()?;
+    }
+    // know when the game's scheduler runs out of coroutines
+    let ended = Rc::new(Cell::new(false));
+    {
+        let ended = ended.clone();
+        let orig: LV = g.raw_get("Terminate_ActionScript").lx()?;
+        g.raw_set(
+            "Terminate_ActionScript",
+            lua.create_function(move |_, a: MultiValue| {
+                ended.set(true);
+                if let LV::Function(f) = &orig {
+                    f.call::<()>(a)?;
+                }
+                Ok(())
+            }).lx()?,
+        ).lx()?;
+    }
+    let tick: mlua::Function = g.raw_get("Tick_ActionScript").lx()?;
+    let prj_cb = format!("SetReserveProjectileGenerate_ActionAttack{x}");
+    let mut frames = Vec::new();
+    let mut end = String::new();
+    st.borrow_mut().calls.clear();
+    for fr in 1..=setup.opts.max_frames {
+        {
+            let mut s = st.borrow_mut();
+            s.n = fr;
+            s.events.clear();
+            s.stubs_now.clear();
+        }
+        budget.set(0);
+        let r = if fr == 1 { begin_f.call::<()>(()).and_then(|_| tick.call::<()>(())) } else { tick.call::<()>(()) };
+        if let Err(e) = r {
+            st.borrow_mut().errors.push(format!("f{fr}: {e}"));
+            end = format!("script error on frame {fr}");
+        }
+        // montage requests made during the tick (the last PlayAnimation of the frame wins)
+        let want = st.borrow_mut().want.take();
+        if let Some(key) = want {
+            let have = st.borrow().keys.get(&key).copied();
+            let idx = match have {
+                Some(i) => Some(i),
+                None if !st.borrow().table.contains_key(&key) => {
+                    st.borrow_mut().note(format!("anim {key}: not in the fighter's anim table (resolved natively by the game; not simulated)"));
+                    None
+                }
+                None => match loader(&key) {
+                    Ok(l) => {
+                        let mut s = st.borrow_mut();
+                        s.montages.push(l);
+                        let i = s.montages.len() - 1;
+                        s.keys.insert(key.clone(), i);
+                        Some(i)
+                    }
+                    Err(e) => {
+                        st.borrow_mut().errors.push(format!("anim {key}: {e:#}"));
+                        None
+                    }
+                },
+            };
+            let mut s = st.borrow_mut();
+            let nm = idx.map(|i| s.montages[i].name()).unwrap_or_else(|| format!("({key})"));
+            s.events.push(format!("play {nm}"));
+            s.cur = idx;
+            s.mt = 0.0;
+            s.mframe = 0;
+            s.finished = false;
+            s.anim_override = None;
+        }
+        let mut s = st.borrow_mut();
+        s.change_section = false;
+        s.turn_end = false;
+        if s.cur.is_some() {
+            s.mframe += 1;
+        }
+        // effective montage seconds per game frame / DT (ANS_AnimSpeed, overrides and play rate)
+        let rate = (s.next_mt().0 - s.mt) / DT;
+        let mut f = Frame {
+            n: fr,
+            anim: s.cur,
+            mt: s.mt,
+            mframe: s.mframe,
+            rate,
+            step: s.step,
+            row: s.row(),
+            pos: s.pos,
+            ground: s.on_ground,
+            ..Default::default()
+        };
+        if let Some(m) = s.montage() {
+            let (a, bb) = (s.mt, s.next_mt().0.max(s.mt + 1e-5));
+            for n in m.notifies.iter().filter(|n| !n.removed && n.dur > 0.0 && n.t < bb && n.t + n.dur > a) {
+                let w = if n.name == "ANS_AnimSpeed" {
+                    format!("AnimSpeed x{}", n.props.get("Speed").and_then(|v| v.as_f64()).map(|v| v.to_string()).unwrap_or("?".into()))
+                } else {
+                    n.name.trim_start_matches("ANS_").to_string()
+                };
+                if n.name.starts_with("ANS_AttackMelee") {
+                    f.hit = true;
+                }
+                if !f.windows.contains(&w) {
+                    f.windows.push(w);
+                }
+            }
+        }
+        let finish = s.finish.clone();
+        if let Some(a) = &finish {
+            s.events.push(format!("action ends: shift to {a}"));
+        }
+        f.events = std::mem::take(&mut s.events);
+        f.stubs = std::mem::take(&mut s.stubs_now);
+        frames.push(f);
+        if let Some(a) = finish {
+            end = format!("frame {fr}: action.SetFinishAndShiftAction({a})");
+            drop(s);
+            if let LV::Function(f) = g.raw_get::<LV>(format!("OnEndFunction_ActionAttack{x}").as_str()).lx()? {
+                budget.set(0);
+                let _ = f.call::<()>(());
+            }
+            break;
+        }
+        if !end.is_empty() {
+            break;
+        }
+        if ended.get() {
+            end = format!("frame {fr}: the move's coroutine ended without shifting action");
+            break;
+        }
+        // physics: Lua speeds (cm/s) + root motion
+        let e = s.elapsed;
+        let vh = s.h.map(|r| r.at(e)).unwrap_or(0.0);
+        let vz = s.v.map(|r| r.at(e)).unwrap_or(0.0);
+        let mut d = FWD * vh * DT + Vec3::Z * vz * DT;
+        let (mt0, (mt1, ov_ended)) = (s.mt, s.next_mt());
+        if let Some(m) = s.montage() {
+            if let (Some((i0, p0)), Some((i1, p1))) = (m.root_at(mt0), m.root_at(mt1.min(m.montage.length))) {
+                if i0 == i1 {
+                    d += p1 - p0;
+                }
+            }
+        }
+        s.pos += d;
+        if s.pos.z <= 0.0 && vz <= 0.0 && !s.on_ground && s.v.is_some() {
+            s.pos.z = 0.0;
+            s.on_ground = true;
+        }
+        s.elapsed += DT;
+        // montage advance: notifies in [mt0, mt1) fire for the next tick
+        let mut fire_prj = 0;
+        if let Some(m) = s.montage().cloned() {
+            let len = m.montage.length;
+            let mut to = mt1;
+            let mut jump: Option<(f32, f32)> = None;
+            // a section whose next section is not the one after it in time: jump there
+            let mut secs: Vec<&(String, f32, String)> = m.montage.sections.iter().collect();
+            secs.sort_by(|a, b| a.1.total_cmp(&b.1));
+            if let Some(i) = secs.iter().rposition(|x| x.1 <= mt0 + 1e-6) {
+                let send = secs.get(i + 1).map(|x| x.1).unwrap_or(len);
+                let next = &secs[i].2;
+                if mt1 >= send && send < len && !next.is_empty() && next != "None" {
+                    if let Some(j) = secs.iter().position(|x| &x.0 == next) {
+                        if j != i + 1 {
+                            jump = Some((send, secs[j].1 + (mt1 - send)));
+                            to = send;
+                        }
+                    }
+                } else if mt1 >= send && send < len && (next.is_empty() || next == "None") {
+                    s.note("a montage section with no next section plays on into the next one in time (unmeasured)");
+                }
+            }
+            let mut fired: Vec<String> = Vec::new();
+            let mut fire = |from: f32, to: f32, last: bool| {
+                for n in m.notifies.iter().filter(|n| !n.removed) {
+                    let hit = (n.t >= from && n.t < to) || (last && n.t >= from && n.t <= to + 1e-6);
+                    if hit {
+                        fired.push(n.name.clone());
+                    }
+                }
+            };
+            let last = to >= len && mt0 < len;
+            fire(mt0, to.min(len), last);
+            let mut new_mt = to.min(len);
+            if let Some((_, dest)) = jump {
+                s.events.push(String::new());
+                fire(dest - (mt1 - to.min(len)), dest, false);
+                new_mt = dest;
+            }
+            let mut evs = Vec::new();
+            for name in &fired {
+                match name.as_str() {
+                    "AN_ChangeSection" => s.change_section = true,
+                    "AN_TurnAnimEnd" => s.turn_end = true,
+                    "AN_AnimEnd" => s.finished = true,
+                    "AN_ReserveProjectileGenerate" => fire_prj += 1,
+                    _ => {}
+                }
+                if name.starts_with("AN_") || name.starts_with("ANS_") {
+                    evs.push(name.clone());
+                }
+            }
+            s.events.retain(|e| !e.is_empty());
+            // AnimSpeed edges end a SetAnimationSpeed override
+            if ov_ended {
+                s.anim_override = None;
+            }
+            if new_mt >= len {
+                new_mt = len;
+                s.finished = true;
+            }
+            s.mt = new_mt;
+            // shown on the frame the notify passed
+            if let Some(f) = frames.last_mut() {
+                for e in evs {
+                    f.events.push(format!("notify {e}"));
+                }
+            }
+        }
+        drop(s);
+        for _ in 0..fire_prj {
+            if let LV::Function(f) = g.raw_get::<LV>(prj_cb.as_str()).lx()? {
+                budget.set(0);
+                if let Err(e) = f.call::<()>(()) {
+                    st.borrow_mut().errors.push(format!("f{fr}: {prj_cb}: {e}"));
+                }
+                // calls made by the callback belong to this frame
+                let mut s = st.borrow_mut();
+                let ev = std::mem::take(&mut s.events);
+                let stubs = std::mem::take(&mut s.stubs_now);
+                if let Some(f) = frames.last_mut() {
+                    f.events.extend(ev);
+                    f.stubs.extend(stubs);
+                }
+            }
+        }
+    }
+    if end.is_empty() {
+        end = format!("stopped at the frame cap ({})", setup.opts.max_frames);
+    }
+    let s = st.borrow();
+    let mut calls: Vec<(String, Call)> = s.calls.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
+    calls.sort_by(|a, b| b.1.fid.cmp(&a.1.fid).then(a.1.first.cmp(&b.1.first)).then(a.0.cmp(&b.0)));
+    Ok(Run {
+        attack: setup.attack.clone(),
+        opts: setup.opts.clone(),
+        frames,
+        montages: s.montages.clone(),
+        calls,
+        log: s.log.clone(),
+        errors: s.errors.clone(),
+        notes: s.notes.clone(),
+        end,
+    })
+}
+
+impl Run {
+    pub fn montage_name(&self, f: &Frame) -> String {
+        f.anim.map(|i| self.montages[i].name()).unwrap_or_else(|| "-".into())
+    }
+
+    /// hit windows as (step, row, montage, first sim frame, last sim frame, first/last montage frame)
+    pub fn hit_spans(&self) -> Vec<(Option<i32>, String, String, u32, u32, u32, u32)> {
+        let mut out: Vec<(Option<i32>, String, String, u32, u32, u32, u32)> = Vec::new();
+        let mut prev = false;
+        for f in &self.frames {
+            if f.hit {
+                let m = self.montage_name(f);
+                match out.last_mut() {
+                    Some(l) if prev && l.2 == m && l.0 == f.step => {
+                        l.4 = f.n;
+                        l.6 = f.mframe;
+                    }
+                    _ => out.push((f.step, f.row.clone(), m, f.n, f.n, f.mframe, f.mframe)),
+                }
+            }
+            prev = f.hit;
+        }
+        out
+    }
+
+    /// the whole run as text (the `--sim` output)
+    pub fn text(&self, pl: &str) -> String {
+        use std::fmt::Write;
+        let mut o = String::new();
+        let _ = writeln!(o, "sim {pl} {}  ({})", self.attack, self.opts.describe());
+        let _ = writeln!(o, "  frame  montage                      mf  mtime   rate  step row                  hit  pos y/z        windows | events");
+        for f in &self.frames {
+            let mut tail = f.windows.join(",");
+            if !f.events.is_empty() {
+                tail = format!("{tail} | {}", f.events.join("; "));
+            }
+            if !f.stubs.is_empty() {
+                tail = format!("{tail} | stubs: {}", f.stubs.len());
+            }
+            let _ = writeln!(
+                o,
+                "  {:5}  {:28} {:3}  {:.4}  {:4.2}  {:4} {:20} {:3}  {:6.1} {:5.1}  {}",
+                f.n,
+                self.montage_name(f),
+                f.mframe,
+                f.mt,
+                f.rate,
+                f.step.map(|s| s.to_string()).unwrap_or("-".into()),
+                f.row,
+                if f.hit { "HIT" } else { "" },
+                f.pos.dot(FWD),
+                f.pos.z,
+                tail
+            );
+        }
+        let _ = writeln!(o, "end: {}", self.end);
+        let _ = writeln!(o, "montages:");
+        for (i, m) in self.montages.iter().enumerate() {
+            let fs: Vec<u32> = self.frames.iter().filter(|f| f.anim == Some(i)).map(|f| f.n).collect();
+            if let (Some(a), Some(b)) = (fs.first(), fs.last()) {
+                let _ = writeln!(o, "  {:28} anim {:28} sim f{a}-f{b} ({} frames)", m.name(), m.key, fs.len());
+            }
+        }
+        let _ = writeln!(o, "hit windows:");
+        for (step, row, m, a, b, ma, mb) in self.hit_spans() {
+            let _ = writeln!(o, "  step {} {row}: sim f{a}-f{b}, {m} f{ma}-f{mb}", step.map(|s| s.to_string()).unwrap_or("-".into()));
+        }
+        let _ = writeln!(o, "natives called (db = reads the DB, model = known behaviour, approx = our model, not measured, stub = unknown: default return):");
+        for (name, c) in &self.calls {
+            let _ = writeln!(o, "  {:6} {:48} x{:<5} from f{:<4} -> {}", c.fid.tag(), name, c.count, c.first, c.ret);
+        }
+        for n in &self.notes {
+            let _ = writeln!(o, "note: {n}");
+        }
+        for e in &self.errors {
+            let _ = writeln!(o, "error: {e}");
+        }
+        o
+    }
+}
