@@ -240,6 +240,69 @@ Still to do in phase 2:
 - ActionAttackParam / CustomizeAttackParam panels.
 - Port dbedit/pakbuild into the app so export needs no Python.
 
+## 9d. Training stage: the editor mimics the game (planned 2026-12-14)
+
+The user wants to craft movesets without leaning on agents, and to test them
+**in the editor, not in the game**. So Studio gets a training stage. It is a
+fighter and a dummy on a flat floor, running the move the way the game would.
+Loading the real game becomes a rare last check, not the edit loop.
+
+### Layers
+
+1. **Run the move.** The move's Lua runs as a coroutine in a sandboxed VM (the
+   phase-3 VM, see section 4). The Lua picks the AttackParam step and the montage.
+   Montage notifies drive the hit windows, cancel windows, ANS_AnimSpeed and
+   projectile spawns. Root motion and ActionAttackParam tracking apply too. All of
+   it steps at 60 fps with pause, single-frame step and scrub.
+2. **Dummy.** Hitboxes are tested against the dummy's hurtboxes, and the dummy is
+   either hit or blocking. DamageParam drives the result: hit stop
+   (Group_HitSlow), hitstun (AdditionalFrame), knockback (DamagePower,
+   Group_Direction, GravityRate), launch, bury, guard break and combo scaling
+   (ComboPower). The dummy plays the real reaction animations (dm*). Dummy
+   options: stand, crouch, air, guard, tech or no tech.
+3. **Projectiles.** Prj files drive speed, homing, acceleration, lifetime,
+   collision and death conditions. Projectiles spawn from the montage or Lua
+   frame and hit the dummy like any other hitbox.
+4. **Inputs and combos.** You can type or record an input string ("5A 5A 5A >
+   2B > special"), then replay it. Cancel windows decide whether each link comes
+   out. Live readout: startup, active and recovery frames, on-hit and on-block
+   advantage, combo damage after scaling.
+5. **Effects.** These come from the phase-4 renderer when it lands; until then,
+   effect notifies show as markers.
+
+### Matching the game: measure, don't guess
+
+The hit rules (knockback curve, hitstun, hit stop, scaling, gravity, guard
+break) are native code, and nobody has their formulas (see
+research/commands-and-attacks.md). So they are **measured once from the real
+game with AJBot**. AJBot hooks the game (TCP 47380) and drives a virtual pad.
+It runs scripted scenarios on a training dummy: each DamagePower and Direction
+bucket, grounded and airborne, at several combo counts. It records frame-by-frame
+positions, states and timers. The results are stored as tables in the repo
+(numbers only, no game files), and the sim reads those tables.
+
+- **Fidelity check.** `moveset-studio --sim-check` replays the same scenarios in
+  the sim and reports the error per mechanic (frames off, distance off). This is
+  the number that says whether the editor can be trusted.
+- **Unmeasured means flagged.** If a move uses a value or mechanic with no
+  measured data, the sim shows it as "unmeasured" in the timeline and readout. It
+  never shows a guess as fact.
+- New values a move introduces get measured on demand. The tables grow, and the
+  in-game check gets rarer.
+
+### Build order
+
+1. Lua runner + timeline: the move plays from its Lua, montage notifies and
+   AttackParam steps, at 60 fps, with frame stepping. No dummy yet.
+2. Dummy with hit and block, using the AJBot-calibrated tables, plus `--sim-check`.
+3. Projectiles from Prj.
+4. Input strings, combo replay, frame data and advantage readout.
+5. Effects (rides on phase 4).
+
+The GUI adds and removes that are CLI-only today go in alongside: DB rows,
+hitboxes, keys, projectiles and the ActionAttackParam/CustomizeAttackParam
+panels. That way a move can be built, tested and tuned without leaving the app.
+
 ## 10. Phases
 
 | Phase | Scope |
