@@ -766,7 +766,18 @@ impl App {
             sim_on: std::env::var_os("MS_AUTOSHOT_SIM").is_some(),
             sim: None,
             sim_f: 0.0,
-            sim_opts: sim::Opts::default(),
+            // MS_AUTOSHOT_DUMMY="<cm>[,<wall cm>]": a standing dummy at that distance (and a stage wall)
+            sim_opts: {
+                let mut o = sim::Opts::default();
+                if let Ok(v) = std::env::var("MS_AUTOSHOT_DUMMY") {
+                    let n: Vec<f32> = v.split(',').filter_map(|x| x.trim().parse().ok()).collect();
+                    if let Some(d) = n.first() {
+                        o.target_dist = *d;
+                    }
+                    o.dummy = Some(dummy::DummyOpts { stance: dummy::Stance::Stand, tech: false, wall: n.get(1).copied() });
+                }
+                o
+            },
             sim_dirty: true,
             sim_busy: false,
         }
@@ -1794,6 +1805,16 @@ impl App {
                 let tgt = sim::FWD * self.sim_opts.target_dist + Vec3::new(0.0, 0.0, 90.0);
                 spheres.push(render::sphere_instance(tgt, 12.0, Vec4::new(0.3, 1.0, 0.4, 0.5)));
             }
+            // projectiles: their hit sphere (orange while it can hit, faint while it lingers, red on a hit)
+            if let Some((_, r)) = self.sim.as_ref() {
+                if let Some(fr) = r.frames.get((self.sim_f.max(0.0) as usize).min(r.frames.len().saturating_sub(1))) {
+                    for x in &fr.prj {
+                        let c = if x.hit { Vec4::new(1.0, 0.2, 0.15, 0.55) } else if x.active { Vec4::new(1.0, 0.6, 0.15, 0.4) } else { Vec4::new(0.8, 0.55, 0.3, 0.12) };
+                        spheres.push(render::sphere_instance(x.pos, x.r.max(6.0), c));
+                        spheres.push(render::sphere_instance(x.pos, 5.0, Vec4::new(1.0, 0.85, 0.4, 0.9)));
+                    }
+                }
+            }
             spheres.push(render::sphere_instance(Vec3::new(pos.x, pos.y, 0.0), 6.0, Vec4::new(1.0, 1.0, 1.0, 0.35)));
             // the view mirrors Y (render::Camera): follow the mirrored spot
             self.cam.target = Vec3::new(pos.x, -pos.y, self.cam.target.z);
@@ -2156,21 +2177,42 @@ pub(crate) fn run_sim(fm: &Fmcli, f: &Fighter, p: &project::Project, attack: usi
         }).collect()
     };
     // a projectile's damage spheres (not the 背景当たり wall/floor one) at its socket where it spawns
-    let prjfn = |l: &sim::Loaded, mt: f32, name: &str| -> Option<(Vec<dummy::Sphere>, u32)> {
+    let prjfn = |l: &sim::Loaded, mt: f32, name: &str| -> Option<sim::PrjSpec> {
         let (_, rel, v) = ap.projectiles.iter().find(|(n, _, _)| n == name)?;
         let v = p.apply(rel, v);
         let (pose, root) = simview::pose_loaded(&f.skel, l, mt);
         let num = |x: &serde_json::Value| x.as_str().and_then(|s| s.parse::<f32>().ok()).or(x.as_f64().map(|x| x as f32)).unwrap_or(0.0);
-        let sph: Vec<dummy::Sphere> = v["コリジョン"].as_array()?.iter().filter(|c| c["ダメージ設定"].as_str().is_some_and(|r| r != "背景当たり" && !r.is_empty())).filter_map(|c| {
+        let cols: Vec<&serde_json::Value> = v["コリジョン"].as_array().map(|a| a.iter().filter(|c| c["ダメージ設定"].as_str().is_some_and(|r| r != "背景当たり" && !r.is_empty())).collect()).unwrap_or_default();
+        // measured (q2, q1): the projectile launches from its collision socket on the attacker; the spheres sit
+        // on the projectile's location (相対座標 taken in the facing frame: all zero on Pl02, unmeasured)
+        let socket = cols.first().and_then(|c| c["ソケット"].as_str()).unwrap_or("None");
+        let at = if socket == "None" { root } else { f.skel.locate(&pose, socket).map(|m| m.transform_point3(glam::Vec3::ZERO)).unwrap_or(root) };
+        let spheres = cols.iter().map(|c| {
             let o = &c["相対座標"];
-            let off = glam::Vec3::new(num(&o["X"]), num(&o["Y"]), num(&o["Z"]));
-            let socket = c["ソケット"].as_str().unwrap_or("None");
-            let at = if socket == "None" { root + off } else { f.skel.locate(&pose, socket)?.transform_point3(off) };
-            Some(dummy::Sphere { c: at - root, r: num(&c["半径"]), row: c["ダメージ設定"].as_str().unwrap_or("").into() })
+            dummy::Sphere { c: sim::FWD * num(&o["X"]) + glam::Vec3::new(-num(&o["Y"]), 0.0, num(&o["Z"])), r: num(&c["半径"]), row: c["ダメージ設定"].as_str().unwrap_or("").into() }
         }).collect();
-        let life = num(&v["コリジョンが有効になってからの有効時間"]);
-        let life = if life > 0.0 { life } else { num(&v["パラメータ"]["寿命"]) };
-        (!sph.is_empty()).then(|| (sph, (life * 60.0).ceil().max(1.0) as u32))
+        let pa = &v["パラメータ"];
+        let sc = &pa["スケール"];
+        let hp = &v["ホーミングパラメータ"];
+        let scale = if sc.is_object() {
+            (num(&sc["開始性能"]), num(&sc["最終性能"]), num(&sc["開始～最終への到達時間"]), sc["開始～最終への推移タイプ"].as_str().unwrap_or("Linear").trim_start_matches("EEasingFunc::").to_string(), num(&sc["推移タイプ倍率"]))
+        } else {
+            (1.0, 1.0, 0.0, "Linear".into(), 1.0)
+        };
+        Some(sim::PrjSpec {
+            at: at - root,
+            spheres,
+            delay: num(&v["弾生成から何秒後にコリジョンを有効にするか"]),
+            active: num(&v["コリジョンが有効になってからの有効時間"]),
+            life: num(&pa["寿命"]),
+            end: num(&v["終了動作"]["時間"]),
+            scale,
+            accel: num(&hp["加速性能"]["開始性能"]).max(num(&hp["加速性能"]["最終性能"])),
+            homing: (num(&hp["水平ホーミング性能"]["開始性能"]).max(num(&hp["水平ホーミング性能"]["最終性能"])), num(&hp["垂直ホーミング性能"]["開始性能"]).max(num(&hp["垂直ホーミング性能"]["最終性能"]))),
+            melee: pa["仕様用途"].as_str().is_some_and(|x| x.ends_with("Melee")),
+            spawn_hit: v["生成時補完ヒット"].as_bool().unwrap_or(false) || v["生成時補完ヒット"].as_str() == Some("True"),
+            die_on_hit: pa["死亡条件"]["キャラクタにヒットしたら死亡"].as_bool().unwrap_or(false) || pa["死亡条件"]["キャラクタにヒットしたら死亡"].as_str() == Some("True"),
+        })
     };
     let setup = sim::Setup {
         pl: f.pl.clone(),

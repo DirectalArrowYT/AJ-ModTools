@@ -288,8 +288,10 @@ impl Dummy {
     }
 
     /// test the frame's hitbox spheres; on a hit returns it (the caller freezes the attacker)
-    pub fn test(&mut self, n: u32, step: Option<i32>, spheres: &[Sphere], damage_param: &Value, notes: &mut Vec<String>) -> Option<Hit> {
-        let st = step.unwrap_or(-1);
+    /// `prj`: the projectile instance the spheres belong to (its multi-hit count is its own, and its interval
+    /// runs in real frames: measured, q2's projectiles hit every 9 f through the attacker's hit stop)
+    pub fn test(&mut self, n: u32, step: Option<i32>, prj: Option<u32>, spheres: &[Sphere], damage_param: &Value, notes: &mut Vec<String>) -> Option<Hit> {
+        let st = match prj { Some(i) => 1000 + i as i32, None => step.unwrap_or(-1) };
         for s in spheres {
             if !touches(s, self.pos) {
                 continue;
@@ -314,7 +316,7 @@ impl Dummy {
             let hs_dmg = timer_frames(sd);
             // the interval timer stops while the attacker is frozen (calib: chain hits 11 f apart on hit, 12 on
             // guard, for a 9 f interval)
-            self.landed.get_mut(&(st, s.row.clone())).unwrap().1 = n + hs_atk;
+            self.landed.get_mut(&(st, s.row.clone())).unwrap().1 = if prj.is_some() { n } else { n + hs_atk };
             let state = if self.opts.stance == Stance::Guard && !blocked { "guard" } else { self.opts.state_key() };
             let re = reaction(&self.pl, &self.attack, &s.row, state, nth);
             let (react, src) = match &re {

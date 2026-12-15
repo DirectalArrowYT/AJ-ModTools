@@ -81,6 +81,26 @@ def reduce(seg):
             'gok': int(d.get('ev_gok', 0) or 0), 'gbrk': int(d.get('ev_gbrk', 0) or 0),
             'tag': r['tag'],
         })
+    # projectile tracks (rec.py --prj): each run of frames a pooled actor is out, in the line frame; the
+    # actor's root scale x rides along (the collision radius scales with it)
+    tracks, open_ = [], {}
+    for i, r in enumerate(rows[p:]):
+        seen = set()
+        for q in r.get('prj', []):
+            k, cls, v = q[0], q[1], q[3:]
+            seen.add(k)
+            pt = [i] + line(v[:3]) + [round(v[6], 3)]
+            t = open_.get(k)
+            if t is None or i - t['pts'][-1][0] > 1 or math.dist(t['pts'][-1][1:4], pt[1:4]) > 400:
+                t = {'k': k, 'cls': cls, 'f0': i, 'pts': []}
+                open_[k] = t
+                tracks.append(t)
+            t['pts'].append(pt)
+        for k in list(open_):
+            if k not in seen:
+                del open_[k]
+    if tracks:
+        out['prj'] = tracks
     # trim the idle tail (both idle)
     fr = out['frames']
     while len(fr) > 1 and fr[-1]['aa'] == 'Idle' and fr[-1]['da'] == 'Idle' and fr[-2]['aa'] == 'Idle' and fr[-2]['da'] == 'Idle':
@@ -94,6 +114,8 @@ def reduce(seg):
             hits.append({'f': i, 'dhp': round(prev['hp'] - f['hp'], 5), 'da': f['da']})
         prev = f
     out['hits'] = hits
+    if 'prj' in out:
+        out['prj'] = [t for t in out['prj'] if t['f0'] < len(fr)]
     return out
 
 

@@ -13,7 +13,20 @@ from ajbot.hook import Hook
 from ajbot import sampler, pad as P
 from ajbot.lockstep import Link
 
-REL = 0x128   # USceneComponent::RelativeLocation (3 doubles), Rotation follows
+REL = 0x128   # USceneComponent::RelativeLocation (3 doubles), Rotation and Scale3D follow
+ROOT = 0x1a0  # AActor::RootComponent (found by scanning a fighter actor for its root pointer)
+# projectiles: a UE4SS hook logs each new ProjectileBase actor's address (the game spawns them, no pool);
+# rec reads their roots from memory every frame while lockstep holds the game. D: is /mnt/ssd in the sandbox.
+PRJLOG = '/mnt/ssd/tmp/simcal/prj.log'
+PRJHOOK = r'''
+if not _G.__simcal_prj then
+  _G.__simcal_prj = true
+  NotifyOnNewObject("/Script/BattleModule.ProjectileBase", function(o)
+    local f = io.open("D:\\tmp\\simcal\\prj.log", "a")
+    if f then f:write(string.format("0x%x %s\n", o:GetAddress(), o:GetClass():GetFName():ToString())) f:close() end
+  end)
+end
+return "hooked"'''
 
 PROBE = r'''
 for _, a in ipairs(FindAllOf("Actor") or {}) do
@@ -65,6 +78,23 @@ def newmatch(h):
     link.release()
 
 
+def probe(src):
+    env = dict(os.environ, AJ_GAME_DIR=os.environ.get('AJ_GAME_DIR', '/mnt/ssd/Games/AJ-build-24120091'))
+    return subprocess.run([sys.executable, '/mnt/ssd/AJBot/server/ueprobe.py', src], env=env,
+                          capture_output=True, text=True, timeout=120).stdout
+
+
+def readprj(h, actor):
+    """A projectile actor's root location, rotation and scale (9 doubles), or None while it has no root."""
+    try:
+        r = struct.unpack('<Q', bytes.fromhex(h._send('D', f'0x{actor + ROOT:x} 8')))[0]
+        if r < 0x10000:
+            return None
+        return struct.unpack('<9d', bytes.fromhex(h._send('D', f'0x{r + REL:x} 72')))
+    except Exception:
+        return None
+
+
 def readloc(h, root):
     b = bytes.fromhex(h._send('D', f'0x{root + REL:x} 48'))
     return struct.unpack('<6d', b)   # x y z pitch yaw roll
@@ -76,6 +106,8 @@ class Rec:
         self.f = 0
         self.label = ''
         self.bad = 0
+        self.prj = None   # [(actor, class, spawn frame)] once the projectile hook is on
+        self.prjpos = 0
 
     def pick(self):
         """Keep the two actors whose ground distance matches the Lua target distance."""
@@ -120,6 +152,8 @@ class Rec:
                 if r.get('active') == 1 and r.get('age', 99) <= 2:
                     k = 's1' if r.get('enemy') == 1 else 's0'
                     row[k] = {x: r[x] for x in r if isinstance(r[x], (int, float)) or x in ('act', 'mont', 'cmd', 'atk', 'anim')}
+            if self.prj is not None:
+                self.poll_prj(row)
             d = row.get('s0', {}).get('dist')
             if d is not None and len(self.act) == 2:
                 a, b = row['p0'], row['p1']
@@ -129,6 +163,27 @@ class Rec:
             self.out.write(json.dumps(row) + '\n')
             rows.append(row)
         return rows
+
+
+    def poll_prj(self, row):
+        try:
+            with open(PRJLOG) as f:
+                f.seek(self.prjpos)
+                for ln in f:
+                    t = ln.split()
+                    if len(t) == 2:
+                        self.prj.append((int(t[0], 16), t[1], self.f))
+                self.prjpos = f.tell()
+        except FileNotFoundError:
+            pass
+        out = []
+        for k, (a, cls, f0) in enumerate(self.prj):
+            # the game pools projectile actors: a free one is parked at z -20000 and reused later
+            v = readprj(self.h, a)
+            if v is not None and v[2] > -10000:
+                out.append([k, cls, f0] + [round(x, 2) for x in v])
+        if out:
+            row['prj'] = out
 
 
 def main():
@@ -143,6 +198,12 @@ def main():
     import scenarios
     with open(outp, 'w') as out:
         r = Rec(h, link, pads, [], out)
+        if '--prj' in sys.argv:
+            link.release()
+            print('prj hook', probe(PRJHOOK).strip(), flush=True)
+            r.link = Link(h)
+            # every actor the hook logged this game session: pooled ones come back without a new log line
+            r.prj = []
         r.pick()
         try:
             getattr(scenarios, scen)(r, pads, P)

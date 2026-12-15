@@ -240,7 +240,7 @@ Still to do in phase 2:
 - ActionAttackParam / CustomizeAttackParam panels.
 - Port dbedit/pakbuild into the app so export needs no Python.
 
-## 9d. Training stage: the editor mimics the game (planned 2026-12-14, phases 1-2 built)
+## 9d. Training stage: the editor mimics the game (planned 2026-12-14, phases 1-3 built)
 
 The user wants to craft movesets without leaning on agents, and to test them
 **in the editor, not in the game**. So Studio gets a training stage. It is a
@@ -317,7 +317,7 @@ Built: the dummy (`dummy.rs`), the hit test, the calibration pipeline
   - Then the speed ramps down by the 追従終了時 慣性 rate and time (the hit-landed or not-yet-hit variant).
   - Vertical speed and root-motion rise wait for AN_SetAirialState.
 - **Projectiles.** Spawned from Prj collision rows (socket, offset, radius,
-  lifetime), held still at the spawn pose; flight is not modelled yet (step 3).
+  lifetime), held still at the spawn pose. Phase 3 below replaces this.
 - **Stage walls.** The `bounds` scenario walks P1 into each wall of St809. `reduce.py` stores the extremes of
   both fighters' centers over every recording, x ±2355 and y ±2347 cm, as `bounds`, and each obs stores its line
   frame (`origin`, `dir`). `--sim-check` puts a wall where the line runs into the bounds at more than ~12 degrees
@@ -364,6 +364,63 @@ Built: the dummy (`dummy.rs`), the hit test, the calibration pipeline
 - **GUI.** In the Training stage tab, choose dummy off/stand/air/guard and tech.
   The dummy draws as bone spheres playing its reaction: red during hit stop, blue
   while guarding. Its act and the hit count show in the status line.
+
+### Phase 3 status (2026-12-15): projectiles
+
+Built: live projectiles in `sim.rs` (`PrjSpec`, read by `main.rs` `prjfn` from the Prj file), drawn in the viewport
+(orange while the collision is on, faint while it lingers, red on a hit) and on a **Projectiles** timeline row, hit
+through the dummy's phase-2 rules, and checked by `--sim-check`.
+
+- **Recordings.** `rec.py` now hooks the projectile actors (HomingBase) and stores their positions per frame. New
+  Pl02 recordings: q1 at 120/175/320 cm, q2 at 100/150/200/300/400 cm and the held-out q1 200 ho, q2 175 ho and
+  q2 250 ho. The old chain 120 recording was dropped (it started at a corner and slid along the wall).
+- **Measured on Pl02:**
+  - **No flight.** Every Pl02 projectile stays where it spawns: its data has acceleration 0.01 and homing 0, and the
+    game shows no motion. A projectile with acceleration > 0.01 or homing > 0 is held at its spawn point and
+    flagged ("flight unmeasured"). q2's "homing" hits come from three still projectiles spawned along the move
+    at the attacker's pose, not from flight.
+  - **Spawn.** The spawn timer starts at the notify's moment inside its frame. The projectile appears on the first
+    frame where the elapsed time ≥ 生成待ち時間. q2's spawn frames match exactly.
+  - **Launch point.** The collision socket at the spawn pose (root if none) plus 弾 発射時のオフセット座標 in the
+    facing frame. Spheres sit at 相対座標, and the radius follows the スケール curve (its easing).
+  - **Collision window.** On from the delay (counted from the frame after spawn) until 寿命, or until delay + active
+    time. The actor then lingers for 終了動作/時間. 死亡条件 "キャラクタにヒットしたら死亡" ends it on the first hit.
+  - **Multi-hit** is per projectile instance, and its interval runs in real frames (the projectile is not frozen
+    with the attacker).
+  - **Hit stop.** A Melee-purpose (仕様用途) projectile spawned with no wait freezes the character (q1). A Melee one
+    spawned after a wait freezes nobody (q2 P1). A FlyingWeapon one slows only its own clock (×0.02 for the hit
+    stop, each hit restarting it), and the character is not frozen (q2 P2/P3). Each was fitted on one projectile.
+  - Projectiles keep ticking and hitting after the move ends.
+- **--sim-check** (2026-12-15):
+
+  | | in-sample | held out |
+  |---|---|---|
+  | hit frame | mean 1.19 f (n 70) | mean 1.69 f |
+  | hits missed / extra | 3 / 5 | 1 / 0 |
+  | hit stop dummy, mean | 5.46 f | 2.05 f |
+  | hit stop attacker, mean (exact) | 1.77 f (65/70) | 1.41 f (37/39) |
+  | dummy along, mean | 145 cm | 137 cm |
+  | attacker along, mean | 146 cm | 149 cm |
+  | projectile spawn frame, mean | 0.25 f (max 1, n 12) | 0.25 f (n 4) |
+  | projectile place at spawn, mean | 16.8 cm (max 24.7) | 17.9 cm |
+  | projectile life, mean | 14.1 f (n 11) | 21.0 f |
+  | projectiles missed / extra | 0 / 0 | 0 / 0 |
+
+  q2 from 100 and 150 cm now lands all 7 hits (the phase-2 sim landed none). From 200/300 cm and the held-out
+  175/250 cm, 4 of 4.
+- **Unmeasured** (flagged in the output, never guessed):
+  - projectile flight: speed, acceleration and homing. No Pl02 projectile moves, so no homing rule could be
+    fitted. Another fighter's moving projectile is needed;
+  - the hit-stop rule beyond the one projectile per case it was fitted on;
+  - the launch Y offset sign and the launch angles (no Pl02 move uses them);
+  - q1 spawns 1 f early;
+  - the q2 launch point is 12-22 cm further along and ~9 cm higher than the game's (the waist socket at the sim's
+    pose);
+  - lifetimes: q1 at 120/175 cm dies after 10 f in the game (cause unknown), q1 at 320 cm lives 155 f, an unhit q2
+    P3 lives 7 f against the sim's 10, and the linger is 1 f long;
+  - the q1 120 hit is missed (in the game it lands ~10 cm past our hurt capsule);
+  - q2 400: the sim lands 6 hits, the recording 2 (it has an unidentified 9.54-damage hit with a 75 f hit stop);
+  - spawns still pending when the move ends are dropped.
 
 ### Build order
 

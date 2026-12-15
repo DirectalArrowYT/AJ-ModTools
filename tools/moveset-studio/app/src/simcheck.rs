@@ -68,6 +68,7 @@ fn run_len(fr: &[Value], i: usize, key: &str) -> u32 {
 struct Acc {
     e_frame: Err, e_dmg: Err, e_hsd: Err, e_hsa: Err, e_dpos: Err, e_dz: Err, e_apos: Err, e_rend: Err,
     react_ok: u32, react_n: u32, missing: usize, extra: usize, whiff_ok: u32, whiff_n: u32,
+    e_pspawn: Err, e_ppos: Err, e_plife: Err, p_missing: usize, p_extra: usize,
 }
 
 impl Acc {
@@ -86,6 +87,10 @@ impl Acc {
         println!("  dummy along        {}", self.e_dpos.show(" cm"));
         println!("  dummy height       {}", self.e_dz.show(" cm"));
         println!("  attacker along     {}", self.e_apos.show(" cm"));
+        println!("  projectile spawn   {}", self.e_pspawn.show("f"));
+        println!("  projectile place   {}  (from the attacker, at spawn)", self.e_ppos.show(" cm"));
+        println!("  projectile life    {}", self.e_plife.show("f"));
+        println!("  projectiles missed {}, extra {}", self.p_missing, self.p_extra);
     }
 }
 
@@ -133,7 +138,7 @@ pub fn run(pl: &str) -> Result<()> {
         let ho = label.ends_with(" ho");
         let mut d = d;
         d.wall = wall_along(&obs, o);
-        let Acc { e_frame, e_dmg, e_hsd, e_hsa, e_dpos, e_dz, e_apos, e_rend, react_ok, react_n, missing, extra, whiff_ok, whiff_n } = &mut acc[ho as usize];
+        let Acc { e_frame, e_dmg, e_hsd, e_hsa, e_dpos, e_dz, e_apos, e_rend, react_ok, react_n, missing, extra, whiff_ok, whiff_n, e_pspawn, e_ppos, e_plife, p_missing, p_extra } = &mut acc[ho as usize];
         let ai = crate::cli::attack_index(&fi, attack)?;
         let opts = Opts { press, hold, target_dist: f(&o["gap0"]), max_frames: fr.len() as u32 + 5, dummy: Some(d.clone()), ..Opts::default() };
         let r = crate::run_sim(&fm, &fi, &vanilla, ai, opts, &quiet)?;
@@ -186,6 +191,49 @@ pub fn run(pl: &str) -> Result<()> {
                 e_apos.add(sf.pos.dot(FWD) - f(&of["a"][0]));
             }
         }
+        // projectiles (recordings with a 'prj' list: phase 3), matched by spawn order: spawn frame, place at
+        // spawn (along, side, height distance), frames alive (the recording's track may run past its end)
+        let mut ptxt = String::new();
+        if let Some(otr) = o["prj"].as_array() {
+            let mut sp: Vec<(u32, u32, glam::Vec3, u32, glam::Vec3)> = Vec::new();
+            for sf in &r.frames {
+                for p in &sf.prj {
+                    match sp.iter_mut().find(|x| x.0 == p.id) {
+                        Some(x) => x.3 = sf.n,
+                        None => sp.push((p.id, sf.n, p.pos, sf.n, sf.pos)),
+                    }
+                }
+            }
+            for (k, t) in otr.iter().enumerate() {
+                let pts = t["pts"].as_array().cloned().unwrap_or_default();
+                let Some(p0) = pts.first() else { continue };
+                let Some(s) = sp.get(k) else {
+                    *p_missing += 1;
+                    continue;
+                };
+                let of0 = f(&p0[0]) + 1.0;
+                e_pspawn.add(s.1 as f32 - of0);
+                // reduce.py's lateral is to the right of the line (UE's +Y), the sim's -X
+                let side = -FWD.cross(glam::Vec3::Z);
+                // the recording's heights are from the attacker's root (capsule center, origin z above the
+                // floor); the sim's are from the floor
+                let o3 = FWD * f(&p0[1]) + side * f(&p0[2]) + glam::Vec3::Z * (f(&p0[3]) + f(&o["origin"][2]));
+                // the place from the attacker (the attacker's own along error is its own line above)
+                let oa = &fr[(of0 as usize - 1).min(fr.len() - 1)]["a"];
+                let oa3 = FWD * f(&oa[0]) + side * f(&oa[1]) + glam::Vec3::Z * f(&oa[2]);
+                let e = ((s.2 - s.4) - (o3 - oa3)).length();
+                e_ppos.add(e);
+                let olen = pts.len() as f32;
+                // a track still alive at the recording's end is a lower bound only
+                let cut = f(&pts[pts.len() - 1][0]) as usize + 1 >= fr.len();
+                if !cut {
+                    e_plife.add((s.3 - s.1 + 1) as f32 - olen);
+                }
+                let d = (s.2 - s.4) - (o3 - oa3);
+                ptxt.push_str(&format!(" P{}: f{}{:+} ({:+.0},{:+.0},{:+.0})cm {}f/{}f", k + 1, s.1, s.1 as i32 - of0 as i32, d.dot(FWD), d.dot(side), d.z, s.3 - s.1 + 1, olen));
+            }
+            *p_extra += sp.len().saturating_sub(otr.len());
+        }
         // the last hit's reaction length, when the recording saw it end
         if let (Some(sh), Some(oh)) = (r.hits.last(), ohits.last()) {
             let i = oh["f"].as_u64().unwrap_or(0) as usize;
@@ -196,12 +244,13 @@ pub fn run(pl: &str) -> Result<()> {
             }
         }
         println!(
-            "  {label:18} hits {}/{}  {}  dummy pos err {:.1} cm mean{}",
+            "  {label:18} hits {}/{}  {}  dummy pos err {:.1} cm mean{}{}",
             r.hits.len(),
             ohits.len(),
             line.join(" "),
             if dn > 0 { dsum / dn as f32 } else { 0.0 },
-            d.wall.map(|w| format!("  (wall at {w:.0} cm)")).unwrap_or_default()
+            d.wall.map(|w| format!("  (wall at {w:.0} cm)")).unwrap_or_default(),
+            if ptxt.is_empty() { String::new() } else { format!("\n    projectiles{ptxt}") }
         );
     }
     for (a, name) in acc.iter().zip(["in-sample (the rules were fitted on these)", "held out (labels ending ' ho': not used by the fit)"]) {

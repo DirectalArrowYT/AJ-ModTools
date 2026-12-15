@@ -181,7 +181,12 @@ impl App {
             }
         }
         lanes.sort();
-        let fixed = ["Montage", "DB step", "Script events", "Stub calls"];
+        let mut fixed = vec!["Montage", "DB step", "Script events", "Stub calls"];
+        // projectiles: one row, lit while any is alive (bright: collisions on, red: it hit the dummy)
+        let prj_row = run.frames.iter().any(|f| !f.prj.is_empty()).then(|| {
+            fixed.push("Projectiles");
+            fixed.len() - 1
+        });
         let row_h = 16.0;
         let label_w = 150.0;
         let rows = fixed.len() + lanes.len();
@@ -247,6 +252,16 @@ impl App {
                 if !f.stubs.is_empty() {
                     p.rect_filled(cell(i, 3, 1), 0.0, Color32::from_rgb(200, 120, 50));
                 }
+                if let (Some(ri), false) = (prj_row, f.prj.is_empty()) {
+                    let c = if f.prj.iter().any(|x| x.hit) {
+                        Color32::from_rgb(235, 60, 50)
+                    } else if f.prj.iter().any(|x| x.active) {
+                        Color32::from_rgb(240, 150, 40)
+                    } else {
+                        Color32::from_rgb(110, 80, 40)
+                    };
+                    p.rect_filled(cell(i, ri, 1), 0.0, c);
+                }
                 for (_, l, raw) in windows_at(f) {
                     let Some(li) = lanes.iter().position(|x| x.1 == l) else { continue };
                     let c = match raw.as_str() {
@@ -278,6 +293,9 @@ impl App {
                     }
                     if !f.stubs.is_empty() {
                         tip.push_str(&format!("\nstub calls: {}", f.stubs.join(", ")));
+                    }
+                    for x in &f.prj {
+                        tip.push_str(&format!("\nprojectile {} {}: r {:.0} cm{}{}", x.id, x.name, x.r, if x.active { "" } else { " (no collision)" }, if x.hit { ", HIT" } else { "" }));
                     }
                     resp.on_hover_text(tip);
                 }

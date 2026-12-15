@@ -80,6 +80,9 @@ $MS --sim-check Pl02                            # replay the AJBot recordings (c
   `--wall cm` puts a stage wall that far ahead: the dummy stops there and holds the attacker back.
   `--sim-check` prints the in-sample error (the recordings the table was fitted on) and, separately, the held-out
   error (recordings labelled ` ho`, which `fit.py` skips). Each recording gets its wall from the measured St809 bounds.
+  Projectiles get their own lines: spawn frame error, place error (from the attacker at spawn: along, side, z), life
+  (frames alive against the recorded track) and missed/extra counts. Flight is unmeasured: projectiles that would
+  fly are held still and flagged (DESIGN.md 9d phase 3).
 
 - Inputs: `--air`, `--no-press` (pressed once) or `--press 1,12,20` (pressed on those frames; default: mashed every
   frame), `--hold N` (button held N frames), `--hit` / `--block` (what the script's hit checks answer when there is
@@ -95,6 +98,8 @@ $MS --sim-check Pl02                            # replay the AJBot recordings (c
   cache on first use. The modded Attack Lua (the mod's copy, else the clone base's) is used first.
 - The GUI has the same run: the timeline's **Training stage** tab (inputs, Play/Pause, frame step, scrub, lanes per
   game frame, the natives table). `MS_AUTOSHOT_SIM=<frame>` with `MS_AUTOSHOT` screenshots that sim frame.
+  The **Projectiles** row shows each live projectile (orange: collision on, brown: lingering, red: a hit), and the
+  viewport draws their spheres. `MS_AUTOSHOT_DUMMY=<cm>[,<wall cm>]` puts a standing dummy (and a wall) in an autoshot.
 
 - Copy `<file>` and `<path>` from `--show` output. Quote paths, since they contain Japanese and `[ ]`.
 - `--set` checks the path exists and the type matches, and puts the vanilla value in the project. Setting a value

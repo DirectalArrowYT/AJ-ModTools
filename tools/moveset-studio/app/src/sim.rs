@@ -175,6 +175,8 @@ pub struct Frame {
     pub dummy: Option<DFrame>,
     /// index into Run::hits of the hit landed this frame
     pub dhit: Option<usize>,
+    /// projectiles alive this frame
+    pub prj: Vec<PFrame>,
 }
 
 pub struct Run {
@@ -195,8 +197,92 @@ pub struct Run {
 /// hitbox spheres of the move at (montage, montage time, step, air), in the attacker's space with the sim
 /// position at the origin (the root motion already taken out, as the viewport poses it)
 pub type HitFn<'a> = dyn Fn(&Loaded, f32, i32, bool) -> Vec<Sphere> + 'a;
-/// a projectile's hit spheres where it spawns (the montage pose at that time) and how many frames they last
-pub type PrjFn<'a> = dyn Fn(&Loaded, f32, &str) -> Option<(Vec<Sphere>, u32)> + 'a;
+/// a projectile as its Prj file sets it up (DESIGN.md 9d layer 3)
+#[derive(Clone, Debug, Default)]
+pub struct PrjSpec {
+    /// where it launches from: its collision socket on the attacker at the spawn pose (the root when None),
+    /// attacker space with the sim position at the origin. The 弾 entry's launch offset goes on top
+    pub at: Vec3,
+    /// hit spheres around the projectile (their radius is scaled by `scale`)
+    pub spheres: Vec<Sphere>,
+    /// seconds of projectile time: collision delay and active time (0 = until death), 寿命, end motion
+    pub delay: f32,
+    pub active: f32,
+    pub life: f32,
+    pub end: f32,
+    /// スケール: start, end, seconds, easing and its exponent
+    pub scale: (f32, f32, f32, String, f32),
+    /// 加速性能 and the horizontal / vertical homing
+    pub accel: f32,
+    pub homing: (f32, f32),
+    /// 死亡条件 キャラクタにヒットしたら死亡
+    pub die_on_hit: bool,
+    /// 仕様用途 Melee (else FlyingWeapon): who takes the attacker's hit slow
+    pub melee: bool,
+    /// 生成時補完ヒット: a hit on the spawn frame
+    pub spawn_hit: bool,
+}
+
+impl PrjSpec {
+    pub fn scale_at(&self, tau: f32) -> f32 {
+        let (a, b, t, ease, k) = &self.scale;
+        if *t <= 0.0 {
+            return *b;
+        }
+        let x = (tau / t).clamp(0.0, 1.0);
+        let e = match ease.as_str() {
+            "SinusoidalOut" => (x * std::f32::consts::FRAC_PI_2).sin(),
+            "SinusoidalIn" => 1.0 - (x * std::f32::consts::FRAC_PI_2).cos(),
+            "EaseIn" => x.powf(k.max(1e-3)),
+            "EaseOut" => 1.0 - (1.0 - x).powf(k.max(1e-3)),
+            _ => x,
+        };
+        a + (b - a) * e
+    }
+    /// collisions on at projectile time `tau`
+    pub fn hits_at(&self, tau: f32) -> bool {
+        // a collision delay counts from the frame after the spawn (fitted on q1's 0.05 s: its first active
+        // frame is 4 f after the spawn, not 3; q2's zero delay hits on the spawn frame)
+        let on = if self.delay > 0.0 { self.delay + DT } else { 0.0 };
+        tau >= on - 1e-6 && tau < self.life - 1e-6 && (self.active <= 0.0 || tau < on + self.active - 1e-6)
+    }
+}
+
+/// a projectile's setup at spawn, from the montage pose at that time
+pub type PrjFn<'a> = dyn Fn(&Loaded, f32, &str) -> Option<PrjSpec> + 'a;
+
+/// a projectile on one frame
+#[derive(Clone, Debug, Default)]
+pub struct PFrame {
+    pub id: u32,
+    pub name: String,
+    pub pos: Vec3,
+    /// the largest hit sphere's radius this frame
+    pub r: f32,
+    /// collisions on
+    pub active: bool,
+    /// it hit the dummy this frame
+    pub hit: bool,
+}
+
+/// a live projectile
+#[derive(Clone)]
+struct Live {
+    id: u32,
+    name: String,
+    spec: PrjSpec,
+    pos: Vec3,
+    /// projectile time (s): it runs slow through the projectile's own hit slow
+    tau: f32,
+    slow: u32,
+    /// frames since the spawn; its 弾 spawn wait (s)
+    age: u32,
+    wait: f32,
+    step: Option<i32>,
+}
+
+/// measured (q2's three projectiles, the scale curve): a projectile's clock runs at this rate in its hit slow
+pub const PRJ_SLOW_RATE: f32 = 0.02;
 
 /// everything a run reads
 pub struct Setup<'a> {
@@ -284,10 +370,13 @@ struct St {
     hit_steps: std::collections::BTreeSet<i32>,
     blocked_steps: std::collections::BTreeSet<i32>,
     /// projectiles reserved this frame (their names) and the live ones: spheres, frames left, step
-    prj_new: Vec<String>,
+    prj_new: Vec<(String, Vec3, f32, f32, Option<i32>)>,
+    /// the reserve notify's time this frame (frame number + its fraction of the frame)
+    prj_t: f32,
+    prj_id: u32,
     /// the speed left over when tracking ends (追従終了時 慣性): added to the Lua speed until it decays
     inertia: Option<Ramp>,
-    prj_live: Vec<(Vec<Sphere>, u32, Option<i32>)>,
+    prj_live: Vec<Live>,
 }
 
 impl St {
@@ -886,10 +975,23 @@ fn install(api: &Api, setup: &Setup) -> mlua::Result<()> {
     // ---- markers for the timeline
     api.def("Projectile", "ReserveProjectileGenerate", Fid::Model, |_, s, a| {
         let i = num(a, 0) as usize;
-        let name = s.aap_step().and_then(|v| v.get("弾")).and_then(|l| l.get(i)).and_then(|e| e.get("弾名")).and_then(|v| v.as_str()).map(String::from);
+        let e = s.aap_step().and_then(|v| v.get("弾")).and_then(|l| l.get(i)).cloned().unwrap_or(Value::Null);
+        let name = e.get("弾名").and_then(|v| v.as_str()).map(String::from);
         s.events.push(format!("projectile {i}{}", name.as_ref().map(|x| format!(" ({x})")).unwrap_or_default()));
         if let Some(n) = name {
-            s.prj_new.push(n);
+            let fl = |v: &Value| v.as_str().and_then(|x| x.parse::<f32>().ok()).or(v.as_f64().map(|x| x as f32)).unwrap_or(0.0);
+            let o = &e["発射時のオフセット座標"];
+            // the offset is in the facing frame (X forward, Y right): measured, q2's land offset X cm ahead
+            let off = FWD * fl(&o["X"]) + Vec3::new(-fl(&o["Y"]), 0.0, 0.0) + Vec3::Z * fl(&o["Z"]);
+            if fl(&o["Y"]) != 0.0 {
+                s.note("a projectile launch offset Y is taken as the facing's right (its sign is unmeasured)");
+            }
+            let a = &e["発射時のオフセット角度"];
+            if fl(&a["Pitch"]) != 0.0 || fl(&a["Yaw"]) != 0.0 {
+                s.note("projectile launch angles are not modelled (no Pl02 projectile flies: unmeasured)");
+            }
+            let (t, stp) = (s.prj_t, s.step);
+            s.prj_new.push((n, off, fl(&e["生成待ち時間"]), t, stp));
         }
         Ok(LV::Nil)
     })?;
@@ -1015,6 +1117,8 @@ pub fn run(setup: &Setup<'_>, loader: &mut Loader) -> Result<Run> {
         hit_steps: Default::default(),
         blocked_steps: Default::default(),
         prj_new: Vec::new(),
+        prj_t: 0.0,
+        prj_id: 0,
         inertia: None,
         prj_live: Vec::new(),
     }));
@@ -1168,9 +1272,42 @@ pub fn run(setup: &Setup<'_>, loader: &mut Loader) -> Result<Run> {
         // ---- the dummy: hit test on this frame's pose, then its own frame
         let frozen = s.freeze > 0;
         f.freeze = frozen;
+        // projectiles reserved by a notify spawn after their 弾 wait (real time, counted from the notify's
+        // moment within its frame: measured, q2's three spawn on obs frames 22, 33, 43)
+        let mut spawn = Vec::new();
+        s.prj_new.retain(|p| {
+            let ready = (fr as f32 - p.3 + PRJ_T0) * DT >= p.2 - 1e-5;
+            if ready {
+                spawn.push(p.clone());
+            }
+            !ready
+        });
+        for (name, off, wait, _, stp) in spawn {
+            let spawned = match (setup.projectiles, s.montage().cloned()) {
+                (Some(pf), Some(m)) => pf(&m, s.mt, &name),
+                _ => None,
+            };
+            match spawned {
+                Some(spec) => {
+                    if spec.accel > 0.01 + 1e-6 || spec.homing.0 > 0.0 || spec.homing.1 > 0.0 {
+                        s.note(&format!("projectile {name}: its flight (acceleration {}, homing {:?}) is unmeasured: it is held where it spawns", spec.accel, spec.homing));
+                    }
+                    if spec.spheres.is_empty() {
+                        s.note(&format!("projectile {name}: no hit spheres found, it can't hit the dummy"));
+                    }
+                    s.prj_id += 1;
+                    let pos = s.pos + spec.at + off;
+                    let id = s.prj_id;
+                    s.events.push(format!("projectile {id} spawns ({name})"));
+                    s.prj_live.push(Live { id, name, spec, pos, tau: 0.0, slow: 0, age: 0, wait, step: stp });
+                }
+                None => s.note(&format!("projectile {name}: no Prj file found, it is not simulated")),
+            }
+        }
+        let mut prj_hit = None;
         if s.dummy.is_some() {
             // candidate sphere sets this frame: the melee hitboxes, then each live projectile
-            let mut sets: Vec<(Vec<Sphere>, Option<i32>)> = Vec::new();
+            let mut sets: Vec<(Vec<Sphere>, Option<i32>, Option<u32>)> = Vec::new();
             if f.hit && !frozen {
                 if let (Some(hf), Some(m), Some(step)) = (setup.hitboxes, s.montage().cloned(), s.step) {
                     let pos = s.pos;
@@ -1180,57 +1317,15 @@ pub fn run(setup: &Setup<'_>, loader: &mut Loader) -> Result<Run> {
                         x.c += pos;
                         x
                     }).collect();
-                    sets.push((sph, s.step));
+                    sets.push((sph, s.step, None));
                 }
             }
-            // projectiles spawn where the montage pose puts their socket and hold still there
-            for name in std::mem::take(&mut s.prj_new) {
-                let spawned = match (setup.projectiles, s.montage().cloned()) {
-                    (Some(pf), Some(m)) => pf(&m, s.mt, &name),
-                    _ => None,
-                };
-                match spawned {
-                    Some((mut sph, n)) => {
-                        for x in &mut sph {
-                            x.c += s.pos;
-                        }
-                        let stp = s.step;
-                        s.prj_live.push((sph, n, stp));
-                        s.note("projectiles hit-test where they spawn and do not move (their flight is not modelled)");
-                    }
-                    None => s.note(&format!("projectile {name}: no hit spheres found, it can't hit the dummy")),
-                }
-            }
-            if !frozen {
-                for (sph, n, stp) in s.prj_live.iter_mut() {
-                    if *n > 0 {
-                        *n -= 1;
-                        sets.push((sph.clone(), *stp));
-                    }
-                }
-                s.prj_live.retain(|p| p.1 > 0);
-            }
-            for (sph, stp) in sets {
-                let mut notes = std::mem::take(&mut s.notes);
-                let h = s.dummy.as_mut().unwrap().test(fr, stp, &sph, &setup.damage_param, &mut notes);
-                s.notes = notes;
-                if let Some(h) = h {
-                    s.freeze = h.hs_atk;
-                    let st_ = stp.unwrap_or(-1);
-                    if h.blocked { s.blocked_steps.insert(st_); } else { s.hit_steps.insert(st_); }
-                    s.events.push(format!(
-                        "{} {} dmg {:.2} (x{:.3}), hit stop {}f/{}f{}",
-                        if h.blocked { "BLOCKED" } else { "HIT" }, h.row, h.dmg, h.scale, h.hs_atk, h.hs_dmg,
-                        h.react.as_ref().map(|r| format!(", {r}")).unwrap_or_default()
-                    ));
-                    f.dhit = Some(s.dummy.as_ref().unwrap().hits.len() - 1);
-                    break;
-                }
-            }
+            prj_hit = hit_test(&mut s, setup, fr, sets, &mut f);
             let mut notes = std::mem::take(&mut s.notes);
             s.dummy.as_mut().unwrap().advance(fr, FWD, &mut notes);
             s.notes = notes;
         }
+        prj_tick(&mut s, &mut f, prj_hit);
         let finish = s.finish.clone();
         if let Some(a) = &finish {
             s.events.push(format!("action ends: shift to {a}"));
@@ -1258,7 +1353,7 @@ pub fn run(setup: &Setup<'_>, loader: &mut Loader) -> Result<Run> {
             break;
         }
         // hit stop: the attacker's anim and movement hold (Lua still ticks: IsHitSlow is how it sees it)
-        let mut fire_prj = 0;
+        let mut fire_prj: Vec<f32> = Vec::new();
         if frozen {
             s.freeze -= 1;
         } else {
@@ -1345,31 +1440,33 @@ pub fn run(setup: &Setup<'_>, loader: &mut Loader) -> Result<Run> {
                     s.note("a montage section with no next section plays on into the next one in time (unmeasured)");
                 }
             }
-            let mut fired: Vec<String> = Vec::new();
-            let mut fire = |from: f32, to: f32, last: bool| {
+            // each notify with its moment as a fraction of this frame's advance
+            let mut fired: Vec<(String, f32)> = Vec::new();
+            let span = (mt1 - mt0).max(1e-6);
+            let mut fire = |from: f32, to: f32, last: bool, base: f32| {
                 for n in m.notifies.iter().filter(|n| !n.removed) {
                     let hit = (n.t >= from && n.t < to) || (last && n.t >= from && n.t <= to + 1e-6);
                     if hit {
-                        fired.push(n.name.clone());
+                        fired.push((n.name.clone(), ((base + n.t - from) / span).clamp(0.0, 1.0)));
                     }
                 }
             };
             let last = to >= len && mt0 < len;
-            fire(mt0, to.min(len), last);
+            fire(mt0, to.min(len), last, 0.0);
             let mut new_mt = to.min(len);
             if let Some((_, dest)) = jump {
                 s.events.push(String::new());
-                fire(dest - (mt1 - to.min(len)), dest, false);
+                fire(dest - (mt1 - to.min(len)), dest, false, to.min(len) - mt0);
                 new_mt = dest;
             }
             let mut evs = Vec::new();
-            for name in &fired {
+            for (name, at) in &fired {
                 match name.as_str() {
                     "AN_ChangeSection" => s.change_section = true,
                     "AN_TurnAnimEnd" => s.turn_end = true,
                     "AN_AnimEnd" => s.finished = true,
                     "AN_SetAirialState" => s.on_ground = false,
-                    "AN_ReserveProjectileGenerate" => fire_prj += 1,
+                    "AN_ReserveProjectileGenerate" => fire_prj.push(fr as f32 + at),
                     _ => {}
                 }
                 if name.starts_with("AN_") || name.starts_with("ANS_") {
@@ -1395,7 +1492,8 @@ pub fn run(setup: &Setup<'_>, loader: &mut Loader) -> Result<Run> {
         }
         }
         drop(s);
-        for _ in 0..fire_prj {
+        for t in fire_prj {
+            st.borrow_mut().prj_t = t;
             if let LV::Function(f) = g.raw_get::<LV>(prj_cb.as_str()).lx()? {
                 budget.set(0);
                 if let Err(e) = f.call::<()>(()) {
@@ -1418,23 +1516,34 @@ pub fn run(setup: &Setup<'_>, loader: &mut Loader) -> Result<Run> {
     // the dummy plays out its reaction after the move ends (the attacker stands where it stopped)
     let last = frames.last().map(|f| (f.n, f.pos, f.ground)).unwrap_or((0, Vec3::ZERO, true));
     let mut n = last.0;
-    while n < setup.opts.max_frames && st.borrow().dummy.as_ref().is_some_and(|d| d.reacting()) {
+    if !st.borrow().prj_new.is_empty() {
+        st.borrow_mut().note("a projectile still waiting to spawn when the move ends is dropped (unmeasured)");
+    }
+    // ...and the live projectiles run out their lives (measured: q1's lives 寿命 + its end motion, past the move)
+    let mut stuck = false;
+    while n < setup.opts.max_frames && (!stuck && st.borrow().dummy.as_ref().is_some_and(|d| d.reacting()) || !st.borrow().prj_live.is_empty()) {
         n += 1;
+        let mut f = Frame { n, pos: last.1, ground: last.2, events: vec!["(move over: the dummy's reaction plays out)".into()], ..Default::default() };
         {
             let mut s = st.borrow_mut();
-            let mut notes = std::mem::take(&mut s.notes);
-            let d = s.dummy.as_mut().unwrap();
-            let before = d.react.as_ref().map(|(_, f0)| *f0);
-            d.advance(n, FWD, &mut notes);
-            // a cut reaction holds forever: stop at its last measured frame
-            let stuck = d.react.as_ref().is_some_and(|(m, f0)| m.cut && n - f0 >= m.frames);
-            s.notes = notes;
-            if stuck && before.is_some() {
-                break;
+            let mut prj_hit = None;
+            if s.dummy.is_some() {
+                prj_hit = hit_test(&mut s, setup, n, Vec::new(), &mut f);
+                let mut notes = std::mem::take(&mut s.notes);
+                let d = s.dummy.as_mut().unwrap();
+                let before = d.react.as_ref().map(|(_, f0)| *f0);
+                if !stuck {
+                    d.advance(n, FWD, &mut notes);
+                }
+                // a cut reaction holds forever: stop at its last measured frame
+                stuck = stuck || (d.react.as_ref().is_some_and(|(m, f0)| m.cut && n - f0 >= m.frames) && before.is_some());
+                s.notes = notes;
             }
+            prj_tick(&mut s, &mut f, prj_hit);
+            f.events.extend(std::mem::take(&mut s.events));
         }
-        let df = dummy_frame(&st, loader);
-        frames.push(Frame { n, pos: last.1, ground: last.2, dummy: df, events: vec!["(move over: the dummy's reaction plays out)".into()], ..Default::default() });
+        f.dummy = dummy_frame(&st, loader);
+        frames.push(f);
     }
     let s = st.borrow();
     let mut calls: Vec<(String, Call)> = s.calls.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
@@ -1452,6 +1561,91 @@ pub fn run(setup: &Setup<'_>, loader: &mut Loader) -> Result<Run> {
         hits: s.dummy.as_ref().map(|d| d.hits.clone()).unwrap_or_default(),
         hp: dummy::hp(&setup.pl),
     })
+}
+
+/// test the frame's sphere sets (the melee ones first) and each live projectile's against the dummy: the first
+/// that lands is the frame's hit. Returns the projectile that hit
+fn hit_test(s: &mut St, setup: &Setup, fr: u32, mut sets: Vec<(Vec<Sphere>, Option<i32>, Option<u32>)>, f: &mut Frame) -> Option<u32> {
+    let mut prj_hit = None;
+    // projectiles keep hitting through the attacker's hit stop (their clock is their own)
+    for p in &s.prj_live {
+        if p.spec.hits_at(p.tau) {
+            let k = p.spec.scale_at(p.tau);
+            let sph = p.spec.spheres.iter().map(|x| Sphere { c: p.pos + x.c, r: x.r * k, row: x.row.clone() }).collect();
+            sets.push((sph, p.step, Some(p.id)));
+        }
+    }
+    for (sph, stp, pid) in sets {
+        let mut notes = std::mem::take(&mut s.notes);
+        let h = s.dummy.as_mut().unwrap().test(fr, stp, pid, &sph, &setup.damage_param, &mut notes);
+        s.notes = notes;
+        if let Some(mut h) = h {
+            if let Some(id) = pid {
+                // who takes the attacker's hit slow (fitted, one projectile each): a Melee-purpose projectile
+                // spawned with no wait freezes the character (q1: 2 f for its 0.04 s; jab 3); one spawned after
+                // a wait gives it to nobody (q2's first: neither it nor the character slows); a FlyingWeapon
+                // one slows its own clock (q2's second and third: x0.02 for 17 f, each hit restarting it) and
+                // the character plays on
+                let mut own = 0;
+                if let Some(p) = s.prj_live.iter_mut().find(|p| p.id == id) {
+                    if p.spec.melee && p.wait <= 0.0 {
+                        s.freeze = h.hs_atk;
+                        own = h.hs_atk;
+                    } else if !p.spec.melee {
+                        p.slow = h.hs_atk;
+                        s.events.push(format!("projectile {id} slowed {}f", h.hs_atk));
+                    }
+                    if p.spec.die_on_hit {
+                        // its collisions end; the end motion still plays
+                        p.tau = p.tau.max(p.spec.life);
+                    }
+                }
+                // the hit records the character's own freeze
+                if let Some(x) = s.dummy.as_mut().and_then(|d| d.hits.last_mut()) {
+                    x.hs_atk = own;
+                }
+                h.hs_atk = own;
+                s.note("a projectile's hit slow goes to the character (Melee, no spawn wait), nobody (Melee after a wait) or the projectile (FlyingWeapon): fitted on q1, jab 3 and q2, one projectile each");
+                prj_hit = Some(id);
+            } else {
+                s.freeze = h.hs_atk;
+            }
+            let st_ = stp.unwrap_or(-1);
+            if h.blocked { s.blocked_steps.insert(st_); } else { s.hit_steps.insert(st_); }
+            s.events.push(format!(
+                "{} {} dmg {:.2} (x{:.3}), hit stop {}f/{}f{}",
+                if h.blocked { "BLOCKED" } else { "HIT" }, h.row, h.dmg, h.scale, h.hs_atk, h.hs_dmg,
+                h.react.as_ref().map(|r| format!(", {r}")).unwrap_or_default()
+            ));
+            f.dhit = Some(s.dummy.as_ref().unwrap().hits.len() - 1);
+            break;
+        }
+    }
+    prj_hit
+}
+
+/// spawn-wait origin, in frames (fitted on q2's spawn frames)
+const PRJ_T0: f32 = 0.0;
+
+/// record the live projectiles on the frame, then run their clocks one frame
+fn prj_tick(s: &mut St, f: &mut Frame, hit: Option<u32>) {
+    for p in &s.prj_live {
+        let k = p.spec.scale_at(p.tau);
+        let r = p.spec.spheres.iter().map(|x| x.r * k).fold(0.0, f32::max);
+        f.prj.push(PFrame { id: p.id, name: p.name.clone(), pos: p.pos, r, active: p.spec.hits_at(p.tau), hit: hit == Some(p.id) });
+    }
+    for p in s.prj_live.iter_mut() {
+        let rate = if p.slow > 0 {
+            p.slow -= 1;
+            PRJ_SLOW_RATE
+        } else {
+            1.0
+        };
+        p.tau += DT * rate;
+        p.age += 1;
+    }
+    // after 寿命 its collisions are off; the actor lingers for its end motion
+    s.prj_live.retain(|p| p.tau < p.spec.life + p.spec.end - 1e-6);
 }
 
 /// the dummy's frame: its anim (loaded through the loader like the move's) and position

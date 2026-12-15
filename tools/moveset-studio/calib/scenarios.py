@@ -199,6 +199,21 @@ ALL = ['bounds', 'reach', 'chain', 'chain_guard', 'ub_guard', 'quirks', 'air', '
 REST = ALL[1:]
 
 
+def prj(r, pads, P):
+    """Projectile moves with their flight recorded (rec.py --prj): Quirk 1 / Quirk 2 at new spacings, a
+    jab chain (jab 3 throws PrjMelee3_Ground), and held-out spacings."""
+    for name, btn, ds in (('q2', P.QUIRKTEC2, (100, 200, 300, 175)), ('q1', P.QUIRKTEC1, (120, 250, 320, 175))):
+        for d in ds:
+            r.mark(f'{name} {d}' + (' ho' if d == 175 else ''))
+            space(r, pads, P, d)
+            press(r, pads[0], (btn,), 3)
+            wait_idle(r, limit=500)
+    r.mark('chain 120')
+    space(r, pads, P, 120)
+    mash(r, pads[0], (P.NATTACK,), 240)
+    wait_idle(r)
+
+
 def all(r, pads, P):
     for n in ALL:
         globals()[n](r, pads, P)
