@@ -31,6 +31,14 @@ moveset-studio --add-item <project> <file> <path to a list entry, ending in [N]>
 moveset-studio --add-key <project> <file> <path> <value>
                                                   new DB file / row / list entry (copies) or a missing key;
                                                   then --set their values like any other (adds.txt)
+moveset-studio --keys <project> <file> <path>     keys the object at <path> lacks that the same place has in
+                                                  other rows / fighters (with an example value), for --add-key
+moveset-studio --remove-row <project> <file> <row>
+moveset-studio --remove-item <project> <file> <path to a list entry, ending in [N]>
+moveset-studio --remove-key <project> <file> <path>
+moveset-studio --remove-file <project> <file>     remove a DB row / list entry (a hitbox: <step>.コリジョン[N]) /
+                                                  key / whole file (export drops its dblist line); warns about
+                                                  hitboxes, DB values and Lua that still name it; --revert add N
 moveset-studio --clone-prj <project> <PlNN> <Attack> <Prj name> <new name>
                                                   a new projectile file copied from one the move fires, plus a
                                                   copy of its 弾 entry firing the new one (dblist line on export)
@@ -99,6 +107,14 @@ pub fn run(args: &[String]) -> Option<i32> {
             },
         ),
         "--add-key" if a.len() == 4 => add(a[0], project::Add::Key { file: db_rel(a[1]), path: project::parse_path(a[2]), value: a[3].into() }),
+        "--keys" if a.len() == 3 => keys(a[0], a[1], a[2]),
+        "--remove-row" if a.len() == 3 => drop(a[0], db_rel(a[1]), vec![Seg::Key(a[2].into())]),
+        "--remove-item" if a.len() == 3 => {
+            let path = project::parse_path(a[2]);
+            if matches!(path.last(), Some(Seg::Idx(_))) { drop(a[0], db_rel(a[1]), path) } else { Err(anyhow::anyhow!("{}: end the path in [N]", a[2])) }
+        }
+        "--remove-key" if a.len() == 3 => drop(a[0], db_rel(a[1]), project::parse_path(a[2])),
+        "--remove-file" if a.len() == 2 => drop(a[0], db_rel(a[1]), Vec::new()),
         "--clone-prj" if a.len() == 5 => clone_prj(a[0], a[1], a[2], a[3], a[4]),
         "--base" if a.len() == 2 && (a[1] == "mods" || a[1] == "vanilla") => base(a[0], a[1]),
         "--export" => export(a.first().copied().unwrap_or(".")),
@@ -593,6 +609,43 @@ fn add(proj: &str, a: project::Add) -> Result<()> {
         let mut np = list;
         np.push(Seg::Idx(n - 1));
         println!("new entry: {file} {}", project::path_text(&np));
+    }
+    Ok(())
+}
+
+fn drop(proj: &str, file: String, path: Vec<Seg>) -> Result<()> {
+    let mut p = Project::open_or_new(Path::new(proj))?;
+    let pl = project::fighter_of(&file).context("only fighter DB files (Character/Player/PlNN/...) for now")?.to_string();
+    let fm = Fmcli::from_env();
+    let db = fighter_db(&fm, &p, &pl);
+    let a = project::Add::Drop { file, path };
+    let what = a.describe();
+    let n = p.adds.len();
+    p.try_add(a.clone(), &db)?;
+    p.save()?;
+    println!("{what}  (--revert {proj} add {} undoes it)", n + 1);
+    let st = project::staged_db(Some(&p), &pl, &db)?;
+    for w in project::drop_refs(&p, &st, &db.parent().unwrap().join("lua"), &a) {
+        println!("warning: {w}");
+    }
+    Ok(())
+}
+
+fn keys(proj: &str, file: &str, path: &str) -> Result<()> {
+    let p = Project::open_or_new(Path::new(proj))?;
+    let file = db_rel(file);
+    let pl = project::fighter_of(&file).context("only fighter DB files (Character/Player/PlNN/...) for now")?.to_string();
+    let fm = Fmcli::from_env();
+    let st = project::staged_db(Some(&p), &pl, &fighter_db(&fm, &p, &pl))?;
+    let v = p.apply(&file, &data::read_db(&project::db_dir(&st).join(&file)));
+    let path = project::parse_path(path);
+    let have = project::get(&v, &path).with_context(|| format!("{file}: {} not found", project::path_text(&path)))?;
+    let ks = project::known_keys(&fm.cache, &file, &path, have);
+    if ks.is_empty() {
+        println!("no known keys missing");
+    }
+    for (rel, ex) in ks {
+        println!("{}  (e.g. {ex})", project::path_text(&rel));
     }
     Ok(())
 }

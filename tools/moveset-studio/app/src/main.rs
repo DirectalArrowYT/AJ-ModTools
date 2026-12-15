@@ -156,6 +156,12 @@ struct App {
     dirty: bool,
     /// a projectile clone asked for in the right panel: (attack, projectile, new name)
     want_clone: Option<(String, String, String)>,
+    /// an add or remove asked for in the right panel (Add::Row/Item/Key/Drop)
+    want_add: Option<project::Add>,
+    /// MS_AUTOSHOT_DO adds still to feed through want_add
+    autoshot_do: Option<Vec<project::Add>>,
+    /// what still names a removed row/file (adds.txt line -> warnings), shown under it in Changes
+    drop_warn: HashMap<String, Vec<String>>,
     /// the project's adds changed: reload the fighter
     reload: bool,
     terms: Terms,
@@ -341,8 +347,154 @@ const QUICK_DAMAGE: &[(&[&str], &str, &str)] = &[
 /// the Quick view: hit/cancel windows in frames, hitbox size/bone/offset, the main damage values
 #[allow(clippy::too_many_arguments)]
 /// every DamageParam row of an attack except `skip`, collapsed, editable (rows Lua applies by name have no hitbox)
+/// Add/remove buttons for the DB object at `file`/`path` (`v`: its current value): a list entry gets
+/// Duplicate/Remove, a top-level row Clone as/Remove, any object "+ key" (keys the same place has elsewhere)
+fn struct_bar(ui: &mut egui::Ui, cache: &std::path::Path, file: &str, path: &[Seg], v: &serde_json::Value, want: &mut Option<project::Add>) {
+    ui.horizontal_wrapped(|ui| {
+        match path.last() {
+            Some(Seg::Idx(_)) => {
+                if ui.small_button("Duplicate").on_hover_text("a copy of this entry at the end of its list").clicked() {
+                    *want = Some(project::Add::Item { file: file.into(), path: path.to_vec(), set: Vec::new() });
+                }
+                if ui.small_button("Remove").on_hover_text("drop this entry (the ones after it move up)").clicked() {
+                    *want = Some(project::Add::Drop { file: file.into(), path: path.to_vec() });
+                }
+            }
+            Some(Seg::Key(row)) if path.len() == 1 => {
+                let id = egui::Id::new(("rowclone", file, row));
+                let mut t: String = ui.data_mut(|d| d.get_temp::<String>(id)).unwrap_or_default();
+                ui.add(egui::TextEdit::singleline(&mut t).hint_text("new row name").desired_width(130.0));
+                if ui.small_button("Clone row").on_hover_text("a copy of this row under the new name").clicked() && !t.trim().is_empty() {
+                    *want = Some(project::Add::Row { file: file.into(), row: row.clone(), new: t.trim().to_string() });
+                }
+                ui.data_mut(|d| d.insert_temp(id, t));
+                if ui.small_button("Remove row").on_hover_text("drop this row; warns if a hitbox, DB value or the Lua still names it").clicked() {
+                    *want = Some(project::Add::Drop { file: file.into(), path: path.to_vec() });
+                }
+            }
+            _ => {}
+        }
+        if v.is_object() {
+            ui.menu_button("+ key", |ui| {
+                let ks = project::known_keys(cache, file, path, v);
+                if ks.is_empty() {
+                    ui.label("no keys missing (none known from other rows)");
+                }
+                egui::ScrollArea::vertical().max_height(320.0).show(ui, |ui| {
+                    for (rel, ex) in ks {
+                        if ui.button(format!("{}  = {ex}", project::path_text(&rel))).on_hover_text("as other rows have it; edit the value after").clicked() {
+                            *want = Some(project::Add::Key { file: file.into(), path: [path, &rel[..]].concat(), value: ex });
+                            ui.close();
+                        }
+                    }
+                });
+            });
+        }
+    });
+}
+
+/// editable tree of a DB value (scalars as fields, objects/lists nested), with add/remove buttons on each list entry
+#[allow(clippy::too_many_arguments)]
+fn db_tree(
+    ui: &mut egui::Ui,
+    proj: &mut Project,
+    terms: &Terms,
+    f: &Fighter,
+    cache: &std::path::Path,
+    file: &str,
+    root: &serde_json::Value,
+    v: &serde_json::Value,
+    path: Vec<Seg>,
+    want: &mut Option<project::Add>,
+) -> bool {
+    let mut changed = false;
+    let kids: Vec<(Seg, &serde_json::Value)> = match v {
+        serde_json::Value::Object(o) => o.iter().filter(|(k, _)| !k.starts_with("[コメント]")).map(|(k, x)| (Seg::Key(k.clone()), x)).collect(),
+        serde_json::Value::Array(a) => a.iter().enumerate().map(|(i, x)| (Seg::Idx(i), x)).collect(),
+        _ => return false,
+    };
+    let (leaves, groups): (Vec<_>, Vec<_>) = kids.into_iter().partition(|(_, x)| project::scalar_text(x).is_some());
+    if !leaves.is_empty() {
+        egui::Grid::new(("dbt", file, format!("{path:?}"))).num_columns(3).show(ui, |ui| {
+            for (s, _) in leaves {
+                let mut p = path.clone();
+                p.push(s);
+                changed |= edit_field(ui, proj, terms, &f.choices, file, root, p, 0.0);
+            }
+        });
+    }
+    for (s, x) in groups {
+        let mut p = path.clone();
+        p.push(s.clone());
+        let label = match &s {
+            Seg::Key(k) => terms.label(k).to_string(),
+            Seg::Idx(i) => format!("[{i}]"),
+        };
+        let comment = x.as_object().and_then(|o| o.get("[コメント]")).and_then(|c| c.as_str()).map(|c| format!("  {}", terms.label(c))).unwrap_or_default();
+        egui::CollapsingHeader::new(format!("{label}{comment}")).id_salt(("dbth", file, format!("{p:?}"))).show(ui, |ui| {
+            if matches!(s, Seg::Idx(_)) || x.is_object() {
+                struct_bar(ui, cache, file, &p, x, want);
+            }
+            changed |= db_tree(ui, proj, terms, f, cache, file, root, x, p.clone(), want);
+        });
+    }
+    changed
+}
+
+/// ActionAttackParam (the steps: tracking, turning, inertia, 弾 lists...) and CustomizeAttackParam, editable;
+/// each step names the AttackParam row holding its hitboxes and the anims that play it (its links)
+#[allow(clippy::too_many_arguments)]
+fn step_params(ui: &mut egui::Ui, proj: &mut Project, terms: &Terms, f: &Fighter, a: &Attack, cache: &std::path::Path, want: &mut Option<project::Add>) -> bool {
+    let mut changed = false;
+    let file = format!("{}/ActionAttackParam.json", a.db_rel);
+    let root = &a.action_param;
+    for (row, rv) in root.as_object().into_iter().flatten().filter(|(k, _)| !k.starts_with("[コメント]")) {
+        let Some(o) = rv.as_object() else { continue };
+        for (side, list) in o {
+            let Some(steps) = list.as_array() else { continue };
+            let air = side == "空中";
+            ui.horizontal(|ui| {
+                ui.strong(format!("{} {} ({} step{})", terms.label(row), terms.label(side), steps.len(), if steps.len() == 1 { "" } else { "s" }));
+            });
+            for (i, st) in steps.iter().enumerate() {
+                let path = vec![Seg::Key(row.clone()), Seg::Key(side.clone()), Seg::Idx(i)];
+                let (key, hb) = a.hitboxes(i as i32, air);
+                let anims: Vec<&str> = a.anims.iter().filter(|m| m.step == Some(i as i32) && m.key.to_lowercase().contains("air") == air).map(|m| m.key.as_str()).collect();
+                let comment = st.get("[コメント]").and_then(|c| c.as_str()).map(|c| terms.label(c)).unwrap_or_default();
+                egui::CollapsingHeader::new(format!("step {i}  {comment}")).id_salt(("aap", &a.name, row, side, i)).default_open(i == 0 && std::env::var_os("MS_OPEN_STEPS").is_some()).show(ui, |ui| {
+                    let link = if key.is_empty() { "no AttackParam row".to_string() } else { format!("hitboxes: AttackParam {key} ({} hitbox{})", hb.len(), if hb.len() == 1 { "" } else { "es" }) };
+                    ui.label(egui::RichText::new(format!("{link}; anims: {}", if anims.is_empty() { "-".into() } else { anims.join(", ") })).small().weak())
+                        .on_hover_text("the step's links: the Lua plays the step's anims and opens AttackParam <Attack>_<Ground|Air>_<step+1>");
+                    struct_bar(ui, cache, &file, &path, st, want);
+                    changed |= db_tree(ui, proj, terms, f, cache, &file, root, st, path.clone(), want);
+                });
+            }
+        }
+    }
+    if a.customize.as_object().is_some_and(|o| !o.is_empty()) {
+        ui.separator();
+        ui.strong("CustomizeAttackParam");
+        let cf = format!("{}/CustomizeAttackParam.json", a.db_rel);
+        for (row, rv) in a.customize.as_object().into_iter().flatten() {
+            let path = vec![Seg::Key(row.clone())];
+            ui.label(terms.label(row));
+            struct_bar(ui, cache, &cf, &path, rv, want);
+            changed |= db_tree(ui, proj, terms, f, cache, &cf, &a.customize, rv, path, want);
+        }
+    }
+    changed
+}
+
 /// the move's projectile files (`弾名` in ActionAttackParam), every value editable
-fn projectile_rows(ui: &mut egui::Ui, proj: &mut Project, terms: &Terms, f: &Fighter, a: &Attack, clone: &mut Option<(String, String, String)>) -> bool {
+fn projectile_rows(
+    ui: &mut egui::Ui,
+    proj: &mut Project,
+    terms: &Terms,
+    f: &Fighter,
+    a: &Attack,
+    clone: &mut Option<(String, String, String)>,
+    want: &mut Option<project::Add>,
+) -> bool {
     fn walk(ui: &mut egui::Ui, proj: &mut Project, terms: &Terms, f: &Fighter, file: &str, root: &serde_json::Value, v: &serde_json::Value, path: Vec<Seg>) -> bool {
         let mut changed = false;
         let kids: Vec<(Seg, &serde_json::Value)> = match v {
@@ -387,6 +539,9 @@ fn projectile_rows(ui: &mut egui::Ui, proj: &mut Project, terms: &Terms, f: &Fig
                     *clone = Some((a.name.clone(), name.clone(), t.trim().to_string()));
                 }
                 ui.data_mut(|d| d.insert_temp(id, t));
+                if ui.button("Remove file").on_hover_text("drop this projectile file (export takes it out of DB/dblist.txt); warns about 弾 entries and Lua still naming it. Remove a 弾 entry under Steps instead to stop just this move firing it").clicked() {
+                    *want = Some(project::Add::Drop { file: file.clone(), path: Vec::new() });
+                }
             });
             changed |= walk(ui, proj, terms, f, file, v, v, Vec::new());
         });
@@ -394,7 +549,17 @@ fn projectile_rows(ui: &mut egui::Ui, proj: &mut Project, terms: &Terms, f: &Fig
     changed
 }
 
-fn damage_rows(ui: &mut egui::Ui, proj: &mut Project, terms: &Terms, f: &Fighter, a: &Attack, skip: &[String]) -> bool {
+#[allow(clippy::too_many_arguments)]
+fn damage_rows(
+    ui: &mut egui::Ui,
+    proj: &mut Project,
+    terms: &Terms,
+    f: &Fighter,
+    a: &Attack,
+    skip: &[String],
+    cache: &std::path::Path,
+    want: &mut Option<project::Add>,
+) -> bool {
     let mut changed = false;
     let dp_file = format!("{}/DamageParam.json", a.db_rel);
     for (row, rv) in a.damage_param.as_object().into_iter().flatten() {
@@ -402,6 +567,7 @@ fn damage_rows(ui: &mut egui::Ui, proj: &mut Project, terms: &Terms, f: &Fighter
             continue;
         }
         egui::CollapsingHeader::new(terms.label(row)).id_salt(("dr", &a.name, row)).show(ui, |ui| {
+            struct_bar(ui, cache, &dp_file, &[Seg::Key(row.clone())], rv, want);
             for (g, gv) in rv.as_object().into_iter().flatten() {
                 let Some(obj) = gv.as_object() else { continue };
                 ui.label(egui::RichText::new(terms.label(g.strip_prefix("Group_").unwrap_or(g))).strong());
@@ -649,6 +815,7 @@ fn load_fighter(fm: &Fmcli, pl: &str, force: bool, base: Option<&Project>, log: 
         let db_rel = format!("Character/Player/{pl}/Attack/{name}");
         let mut a = data::build_attack(&name, &db_rel, &lua, data::read_db(&ap), data::read_db(&adir.join("DamageParam.json")));
         a.action_param = data::read_db(&adir.join("ActionAttackParam.json"));
+        a.customize = data::read_db(&adir.join("CustomizeAttackParam.json"));
         // shared `EBattleAnimId` names the fighter's table lacks are other fighters' (the target's damage reactions)
         // or common ones: not this move's anims
         a.anims.retain(|m| table.contains_key(&m.key) || lua.contains(&format!("AnimationId::{}", m.key)) || !lua.contains(&format!("AnimId::{}", m.key)));
@@ -813,6 +980,9 @@ impl App {
             project: Project::open_or_new(&default_project_dir()).expect("project"),
             dirty: false,
             want_clone: None,
+            want_add: None,
+            autoshot_do: None,
+            drop_warn: HashMap::new(),
             reload: false,
             terms: Terms::load(),
             export_status: String::new(),
@@ -1288,11 +1458,11 @@ impl App {
                     ui.heading(roster::attack_title(&a.name, &f.moves).0);
                     ui.label(egui::RichText::new("No animation found for this move (its Lua isn't one the app can read), so there's no timeline or hitbox preview. Its damage rows are all editable here.").weak());
                     ui.separator();
-                    changed = damage_rows(ui, &mut self.project, &self.terms, &f, a, &[]);
+                    changed = damage_rows(ui, &mut self.project, &self.terms, &f, a, &[], &self.fm.cache, &mut self.want_add);
                     if !a.projectiles.is_empty() {
                         ui.separator();
                         ui.strong("Projectiles");
-                        changed |= projectile_rows(ui, &mut self.project, &self.terms, &f, a, &mut self.want_clone);
+                        changed |= projectile_rows(ui, &mut self.project, &self.terms, &f, a, &mut self.want_clone, &mut self.want_add);
                     }
                     ui.separator();
                     self.changes_list(ui);
@@ -1471,7 +1641,7 @@ impl App {
                     ui.separator();
                     egui::CollapsingHeader::new(format!("Projectiles this move fires ({})", a.projectiles.len())).id_salt("q_prj").show(ui, |ui| {
                         ui.label(egui::RichText::new("size (スケール), hitbox radius (コリジョン 半径), lifetime (寿命), speed...").small().weak());
-                        changed |= projectile_rows(ui, &mut self.project, &self.terms, &f, a, &mut self.want_clone);
+                        changed |= projectile_rows(ui, &mut self.project, &self.terms, &f, a, &mut self.want_clone, &mut self.want_add);
                     });
                 }
             } else {
@@ -1488,8 +1658,10 @@ impl App {
                 let base = vec![Seg::Key(key.clone()), Seg::Key("コリジョン".into()), Seg::Idx(i)];
                 let at = |k: &str| [base.clone(), vec![Seg::Key(k.into())]].concat();
                 egui::CollapsingHeader::new(format!("#{i} {} {}", h.socket, self.terms.label(&h.shape))).id_salt(("hb", i)).default_open(true).show(ui, |ui| {
+                    let hv = project::get(&a.attack_param, &base).cloned().unwrap_or_default();
+                    struct_bar(ui, &self.fm.cache, &ap_file, &base, &hv, &mut self.want_add);
                     egui::Grid::new(("hbg", i)).num_columns(3).show(ui, |ui| {
-                        let obj = project::get(&a.attack_param, &base).and_then(|v| v.as_object()).cloned().unwrap_or_default();
+                        let obj = hv.as_object().cloned().unwrap_or_default();
                         for (k, v) in &obj {
                             if k == "ソケット" {
                                 changed |= socket_field(ui, &mut self.project, &self.terms, &f.skel, &ap_file, &a.attack_param, at(k));
@@ -1517,6 +1689,7 @@ impl App {
                     continue;
                 };
                 ui.strong(format!("Damage: {}", self.terms.label(&row)));
+                struct_bar(ui, &self.fm.cache, &dp_file, &[Seg::Key(row.clone())], rv, &mut self.want_add);
                 for (g, gv) in rv.as_object().into_iter().flatten() {
                     let Some(obj) = gv.as_object() else { continue };
                     egui::CollapsingHeader::new(self.terms.label(g.strip_prefix("Group_").unwrap_or(g))).id_salt(("dg", &row, g)).default_open(g == "Group_Basic").show(ui, |ui| {
@@ -1540,15 +1713,20 @@ impl App {
                 ui.separator();
                 egui::CollapsingHeader::new(format!("Other damage rows of this move ({others})")).id_salt("otherrows").show(ui, |ui| {
                     ui.label(egui::RichText::new("rows no hitbox here points at: other steps, or ones the Lua applies by name").small().weak());
-                    changed |= damage_rows(ui, &mut self.project, &self.terms, &f, a, &rows);
+                    changed |= damage_rows(ui, &mut self.project, &self.terms, &f, a, &rows, &self.fm.cache, &mut self.want_add);
                 });
             }
             if !a.projectiles.is_empty() {
                 ui.separator();
                 egui::CollapsingHeader::new(format!("Projectiles ({})", a.projectiles.len())).id_salt("f_prj").show(ui, |ui| {
-                    changed |= projectile_rows(ui, &mut self.project, &self.terms, &f, a, &mut self.want_clone);
+                    changed |= projectile_rows(ui, &mut self.project, &self.terms, &f, a, &mut self.want_clone, &mut self.want_add);
                 });
             }
+            ui.separator();
+            egui::CollapsingHeader::new("Steps (ActionAttackParam / CustomizeAttackParam)").id_salt("aap_panel").default_open(std::env::var_os("MS_OPEN_STEPS").is_some()).show(ui, |ui| {
+                ui.label(egui::RichText::new("tracking (追従), turning (旋回), inertia (慣性), 弾 lists... per step; the training stage reruns on each edit").small().weak());
+                changed |= step_params(ui, &mut self.project, &self.terms, &f, a, &self.fm.cache, &mut self.want_add);
+            });
             ui.separator();
             ui.collapsing("Lua plan", |ui| {
                 for (func, evs) in &a.plan {
@@ -1591,6 +1769,17 @@ impl App {
                 self.dirty = true;
             }
             let mut revert_a = None;
+            if let Some(f) = self.fighter.clone() {
+                let missing: Vec<project::Add> = self.project.adds.iter().filter(|a| matches!(a, project::Add::Drop { .. }) && !self.drop_warn.contains_key(&a.text())).cloned().collect();
+                if !missing.is_empty() {
+                    let (root, _) = modpaks::fighter_root(&self.fm, &f.pl, !self.project.vanilla, &modpaks::export_prefix(&self.project.name), &|_| {});
+                    let st = project::staged_db(Some(&self.project), &f.pl, &root.join("db")).unwrap_or(root.join("db"));
+                    for a in missing {
+                        let w = if project::fighter_of(a.target()) == Some(f.pl.as_str()) { project::drop_refs(&self.project, &st, &root.join("lua"), &a) } else { Vec::new() };
+                        self.drop_warn.insert(a.text(), w);
+                    }
+                }
+            }
             for (i, a) in self.project.adds.iter().enumerate() {
                 ui.horizontal_wrapped(|ui| {
                     if ui.small_button("revert").on_hover_text("drop it, and the edits made on what it added").clicked() {
@@ -1598,6 +1787,9 @@ impl App {
                     }
                     ui.label(egui::RichText::new(a.describe()).monospace().size(11.0)).on_hover_text(a.text().replace('\t', "  "));
                 });
+                for w in self.drop_warn.get(&a.text()).into_iter().flatten() {
+                    ui.colored_label(Color32::from_rgb(230, 190, 90), format!("   still named: {w}"));
+                }
             }
             if let Some(i) = revert_a {
                 self.project.remove_add(i);
@@ -2227,6 +2419,27 @@ impl App {
             return;
         }
         self.t = t;
+        // MS_AUTOSHOT_DO="<adds.txt line>|<line>...": feed those adds through the panel buttons' path (want_add), once
+        if let Ok(v) = std::env::var("MS_AUTOSHOT_DO") {
+            if self.autoshot_do.is_none() {
+                self.autoshot_do = Some(project::parse_adds(&v.replace('|', "\n").replace("\\t", "\t")));
+            }
+            if let Some(list) = self.autoshot_do.as_mut() {
+                if self.want_add.is_none() && !self.reload && !list.is_empty() {
+                    self.want_add = Some(list.remove(0));
+                    // the add reloads the fighter: pick the move again after
+                    self.autoshot.as_mut().unwrap().4 = 1;
+                    return;
+                }
+                if !list.is_empty() || self.reload {
+                    return;
+                }
+            }
+        }
+        // MS_AUTOSHOT_FULL=1: the Full (every DB value) right panel instead of Quick
+        if std::env::var_os("MS_AUTOSHOT_FULL").is_some() {
+            self.full = true;
+        }
         // MS_AUTOSHOT_CAM=yaw,pitch,dist,target z
         if let Some(c) = std::env::var("MS_AUTOSHOT_CAM").ok() {
             let v: Vec<f32> = c.split(',').filter_map(|x| x.trim().parse().ok()).collect();
@@ -2730,6 +2943,27 @@ impl eframe::App for App {
                 Err(e) => self.status = format!("clone: {e:#}"),
             }
         }
+        if let (Some(add), Some(f)) = (self.want_add.take(), self.fighter.clone()) {
+            let (root, _) = modpaks::fighter_root(&self.fm, &f.pl, !self.project.vanilla, &modpaks::export_prefix(&self.project.name), &|_| {});
+            let what = add.describe();
+            match self.project.try_add(add.clone(), &root.join("db")) {
+                Ok(()) => {
+                    let mut warn = Vec::new();
+                    if matches!(add, project::Add::Drop { .. }) {
+                        if let Ok(st) = project::staged_db(Some(&self.project), &f.pl, &root.join("db")) {
+                            warn = project::drop_refs(&self.project, &st, &root.join("lua"), &add);
+                        }
+                    }
+                    self.status = if warn.is_empty() { what } else { format!("{what}: but {} (see Changes)", warn[0]) };
+                    if !warn.is_empty() {
+                        self.drop_warn.insert(add.text(), warn);
+                    }
+                    self.dirty = true;
+                    self.reload = true;
+                }
+                Err(e) => self.status = format!("{what}: {e:#}"),
+            }
+        }
         if self.reload && !self.busy {
             self.reload = false;
             self.save_project();
@@ -2835,7 +3069,12 @@ fn main() -> eframe::Result {
     }
     let opts = eframe::NativeOptions {
         viewport: {
-            let v = egui::ViewportBuilder::default().with_inner_size([1500.0, 950.0]).with_title("Moveset Studio").with_app_id("moveset-studio");
+            // MS_WINDOW_SIZE=WxH (autoshots of long panels)
+            let size = std::env::var("MS_WINDOW_SIZE")
+                .ok()
+                .and_then(|v| v.split_once('x').and_then(|(w, h)| Some([w.parse::<f32>().ok()?, h.parse::<f32>().ok()?])))
+                .unwrap_or([1500.0, 950.0]);
+            let v = egui::ViewportBuilder::default().with_inner_size(size).with_title("Moveset Studio").with_app_id("moveset-studio");
             // MS_AUTOSHOT_OFFSCREEN=1: test runs open their window off the desktop
             if std::env::var_os("MS_AUTOSHOT_OFFSCREEN").is_some() { v.with_position([-6000.0, -6000.0]).with_taskbar(false) } else { v }
         },

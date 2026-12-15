@@ -667,9 +667,13 @@ active, recovery, on hit, on block, damage after scaling), a `frame data:` line 
 4. Frame data and advantage readout (input strings and combo replay dropped 2026-12-15: the editor doesn't need them).
 5. Effects (rides on phase 4).
 
-The GUI adds and removes that are CLI-only today go in alongside: DB rows,
-hitboxes, keys, projectiles and the ActionAttackParam/CustomizeAttackParam
-panels. That way a move can be built, tested and tuned without leaving the app.
+The GUI adds and removes (DB rows, hitboxes, keys, projectiles) and the
+ActionAttackParam/CustomizeAttackParam panels go in alongside. That way a move
+can be built, tested and tuned without leaving the app. Done 2026-12-15 on
+branch studio-authoring: removes are `drop` adds (edits on later list entries
+renumbered, the dblist line of a removed file dropped on export, references
+still naming a removed row warned about), and the Full panel has the buttons
+and a Steps section; see AGENTS.md.
 
 ### Phase 1 status (2026-12-14): Lua runner + timeline
 

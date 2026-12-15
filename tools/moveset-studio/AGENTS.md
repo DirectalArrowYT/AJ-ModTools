@@ -63,6 +63,12 @@ $MS --add-row  $P Character/Player/Pl13/Attack/Unique2/DamageParam.json '地上�
 $MS --add-key  $P Character/Player/Pl13/Attack/Unique2/DamageParam.json '地上個性2.属性.スーパーアーマー無効' True
 $MS --add-item $P <file> 'Melee_Ground_1.コリジョン[0]'          # a new hitbox: copy of [0] at the end of the list
 $MS --add-file $P <file> <new file>                              # any DB file copied under a new path
+$MS --keys     $P <file> '地上個性2.属性'                           # keys that object lacks that other rows/fighters have
+# removes (adds.txt "drop" lines; --revert $P add <N> undoes): each warns about hitboxes, DB values and Lua naming it
+$MS --remove-row  $P Character/Player/Pl02/Attack/Melee/DamageParam.json '地上格闘4(フィニッシュ)'
+$MS --remove-item $P Character/Player/Pl02/Attack/Melee/AttackParam.json 'Melee_Ground_5.コリジョン[1]'   # a hitbox
+$MS --remove-key  $P <file> <path>
+$MS --remove-file $P Character/Player/Pl02/Projectile/PrjAwakingMissile.json   # export drops its dblist line
 ```
 
 ### Training stage run (`--sim`)
@@ -122,6 +128,19 @@ $MS --sim-check Pl02                            # replay the AJBot recordings (c
   add <N>` drops one with the edits made on what it created. New DB files get their `DB/dblist.txt` line on export:
   the pak carries the dblist the game would load (the highest-priority mod's, else the game's) with the new lines
   merged in, so re-export if that mod changes its dblist.
+- Removes are adds too (`drop` lines), applied in the same order. Removing a list entry renumbers the edits on the
+  entries after it (and back on revert); edits on what was removed go with it. A removed file leaves the dblist the
+  pak carries, so the game stops loading it. A removed row or file that a hitbox, another DB value or the fighter's
+  Lua still names is reported (CLI: `warning:` lines; GUI: yellow lines under it in **Changes**): fix those or the
+  game may read a missing row.
+- GUI (right panel, **Full**): each hitbox has **Duplicate** / **Remove** / **+ key**; each damage row **Clone row**
+  (new name) / **Remove row** / **+ key**; each projectile **Clone** / **Remove file**. **+ key** lists the keys the
+  same place has in other rows and fighters, with an example value. **Steps (ActionAttackParam /
+  CustomizeAttackParam)** edits every step value (tracking 追従, turning 旋回, inertia 慣性, 弾 entries...), with the
+  same buttons on each step and list entry, and shows each step's links (its AttackParam row and the anims that play
+  it). The training stage reruns on each edit. Every add and remove is a line in **Changes** with a revert button.
+  Tests: `MS_AUTOSHOT_DO="<adds.txt line>|..."` (tabs as `\t`) feeds adds through the panel's path,
+  `MS_AUTOSHOT_FULL=1`, `MS_OPEN_STEPS=1`, `MS_WINDOW_SIZE=1500x1400`.
 - Deluxe clones (`DeluxeEdition/clones.txt`): Lua the clone doesn't ship, and its model, come from the base fighter,
   as ajclone does in game. Anims the Lua names that the fighter's anim table lacks are listed with why: `dm*` keys
   are the grabbed opponent's reactions; others (e.g. `AttackGuardCancel`) the game resolves natively, no preview.

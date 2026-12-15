@@ -17,10 +17,6 @@ When an entry is done, move it to **Done** with the commit hash.
 
 ## Open
 
-- [ ] Remove hitboxes, DB rows and list entries (maintainer, 2026-12-05)
-  Missing: adds (new files, rows, list entries such as a `コリジョン` hitbox, keys, with dblist lines) are done
-  (see Done). Removing one is not; nor is a UI button for `--add-row`/`--add-item`/`--add-key`.
-- [ ] ActionAttackParam / CustomizeAttackParam panels (maintainer, 2026-12-05)
 - [ ] Export without Python (port dbedit and pakbuild into the app) (maintainer, 2026-12-05)
 - [ ] Neither export has been loaded in the game yet (maintainer, 2026-12-05)
   Wanted: the first in-game test of a DB pak plus a timing container.
@@ -48,6 +44,16 @@ When an entry is done, move it to **Done** with the commit hash.
   exist in a mod").
 
 ## Done
+
+- [x] Remove hitboxes, DB rows and list entries (maintainer, 2026-12-05) (COMMIT)
+  `--remove-row/-item/-key/-file` and GUI buttons (**Remove**, **Remove row**, **Remove file**), plus GUI buttons for
+  the adds (**Duplicate**, **Clone row**, **+ key** with the keys other rows have; `--keys` in the CLI). Removes are
+  `drop` lines in adds.txt, undone from **Changes**; a removed file leaves the exported dblist; hitboxes, DB values
+  and Lua still naming a removed row/file are warned about. Checked: an export with 8 adds/removes reads back as
+  expected (pakbuild extract).
+- [x] ActionAttackParam / CustomizeAttackParam panels (maintainer, 2026-12-05) (COMMIT)
+  **Steps** in the Full panel: every step value editable (tracking, turning, inertia, 弾 lists), steps and entries
+  duplicated/removed, keys added, each step's AttackParam row and anims shown; the training stage reruns on edits.
 
 - [x] GIF of a move from the editor camera (maintainer, 2026-12-15)
   Timeline "GIF" menu: record the whole move or from the playhead, at game speed (slow motion included), width and

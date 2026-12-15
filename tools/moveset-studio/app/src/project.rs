@@ -279,13 +279,34 @@ impl Project {
         if self.adds.contains(&a) {
             bail!("already in adds.txt: {}", a.describe());
         }
-        self.adds.push(a);
+        self.adds.push(a.clone());
         if let Err(e) = staged_db(Some(self), &pl, db) {
             self.adds.pop();
             let _ = staged_db(Some(self), &pl, db);
             return Err(e);
         }
+        if let Add::Drop { file, path } = &a {
+            // edits on what is gone go with it; edits on later entries of the same list move up one
+            self.edits.retain(|e| !(&e.file == file && e.path.starts_with(path)));
+            self.shift_entries(file, path, false);
+        }
         Ok(())
+    }
+
+    /// after list entry `path` of `file` is dropped (`back` false) or restored (true), renumber the edits
+    /// on the entries after it
+    fn shift_entries(&mut self, file: &str, path: &[Seg], back: bool) {
+        let Some(Seg::Idx(n)) = path.last() else { return };
+        let k = path.len() - 1;
+        for e in self.edits.iter_mut().filter(|e| e.file == file && e.path.len() > k && e.path[..k] == path[..k]) {
+            if let Seg::Idx(i) = &mut e.path[k] {
+                if back && *i >= *n {
+                    *i += 1;
+                } else if !back && *i > *n {
+                    *i -= 1;
+                }
+            }
+        }
     }
 
     /// A new projectile `new` for move `attack`: a copy of projectile file `src` (in the fighter's Projectile/),
@@ -327,6 +348,10 @@ impl Project {
             Add::Row { file, new, .. } => self.edits.retain(|e| !(&e.file == file && e.path.first() == Some(&Seg::Key(new.clone())))),
             Add::Key { file, path, .. } => self.edits.retain(|e| !(&e.file == file && e.path.starts_with(path))),
             Add::Item { .. } => {}
+            Add::Drop { file, path } => {
+                let (file, path) = (file.clone(), path.clone());
+                self.shift_entries(&file, &path, true);
+            }
         }
         Some(a)
     }
@@ -372,6 +397,8 @@ impl Project {
 /// item  <DB file>  <path to a list entry, ending in [N]>  [<key>=<value>...]
 ///                                     a copy of that entry at the end of its list, with those keys of it set
 /// key   <DB file>  <path>  <value>    a key the file lacks (objects on the way are created)
+/// drop  <DB file>  [<path>]           remove a row, list entry or key; with no path, the whole file (export
+///                                     drops its DB/dblist.txt line so the game stops loading it)
 /// ```
 /// Edits on what an add creates are normal edits: their old value is the copied one.
 #[derive(Clone, Debug, PartialEq)]
@@ -380,6 +407,7 @@ pub enum Add {
     Row { file: String, row: String, new: String },
     Item { file: String, path: Vec<Seg>, set: Vec<(String, String)> },
     Key { file: String, path: Vec<Seg>, value: String },
+    Drop { file: String, path: Vec<Seg> },
 }
 
 impl Add {
@@ -387,7 +415,7 @@ impl Add {
     pub fn target(&self) -> &str {
         match self {
             Add::File { new, .. } => new,
-            Add::Row { file, .. } | Add::Item { file, .. } | Add::Key { file, .. } => file,
+            Add::Row { file, .. } | Add::Item { file, .. } | Add::Key { file, .. } | Add::Drop { file, .. } => file,
         }
     }
 
@@ -403,6 +431,8 @@ impl Add {
                 t
             }
             Add::Key { file, path, value } => format!("key\t{file}\t{}\t{value}", path_text(path)),
+            Add::Drop { file, path } if path.is_empty() => format!("drop\t{file}"),
+            Add::Drop { file, path } => format!("drop\t{file}\t{}", path_text(path)),
         }
     }
 
@@ -420,6 +450,8 @@ impl Add {
                 set.iter().map(|(k, v)| format!(", {k} = {v}")).collect::<String>()
             ),
             Add::Key { file, path, value } => format!("{}: new key {} = {value}", short(file), path_text(path)),
+            Add::Drop { file, path } if path.is_empty() => format!("removed file {}", short(file)),
+            Add::Drop { file, path } => format!("{}: removed {}", short(file), path_text(path)),
         }
     }
 }
@@ -449,6 +481,8 @@ pub fn parse_adds(t: &str) -> Vec<Add> {
                 set: w[3..].iter().filter_map(|kv| kv.split_once('=')).map(|(k, v)| (k.to_string(), v.to_string())).collect(),
             },
             ("key", 4) => Add::Key { file: w[1].into(), path: parse_path(w[2]), value: w[3].into() },
+            ("drop", 2) => Add::Drop { file: w[1].into(), path: Vec::new() },
+            ("drop", 3) => Add::Drop { file: w[1].into(), path: parse_path(w[2]) },
             _ => continue,
         };
         out.push(a);
@@ -564,8 +598,166 @@ pub fn apply_add(db: &Path, a: &Add) -> Result<()> {
             *cur = Value::String(value.clone());
             write_layout(&p, &v, &l)?;
         }
+        Add::Drop { file, path } if path.is_empty() => {
+            let p = db.join(file);
+            if !p.is_file() {
+                bail!("{file} not found");
+            }
+            std::fs::remove_file(&p)?;
+        }
+        Add::Drop { file, path } => {
+            let p = db.join(file);
+            let (mut v, l) = read_layout(&p)?;
+            let parent = &path[..path.len() - 1];
+            let up = get_mut(&mut v, parent).with_context(|| format!("{file}: {} not found", path_text(parent)))?;
+            let gone = match (path.last().unwrap(), up) {
+                (Seg::Key(k), Value::Object(o)) => o.shift_remove(k).is_some(),
+                (Seg::Idx(n), Value::Array(a)) if *n < a.len() => {
+                    a.remove(*n);
+                    true
+                }
+                _ => false,
+            };
+            if !gone {
+                bail!("{file}: {} not found", path_text(path));
+            }
+            write_layout(&p, &v, &l)?;
+        }
     }
     Ok(())
+}
+
+/// what still points at `a` (a Drop) once it is gone: hitboxes/DB values naming the dropped row or file (in the
+/// fighter's staged DB `db`, with the project's edits) and the fighter's Lua (`lua`: the fighter's cached lua/ dir)
+pub fn drop_refs(p: &Project, db: &Path, lua: &Path, a: &Add) -> Vec<String> {
+    let Add::Drop { file, path } = a else { return Vec::new() };
+    // the name others would use: a top-level row's key, or a file's stem (projectile 弾名)
+    let name = match path.as_slice() {
+        [] => Path::new(file).file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default(),
+        [Seg::Key(k)] => k.clone(),
+        _ => return Vec::new(),
+    };
+    let mut out = Vec::new();
+    let Some(pl) = fighter_of(file) else { return out };
+    let root = db_dir(db);
+    for f in crate::import::find_files(&root.join(format!("Character/Player/{pl}")), ".json") {
+        let rel = f.strip_prefix(&root).unwrap_or(&f).to_string_lossy().replace('\\', "/");
+        if rel == *file {
+            continue;
+        }
+        let v = p.apply(&rel, &crate::data::read_db(&f));
+        let mut at = Vec::new();
+        find_str(&v, &name, &mut Vec::new(), &mut at);
+        if !at.is_empty() {
+            let short = rel.rsplit('/').take(2).collect::<Vec<_>>().into_iter().rev().collect::<Vec<_>>().join("/");
+            let first: Vec<String> = at.iter().take(2).map(|q| path_text(q)).collect();
+            let more = if at.len() > 2 { format!(" and {} more", at.len() - 2) } else { String::new() };
+            out.push(format!("{short} {}{more} still name{} {name}", first.join(", "), if at.len() == 1 { "s" } else { "" }));
+        }
+    }
+    for f in crate::import::find_files(lua, ".lua") {
+        let t = String::from_utf8_lossy(&std::fs::read(&f).unwrap_or_default()).into_owned();
+        let n = t.lines().filter(|l| l.contains(&format!("\"{name}\"")) || l.contains(&format!("'{name}'"))).count();
+        if n > 0 {
+            out.push(format!("{} names {name} ({n} line{})", f.file_name().unwrap_or_default().to_string_lossy(), if n == 1 { "" } else { "s" }));
+        }
+    }
+    out
+}
+
+fn find_str(v: &Value, name: &str, at: &mut Vec<Seg>, out: &mut Vec<Vec<Seg>>) {
+    match v {
+        Value::String(s) if s == name => out.push(at.clone()),
+        Value::Object(o) => {
+            for (k, x) in o {
+                at.push(Seg::Key(k.clone()));
+                find_str(x, name, at, out);
+                at.pop();
+            }
+        }
+        Value::Array(a) => {
+            for (i, x) in a.iter().enumerate() {
+                at.push(Seg::Idx(i));
+                find_str(x, name, at, out);
+                at.pop();
+            }
+        }
+        _ => {}
+    }
+}
+
+/// `path` with its row and list indices generalised (`*`), so the same place in other rows/entries matches
+fn shape(path: &[Seg]) -> String {
+    path.iter()
+        .enumerate()
+        .map(|(i, s)| match s {
+            Seg::Key(_) if i == 0 => "*".to_string(),
+            Seg::Key(k) => k.clone(),
+            Seg::Idx(_) => "[*]".to_string(),
+        })
+        .collect::<Vec<_>>()
+        .join("/")
+}
+
+/// Keys the object at `path` in `file` could have: every leaf found under the same place (any row, any entry) in
+/// files of the same name across the cached fighters' DBs, minus the ones `have` (the object) already has.
+/// Returns (path relative to the object, an example value), for `Add::Key`.
+pub fn known_keys(cache: &Path, file: &str, path: &[Seg], have: &Value) -> Vec<(Vec<Seg>, String)> {
+    use std::collections::BTreeMap;
+    use std::sync::{Mutex, OnceLock};
+    static MEMO: OnceLock<Mutex<std::collections::HashMap<(String, String), BTreeMap<String, (Vec<Seg>, String)>>>> = OnceLock::new();
+    let base = file.rsplit('/').next().unwrap_or(file).to_string();
+    let want = shape(path);
+    let mut memo = MEMO.get_or_init(Default::default).lock().unwrap();
+    let found = memo.entry((base.clone(), want.clone())).or_insert_with(|| {
+        let mut found: BTreeMap<String, (Vec<Seg>, String)> = BTreeMap::new();
+        fn leaves(v: &Value, at: &mut Vec<Seg>, out: &mut Vec<(Vec<Seg>, String)>) {
+            match v {
+                Value::Object(o) => {
+                    for (k, x) in o {
+                        if k.starts_with("[コメント]") {
+                            continue;
+                        }
+                        at.push(Seg::Key(k.clone()));
+                        leaves(x, at, out);
+                        at.pop();
+                    }
+                }
+                Value::Array(a) => {
+                    for (i, x) in a.iter().enumerate() {
+                        at.push(Seg::Idx(i));
+                        leaves(x, at, out);
+                        at.pop();
+                    }
+                }
+                _ => out.push((at.clone(), scalar_text(v).unwrap_or_default())),
+            }
+        }
+        for d in std::fs::read_dir(cache).into_iter().flatten().flatten() {
+            let db = d.path().join("db");
+            if !d.file_name().to_string_lossy().starts_with("Pl") || !db.is_dir() {
+                continue;
+            }
+            for f in crate::import::find_files(&db, &base).filter(|f| f.file_name().is_some_and(|n| n.to_string_lossy() == base)) {
+                let mut all = Vec::new();
+                leaves(&crate::data::read_db(&f), &mut Vec::new(), &mut all);
+                for (lp, val) in all {
+                    // lp must sit under a place shaped like `path`: its first path.len() segs match
+                    if lp.len() <= path.len() || shape(&lp[..path.len()]) != want {
+                        continue;
+                    }
+                    let rel = &lp[path.len()..];
+                    // keep relative paths keyed, not indexed (a new key, not a new entry)
+                    if rel.iter().any(|s| matches!(s, Seg::Idx(_))) {
+                        continue;
+                    }
+                    found.entry(path_text(rel)).or_insert((rel.to_vec(), val));
+                }
+            }
+        }
+        found
+    });
+    found.values().filter(|(rel, _)| get(have, rel).is_none() && !(rel.len() > 1 && get(have, &rel[..1]).is_some_and(|x| !x.is_object()))).cloned().collect()
 }
 
 /// path of the first `弾` list entry whose `弾名` is `name`
@@ -797,6 +989,11 @@ pub fn export(p: &Project, fm: &crate::import::Fmcli, log: &dyn Fn(String)) -> R
             // files an add wrote that no edit touched go in as the stage has them
             for a in p.adds.iter().filter(|a| fighter_of(a.target()) == Some(*pl)) {
                 let to = db_dir(&build).join(a.target());
+                if !db_dir(&db).join(a.target()).exists() {
+                    // removed (a dropped file): nothing to pack, its dblist line goes below
+                    report.push_str(&format!("+ {}\n", a.describe()));
+                    continue;
+                }
                 if !to.exists() {
                     std::fs::create_dir_all(to.parent().unwrap())?;
                     std::fs::copy(db_dir(&db).join(a.target()), &to)?;
@@ -820,8 +1017,24 @@ pub fn export(p: &Project, fm: &crate::import::Fmcli, log: &dyn Fn(String)) -> R
         cmd.arg(tools.join("pakbuild/pakbuild.py")).arg("build").arg(&build).arg(&pak);
         // new DB files need a DB/dblist.txt line; the game reads one dblist.txt (the highest-priority pak's), so
         // the pak carries that one with the new lines merged in
-        if p.adds.iter().any(|a| matches!(a, Add::File { .. })) {
-            let (dbl, from) = crate::modpaks::dblist(fm, &prefix)?;
+        let dropped: Vec<&str> = p.adds.iter().filter_map(|a| match a {
+            Add::Drop { file, path } if path.is_empty() => Some(file.as_str()),
+            _ => None,
+        }).collect();
+        if p.adds.iter().any(|a| matches!(a, Add::File { .. })) || !dropped.is_empty() {
+            let (mut dbl, from) = crate::modpaks::dblist(fm, &prefix)?;
+            if !dropped.is_empty() {
+                // removed files: their lines leave the dblist the pak carries, so the game no longer loads them
+                let raw = std::fs::read(&dbl)?;
+                let nl: &[u8] = if raw.windows(2).any(|w| w == b"\r\n") { b"\r\n" } else { b"\n" };
+                let text = String::from_utf8_lossy(&raw).into_owned();
+                let sep = std::str::from_utf8(nl).unwrap();
+                let kept: Vec<&str> = text.split(sep).filter(|l| !dropped.iter().any(|d| l.trim().eq_ignore_ascii_case(d))).collect();
+                let out = outd.join("dblist_base.txt");
+                std::fs::write(&out, kept.join(sep))?;
+                report.push_str(&format!("\nDB/dblist.txt: {} line(s) removed for the removed files.\n", text.split(sep).count() - kept.len()));
+                dbl = out;
+            }
             cmd.arg("--dblist").arg(&dbl);
             report.push_str(&match from {
                 Some(m) => format!("\nDB/dblist.txt: {m}'s, with the new files added. Re-export if that mod changes its dblist.\n"),
