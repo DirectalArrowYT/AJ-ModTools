@@ -318,16 +318,46 @@ Built: the dummy (`dummy.rs`), the hit test, the calibration pipeline
   - Vertical speed and root-motion rise wait for AN_SetAirialState.
 - **Projectiles.** Spawned from Prj collision rows (socket, offset, radius,
   lifetime), held still at the spawn pose; flight is not modelled yet (step 3).
-- **--sim-check** (in-sample: the rules were fitted on these same recordings):
-  - Hit frames are mostly 1–2 f early. The sim's hit lands one frame before the game's damage frame, consistently, and this is reported, not hidden.
-  - Damage and hit stop are exact on 35 of 41 hits.
-  - Reactions match 35 of 41.
-  - The big misses: the q2 multi-hit (1 of 7 hits), late chain hits once the dummy drifts, and the tech runs. In the tech recordings the dummy jumped from the mash, but the sim's tech dummy stands.
+- **Stage walls.** The `bounds` scenario walks P1 into each wall of St809. `reduce.py` stores the extremes of
+  both fighters' centers over every recording, x ±2355 and y ±2347 cm, as `bounds`, and each obs stores its line
+  frame (`origin`, `dir`). `--sim-check` puts a wall where the line runs into the bounds at more than ~12 degrees
+  (at a shallower angle the fighters slide along it). A dummy at the wall stops there and holds the attacker back at
+  the contact gap. `--wall cm` and the GUI wall checkbox do the same by hand. Reaction curves recorded against a
+  wall are flagged (`wall` in rules.json), and an open-stage curve is preferred.
+- **Multi-hit interval.** The 連続ヒット interval timer stops while the attacker is frozen in hit stop, so a 0.15 s
+  (9 f) row lands every 11 f on hit and every 12 f on guard.
+- **Held-out recordings.** The `holdout` scenario (labels ending ` ho`: reach 160/140/110, chain 130, chain_guard
+  140, q1 200, q2 250, tech 130) is skipped by `fit.py`. `--sim-check` reports it separately as out-of-sample.
+- **Tech.** The tech scenario mashes jump only while the dummy is in a Damage act, so it no longer jumps out of
+  Idle. The fit measures recovery 65 f after the hit.
+- **--sim-check** (2026-12-15, after the wall, the interval fix and the KO filter):
+
+  | | before (19 recs, all in-sample) | in-sample (19) | held out (8) |
+  |---|---|---|---|
+  | hit frame | mean 8.15 f, max 75 | mean 1.60 f, max 22 | mean 2.06 f, max 22 |
+  | hits missed / extra | 14 / 1 | 10 / 1 | 4 / 0 |
+  | damage within 0.5 | 35/41 | 44/45 | 30/31 |
+  | hit stop dummy / attacker within 0.5 | 35/41, 32/41 | 43/45, 40/45 | 30/31, 28/31 |
+  | reaction act | 35/41 | 44/45 | 30/31 |
+  | dummy along, mean | 832 cm | 178 cm | 154 cm |
+  | attacker along, mean | 441 cm | 169 cm | 163 cm |
+
+  - Most hits are 1 f early. The sim's hit lands a frame before the game's damage frame, and this is reported, not hidden.
+  - All the missed hits are q2, plus the last chain hit in the open-stage chains. q2 (Unique2) is one
+    ReserveProjectileGenerate of three HomingBase projectiles (PrjUnique2_Ground_1..3: lifetimes 0.1/0.08/0.06 s,
+    radius 40, 3 hits × 0.15 s each). In the game they hit at frames 22, 33, 42, 45, 51, 54, 63 from 150 cm and reach
+    357 cm. The data has no homing speed, so this waits for projectile flight (step 3).
+  - Position error is now mostly sideways knockback. The game drifts the dummy up to 7 m sideways in a long chain,
+    and the sim keeps one line. The second cause is corner starts: in tech 110 the dummy hit the x wall and slid
+    4.6 m along the y wall.
+  - A gym KO/reset (a drop of half the health bar or more) is no longer read as a hit. Before this filter, the two
+    250-damage "hits" at the end of q2 400 had pulled the combo k fit to 0.
 - **Unmeasured** (flagged in the output, never guessed):
   - every fighter but Pl02, and moves other than the recorded ones;
   - reactions past a recording's next hit;
   - the hurt capsule height (184 cm, our model);
-  - how the push is split between the two fighters;
+  - how the push is split between the two fighters, away from a wall;
+  - sideways knockback and sliding along walls;
   - turning (the sim is one line);
   - air lead 6;
   - projectile flight.

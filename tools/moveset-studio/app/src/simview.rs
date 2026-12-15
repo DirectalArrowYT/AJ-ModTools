@@ -85,12 +85,19 @@ impl App {
                 (crate::dummy::Stance::Guard, "guard", "holds guard"),
             ] {
                 if ui.selectable_label(st.as_ref() == Some(&s), name).on_hover_text(tip).clicked() {
-                    o.dummy = Some(crate::dummy::DummyOpts { stance: s, tech });
+                    o.dummy = Some(crate::dummy::DummyOpts { stance: s, tech, wall: o.dummy.as_ref().and_then(|d| d.wall) });
                 }
             }
             ui.add_enabled(false, egui::SelectableLabel::new(false, "crouch")).on_disabled_hover_text("the game has no crouch");
             if let Some(d) = o.dummy.as_mut() {
                 ui.checkbox(&mut d.tech, "tech").on_hover_text("mashes jump while hit (recovers early, as recorded)");
+                let mut wall = d.wall.is_some();
+                if ui.checkbox(&mut wall, "wall").on_hover_text("a stage wall behind the dummy: it stops the dummy, then holds the attacker back").changed() {
+                    d.wall = wall.then_some(400.0);
+                }
+                if let Some(w) = d.wall.as_mut() {
+                    ui.add(egui::DragValue::new(w).range(0.0..=5000.0).speed(5.0).suffix(" cm"));
+                }
                 ui.label(format!("(stand at target {:.0} cm)", o.target_dist));
             }
             ui.separator();

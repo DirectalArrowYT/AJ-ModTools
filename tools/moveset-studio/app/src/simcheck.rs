@@ -1,6 +1,6 @@
 //! `--sim-check`: replay the AJBot calibration recordings (calib/obs, DESIGN.md 9d phase 2) in the sim with
-//! the dummy and print the error per mechanic. The rules table was fitted on these same recordings, so this
-//! is an in-sample check: it shows the sim reproduces what was measured, not that it predicts other moves.
+//! the dummy and print the error per mechanic. The rules table was fitted on most of these recordings
+//! (in-sample); the ones labelled " ho" are skipped by fit.py and reported apart as the out-of-sample error.
 
 use crate::dummy::{self, DummyOpts, Stance};
 use crate::project::Project;
@@ -18,7 +18,7 @@ fn f(v: &Value) -> f32 {
 /// the scenario a recording ran (calib/scenarios.py): move, dummy, button presses, hold
 fn scenario(label: &str) -> Option<(&'static str, DummyOpts, Press, u32)> {
     let every6 = |n: u32| Press::At((0..n).step_by(6).map(|i| i + 1).collect());
-    let d = |stance, tech| DummyOpts { stance, tech };
+    let d = |stance, tech| DummyOpts { stance, tech, wall: None };
     Some(match label.split_whitespace().next()? {
         "reach" => ("Melee", d(Stance::Stand, false), Press::At(vec![1]), 2),
         "chain" => ("Melee", d(Stance::Stand, false), every6(240), 2),
@@ -30,6 +30,24 @@ fn scenario(label: &str) -> Option<(&'static str, DummyOpts, Press, u32)> {
         "tech" => ("Melee", d(Stance::Stand, true), every6(200), 2),
         _ => return None,
     })
+}
+
+/// cm along the recording's line (from the attacker's start) to the stage wall behind the dummy, from the
+/// measured stage bounds (fighter centers stay inside them). A wall the line meets at under ~12 degrees
+/// doesn't count: the fighters slide along it (a recording that starts against a side wall runs parallel to it)
+fn wall_along(obs: &Value, o: &Value) -> Option<f32> {
+    let b: Vec<f32> = obs["bounds"].as_array()?.iter().map(f).collect();
+    let (ox, oy) = (f(&o["origin"][0]), f(&o["origin"][1]));
+    let (ux, uy) = (f(&o["dir"][0]), f(&o["dir"][1]));
+    if b.len() != 4 || (ux == 0.0 && uy == 0.0) {
+        return None;
+    }
+    let mut t = f32::MAX;
+    if ux > 0.2 { t = t.min((b[1] - ox) / ux); }
+    if ux < -0.2 { t = t.min((b[0] - ox) / ux); }
+    if uy > 0.2 { t = t.min((b[3] - oy) / uy); }
+    if uy < -0.2 { t = t.min((b[2] - oy) / uy); }
+    (t < f32::MAX).then_some(t)
 }
 
 /// length of the run of `key` flags starting within two frames of `i`
@@ -44,6 +62,31 @@ fn run_len(fr: &[Value], i: usize, key: &str) -> u32 {
         }
     }
     0
+}
+
+#[derive(Default)]
+struct Acc {
+    e_frame: Err, e_dmg: Err, e_hsd: Err, e_hsa: Err, e_dpos: Err, e_dz: Err, e_apos: Err, e_rend: Err,
+    react_ok: u32, react_n: u32, missing: usize, extra: usize, whiff_ok: u32, whiff_n: u32,
+}
+
+impl Acc {
+    fn show(&self) {
+        if self.react_n == 0 && self.whiff_n == 0 {
+            println!("  no recordings");
+            return;
+        }
+        println!("  hit frame          {}", self.e_frame.show("f"));
+        println!("  hits missed {}, extra {}; whiffs reproduced {}/{}", self.missing, self.extra, self.whiff_ok, self.whiff_n);
+        println!("  damage             {}", self.e_dmg.show(""));
+        println!("  hit stop (dummy)   {}", self.e_hsd.show("f"));
+        println!("  hit stop (attacker){}", self.e_hsa.show("f"));
+        println!("  reaction act       {}/{} match", self.react_ok, self.react_n);
+        println!("  reaction length    {}", self.e_rend.show("f"));
+        println!("  dummy along        {}", self.e_dpos.show(" cm"));
+        println!("  dummy height       {}", self.e_dz.show(" cm"));
+        println!("  attacker along     {}", self.e_apos.show(" cm"));
+    }
 }
 
 #[derive(Default)]
@@ -77,11 +120,9 @@ pub fn run(pl: &str) -> Result<()> {
     let vanilla = Project { dir: PathBuf::new(), name: String::new(), edits: Vec::new(), timing: Vec::new(), adds: Vec::new(), vanilla: true };
     let (fm, fi) = crate::cli::fighter(pl, Some(&vanilla))?;
     let quiet = |_: String| {};
-    let (mut e_frame, mut e_dmg, mut e_hsd, mut e_hsa, mut e_dpos, mut e_dz, mut e_apos, mut e_rend) =
-        (Err::default(), Err::default(), Err::default(), Err::default(), Err::default(), Err::default(), Err::default(), Err::default());
-    let (mut react_ok, mut react_n, mut missing, mut extra, mut whiff_ok, mut whiff_n) = (0, 0, 0, 0, 0, 0);
+    let mut acc = [Acc::default(), Acc::default()];
     let mut notes: Vec<String> = Vec::new();
-    println!("sim-check {pl}: {} recordings from {} (in-sample: the rules were fitted on them)", obs["obs"].as_array().map(|a| a.len()).unwrap_or(0), obs["build"].as_str().unwrap_or("?"));
+    println!("sim-check {pl}: {} recordings from {}", obs["obs"].as_array().map(|a| a.len()).unwrap_or(0), obs["build"].as_str().unwrap_or("?"));
     for o in obs["obs"].as_array().into_iter().flatten() {
         let label = o["label"].as_str().unwrap_or("");
         let Some((attack, d, press, hold)) = scenario(label) else {
@@ -89,6 +130,10 @@ pub fn run(pl: &str) -> Result<()> {
             continue;
         };
         let fr = o["frames"].as_array().cloned().unwrap_or_default();
+        let ho = label.ends_with(" ho");
+        let mut d = d;
+        d.wall = wall_along(&obs, o);
+        let Acc { e_frame, e_dmg, e_hsd, e_hsa, e_dpos, e_dz, e_apos, e_rend, react_ok, react_n, missing, extra, whiff_ok, whiff_n } = &mut acc[ho as usize];
         let ai = crate::cli::attack_index(&fi, attack)?;
         let opts = Opts { press, hold, target_dist: f(&o["gap0"]), max_frames: fr.len() as u32 + 5, dummy: Some(d.clone()), ..Opts::default() };
         let r = crate::run_sim(&fm, &fi, &vanilla, ai, opts, &quiet)?;
@@ -99,16 +144,16 @@ pub fn run(pl: &str) -> Result<()> {
         }
         let ohits = o["hits"].as_array().cloned().unwrap_or_default();
         if ohits.is_empty() {
-            whiff_n += 1;
+            *whiff_n += 1;
             if r.hits.is_empty() {
-                whiff_ok += 1;
+                *whiff_ok += 1;
             }
         }
         let mut line = Vec::new();
         for (k, oh) in ohits.iter().enumerate() {
             let i = oh["f"].as_u64().unwrap_or(0) as usize;
             let Some(sh) = r.hits.get(k) else {
-                missing += 1;
+                *missing += 1;
                 continue;
             };
             // obs frame 0 is the first press: sim frame 1
@@ -118,13 +163,13 @@ pub fn run(pl: &str) -> Result<()> {
             e_hsd.add(sh.hs_dmg as f32 - run_len(&fr, i, "dhs") as f32);
             e_hsa.add(sh.hs_atk as f32 - run_len(&fr, i + 1, "ahs") as f32);
             let oact = (i..fr.len()).map(|s| fr[s]["da"].as_str().unwrap_or("")).find(|a| *a != "Damage").unwrap_or("");
-            react_n += 1;
+            *react_n += 1;
             if sh.react.as_deref() == Some(oact) {
-                react_ok += 1;
+                *react_ok += 1;
             }
             line.push(format!("f{}{:+}", sh.frame, sh.frame as i32 - of as i32));
         }
-        extra += r.hits.len().saturating_sub(ohits.len());
+        *extra += r.hits.len().saturating_sub(ohits.len());
         // positions, frame by frame where both exist
         let (mut dsum, mut dn) = (0.0, 0);
         for sf in &r.frames {
@@ -151,24 +196,18 @@ pub fn run(pl: &str) -> Result<()> {
             }
         }
         println!(
-            "  {label:16} hits {}/{}  {}  dummy pos err {:.1} cm mean",
+            "  {label:18} hits {}/{}  {}  dummy pos err {:.1} cm mean{}",
             r.hits.len(),
             ohits.len(),
             line.join(" "),
-            if dn > 0 { dsum / dn as f32 } else { 0.0 }
+            if dn > 0 { dsum / dn as f32 } else { 0.0 },
+            d.wall.map(|w| format!("  (wall at {w:.0} cm)")).unwrap_or_default()
         );
     }
-    println!("error per mechanic:");
-    println!("  hit frame          {}", e_frame.show("f"));
-    println!("  hits missed {missing}, extra {extra}; whiffs reproduced {whiff_ok}/{whiff_n}");
-    println!("  damage             {}", e_dmg.show(""));
-    println!("  hit stop (dummy)   {}", e_hsd.show("f"));
-    println!("  hit stop (attacker){}", e_hsa.show("f"));
-    println!("  reaction act       {react_ok}/{react_n} match");
-    println!("  reaction length    {}", e_rend.show("f"));
-    println!("  dummy along        {}", e_dpos.show(" cm"));
-    println!("  dummy height       {}", e_dz.show(" cm"));
-    println!("  attacker along     {}", e_apos.show(" cm"));
+    for (a, name) in acc.iter().zip(["in-sample (the rules were fitted on these)", "held out (labels ending ' ho': not used by the fit)"]) {
+        println!("error per mechanic, {name}:");
+        a.show();
+    }
     println!("unmeasured:");
     for u in rules["unmeasured"].as_array().into_iter().flatten() {
         println!("  reactions to {}", u.as_str().unwrap_or(""));

@@ -1775,6 +1775,15 @@ impl App {
             });
             if let Some((r, fr)) = sim_fr {
                 // the dummy: its bones as small spheres (the reaction anim), red in hit stop
+                if let Some(w) = self.sim_opts.dummy.as_ref().and_then(|d| d.wall) {
+                    // the wall: a row of spheres across the line
+                    for i in -4..=4 {
+                        for k in 0..5 {
+                            let p = sim::FWD * (w + 40.0) + sim::FWD.cross(Vec3::Z) * (i as f32 * 40.0) + Vec3::Z * (k as f32 * 45.0);
+                            spheres.push(render::sphere_instance(p, 18.0, Vec4::new(0.6, 0.6, 0.65, 0.25)));
+                        }
+                    }
+                }
                 if let Some(d) = &fr.dummy {
                     let c = if d.hitstop { Vec4::new(1.0, 0.2, 0.2, 0.8) } else if d.act == "Guard" { Vec4::new(0.3, 0.6, 1.0, 0.8) } else { Vec4::new(0.3, 1.0, 0.4, 0.8) };
                     for m in simview::dummy_pose(&f.skel, r, d) {

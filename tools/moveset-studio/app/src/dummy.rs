@@ -31,11 +31,14 @@ pub struct DummyOpts {
     pub stance: Stance,
     /// mashes jump while hit (recovers early where the recordings show it)
     pub tech: bool,
+    /// a stage wall behind the dummy: cm along the line from the attacker's start where fighter centers stop
+    /// (measured on St809, rules.json stage.bounds). None = open floor
+    pub wall: Option<f32>,
 }
 
 impl Default for DummyOpts {
     fn default() -> Self {
-        DummyOpts { stance: Stance::Stand, tech: false }
+        DummyOpts { stance: Stance::Stand, tech: false, wall: None }
     }
 }
 
@@ -160,7 +163,8 @@ pub fn reaction(pl: &str, attack: &str, row: &str, state: &str, nth: usize) -> O
     }
     let list: Vec<&Value> = if nths.is_empty() { all.iter().collect() } else { nths };
     // ties go to the first recording (max_by_key keeps the last, so search the list reversed)
-    let best = list.into_iter().rev().max_by_key(|m| (!m["cut"].as_bool().unwrap_or(true), m["frames"].as_u64().unwrap_or(0)))?;
+    // prefer curves the stage wall didn't clip (the sim applies its own wall)
+    let best = list.into_iter().rev().max_by_key(|m| (!m["wall"].as_bool().unwrap_or(false), !m["cut"].as_bool().unwrap_or(true), m["frames"].as_u64().unwrap_or(0)))?;
     Some(Reaction {
         act: best["act"].as_str().unwrap_or("").into(),
         frames: best["frames"].as_u64().unwrap_or(0) as u32,
@@ -296,11 +300,10 @@ impl Dummy {
             };
             let e = self.landed.entry((st, s.row.clone())).or_insert((0, 0));
             let gap = (r.interval * 60.0).ceil().max(1.0) as u32;
-            if e.0 >= r.hits || (e.0 > 0 && n - e.1 < gap) {
+            if e.0 >= r.hits || (e.0 > 0 && n < e.1 + gap) {
                 continue;
             }
             e.0 += 1;
-            e.1 = n;
             let nth = (e.0 - 1) as usize;
             let blocked = self.opts.stance == Stance::Guard && !r.unguardable;
             let scale = (1.0 - combo_k(blocked) * self.combo).max(0.0);
@@ -309,6 +312,9 @@ impl Dummy {
             let (sa, sd) = if blocked { (r.hs[2], r.hs[3]) } else { (r.hs[0], r.hs[1]) };
             let hs_atk = timer_frames(sa).saturating_sub(1);
             let hs_dmg = timer_frames(sd);
+            // the interval timer stops while the attacker is frozen (calib: chain hits 11 f apart on hit, 12 on
+            // guard, for a 9 f interval)
+            self.landed.get_mut(&(st, s.row.clone())).unwrap().1 = n + hs_atk;
             let state = if self.opts.stance == Stance::Guard && !blocked { "guard" } else { self.opts.state_key() };
             let re = reaction(&self.pl, &self.attack, &s.row, state, nth);
             let (react, src) = match &re {
@@ -336,6 +342,16 @@ impl Dummy {
     }
 
     /// move the dummy one frame (after the hit test). `fwd` is the attacker's facing.
+    /// the stage wall stops the dummy's center (along only: height still follows the curve)
+    pub fn clamp_wall(&mut self, fwd: Vec3) {
+        if let Some(w) = self.opts.wall {
+            let a = self.pos.dot(fwd);
+            if a > w {
+                self.pos -= fwd * (a - w);
+            }
+        }
+    }
+
     pub fn advance(&mut self, n: u32, fwd: Vec3, notes: &mut Vec<String>) {
         self.n = n;
         if self.hitstop > 0 {
@@ -350,6 +366,7 @@ impl Dummy {
                     note(notes, "the dummy's sideways knockback is dropped (the sim keeps both fighters on one line; the game's attacker turns after it)".to_string());
                 }
                 self.pos = Vec3::new(self.base.x, self.base.y, 0.0) + fwd * p[0] + Vec3::Z * p[2];
+                self.clamp_wall(fwd);
             } else if i as u32 >= m.frames {
                 if m.cut {
                     note(notes, format!("{} past frame {} unmeasured (the recording was hit again): the dummy holds", m.act, m.frames));

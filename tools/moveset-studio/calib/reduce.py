@@ -65,6 +65,8 @@ def reduce(seg):
     out = {
         'label': seg['label'],
         'gap0': round(L, 2),
+        # world frame of the line (the attacker at the press, the unit along-vector): places stage walls
+        'origin': [round(v, 2) for v in o[:3]], 'dir': [round(ux, 5), round(uy, 5)],
         'lua_dist0': base.get('s0', {}).get('dist'),
         'pre': [line(rows[i][f'p{di}']) for i in range(start, p)] if start < p else [],
         'frames': [],
@@ -87,22 +89,41 @@ def reduce(seg):
     hits = []
     prev = None
     for i, f in enumerate(fr):
-        if prev is not None and f['hp'] is not None and prev['hp'] is not None and f['hp'] < prev['hp'] - 1e-6:
+        # a drop of half the health bar or more is the gym's KO/reset at the end of a long recording, not a hit
+        if prev is not None and f['hp'] is not None and prev['hp'] is not None and 0.5 > prev['hp'] - f['hp'] > 1e-6:
             hits.append({'f': i, 'dhp': round(prev['hp'] - f['hp'], 5), 'da': f['da']})
         prev = f
     out['hits'] = hits
     return out
 
 
+def extend_bounds(b, seg):
+    """Grow the world x/y range [xmin, xmax, ymin, ymax] by both fighters' centers in a segment. Over the
+    'bounds' walks (P1 walks into each wall) and every other recording, the extremes are where the walls
+    stop a fighter's center."""
+    for r in seg['rows']:
+        for k in ('p0', 'p1'):
+            if k in r:
+                x, y = r[k][0], r[k][1]
+                b[0], b[1], b[2], b[3] = min(b[0], x), max(b[1], x), min(b[2], y), max(b[3], y)
+    return b
+
+
 def main():
     obs = []
+    walls = [1e9, -1e9, 1e9, -1e9]
     for p in sys.argv[2:]:
         for seg in segments(p):
+            extend_bounds(walls, seg)
+            if seg['label'] == 'bounds':
+                continue
             r = reduce(seg)
             if r:
                 obs.append(r)
                 print(r['label'], 'gap', r['gap0'], 'frames', len(r['frames']), 'hits', len(r['hits']))
-    json.dump({'build': 'AJ Steam build 24120091', 'fighter': 'Pl02', 'dummy': 'Pl02', 'obs': obs},
+    walls = [round(v, 1) for v in walls]
+    print('stage bounds (x min/max, y min/max)', walls)
+    json.dump({'build': 'AJ Steam build 24120091', 'fighter': 'Pl02', 'dummy': 'Pl02', 'stage': 'St809', 'bounds': walls, 'obs': obs},
               open(sys.argv[1], 'w'), separators=(',', ':'))
 
 

@@ -152,9 +152,10 @@ pub fn sim_opts(rest: &[&str]) -> Result<(crate::sim::Opts, Option<String>)> {
                     "crouch" => bail!("the game has no crouch (no crouch anims or state): stand, air or guard"),
                     v => bail!("--dummy {v}: stand, air or guard"),
                 };
-                o.dummy = Some(DummyOpts { stance, tech: o.dummy.as_ref().is_some_and(|d| d.tech) });
+                o.dummy = Some(DummyOpts { stance, tech: o.dummy.as_ref().is_some_and(|d| d.tech), wall: o.dummy.as_ref().and_then(|d| d.wall) });
             }
             "--tech" => o.dummy.get_or_insert_with(Default::default).tech = true,
+            "--wall" => o.dummy.get_or_insert_with(Default::default).wall = Some(val()?.parse()?),
             "--project" => proj = Some(val()?.to_string()),
             _ => bail!("unknown --sim option {k}"),
         }

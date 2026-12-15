@@ -1301,11 +1301,21 @@ pub fn run(setup: &Setup<'_>, loader: &mut Loader) -> Result<Run> {
             if gap < pg && gap > -pg && dz.abs() < dummy::CAP_H {
                 // measured: the dummy (standing, guarding or jumping) is pushed along and the gap holds
                 let back = pg - gap;
+                let mut stuck = 0.0;
                 if let Some(dm) = s.dummy.as_mut() {
+                    let before = dm.pos;
                     dm.pos += FWD * back;
-                    dm.base += FWD * back;
+                    dm.clamp_wall(FWD);
+                    let moved = (dm.pos - before).dot(FWD);
+                    dm.base += FWD * moved;
+                    stuck = back - moved;
                 }
                 s.note("the attacker pushes the dummy along at the measured contact gap (the dummy takes all of the push)");
+                if stuck > 0.0 {
+                    // against the wall the dummy can't give way: the attacker is held at the gap instead
+                    s.pos -= FWD * stuck;
+                    s.note("a dummy at the stage wall holds the attacker back at the contact gap");
+                }
             }
         }
         if s.pos.z <= 0.0 && vz <= 0.0 && !s.on_ground && s.v.is_some() {

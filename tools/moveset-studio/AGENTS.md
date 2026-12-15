@@ -77,7 +77,9 @@ $MS --sim-check Pl02                            # replay the AJBot recordings (c
 - `--dummy stand|air|guard` puts the calibrated dummy at `--dist` and replaces `--hit` / `--block`: hits come from the
   hit test, and the dummy's act and position show on each line. The game has no crouch. Rules come from
   `calib/tables/rules.json` (DESIGN.md 9d phase 2), and anything it lacks is printed as "unmeasured".
-  `--sim-check` is in-sample: the table was fitted on those recordings.
+  `--wall cm` puts a stage wall that far ahead: the dummy stops there and holds the attacker back.
+  `--sim-check` prints the in-sample error (the recordings the table was fitted on) and, separately, the held-out
+  error (recordings labelled ` ho`, which `fit.py` skips). Each recording gets its wall from the measured St809 bounds.
 
 - Inputs: `--air`, `--no-press` (pressed once) or `--press 1,12,20` (pressed on those frames; default: mashed every
   frame), `--hold N` (button held N frames), `--hit` / `--block` (what the script's hit checks answer when there is

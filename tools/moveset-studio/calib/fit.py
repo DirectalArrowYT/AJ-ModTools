@@ -51,6 +51,8 @@ def main(obs_path, db, out_path):
     # max health: first hits are unscaled
     hp_est = []
     allhits = []
+    # held-out recordings (label ends in ' ho') are for --sim-check only
+    O['obs'] = [o for o in O['obs'] if not o['label'].endswith(' ho')]
     for o in O['obs']:
         sc = o['label'].split()[0]
         move, state = SCEN[sc]
@@ -119,11 +121,27 @@ def main(obs_path, db, out_path):
     gaps = [h['gap'] for h, row, _ in named if h['k'] == 0 and h['state'] in ('ground', 'guard') and h['move'] == 'Melee']
     # reactions: per (move, row, state) the measured curves
     react = {}
+    bounds = O.get('bounds')
+    byl = {o['label']: o for o in O['obs']}
+
+    def walled(h, margin=3.0):
+        """the dummy's center reaches a stage wall during this reaction (its curve is clipped there)"""
+        o = byl[h['label']]
+        if not bounds or 'origin' not in o:
+            return False
+        (ox, oy, _), (ux, uy) = o['origin'], o['dir']
+        for f in o['frames'][h['f']:h['f'] + h['frames'] + 1]:
+            a, l = f['d'][0], f['d'][1]
+            x, y = ox + a * ux - l * uy, oy + a * uy + l * ux
+            if x < bounds[0] + margin or x > bounds[1] - margin or y < bounds[2] + margin or y > bounds[3] - margin:
+                return True
+        return False
+
     for h, row, _ in named:
         key = f"{h['move']}/{row}/{h['state']}"
         react.setdefault(key, []).append({
             'label': h['label'], 'k': h['k'], 'act': h['react'], 'frames': h['frames'], 'cut': h['cut'], 'z0': round(h['z0'], 2),
-            'curve': h['curve'],
+            'curve': h['curve'], 'wall': walled(h),
         })
     # tech: the dummy's recover (DamageDownRecover) after the last hit, mashing jump vs not
     tech = {}
@@ -157,6 +175,7 @@ def main(obs_path, db, out_path):
         'tech': tech,
         'whiffs': whiffs,
         'air_jump': air_jump,
+        'stage': {'name': O.get('stage'), 'bounds': bounds, 'rule': 'fighter centers stay inside these world x/y bounds (measured by walking into each side)'},
         'hits': [{'label': h['label'], 'k': h['k'], 'f': h['f'], 'row': f"{h['move']}/{row}", 'dmg': round(h['dmg'] * 250 / hp, 3), 'pred': round(p, 3)} for h, row, p in named],
         'unidentified': [{'label': h['label'], 'k': h['k'], 'dmg': round(h['dmg'] * 250 / hp, 3), 'dhs': h['dhs'], 'react': h['react']} for h, _, _ in unid],
         'unmeasured': sorted(all_rows - measured_rows),

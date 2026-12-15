@@ -134,25 +134,68 @@ def air(r, pads, P):
         wait_idle(r)
 
 
-def tech(r, pads, P):
-    """Chain into knockdown while the dummy mashes jump/guard (tech attempt)."""
-    r.mark('tech 110')
-    space(r, pads, P, 110)
+def tech_run(r, pads, P, label, d):
+    """Chain into knockdown; the dummy mashes jump only while it is being hit
+    (a Damage* act), so it never jumps out of a standing state."""
+    r.mark(label)
+    space(r, pads, P, d)
+    hit = False
     for i in range(300):
         pads[0].hold(P.NATTACK) if i % 6 == 0 and i < 200 else None
         if i % 6 == 2:
             pads[0].release(P.NATTACK)
-        if i % 4 == 0:
+        if hit and i % 4 == 0:
             pads[1].hold(P.JUMP)
         elif i % 4 == 2:
             pads[1].release(P.JUMP)
-        r.step(1, 'tech')
+        row = r.step(1, 'tech')[-1]
+        hit = str(row.get('s1', {}).get('act', '')).startswith('Damage')
     pads[0].release(P.NATTACK)
     pads[1].release(P.JUMP)
     wait_idle(r)
 
 
-ALL = ['reach', 'chain', 'chain_guard', 'ub_guard', 'quirks', 'air', 'tech']
+def tech(r, pads, P):
+    tech_run(r, pads, P, 'tech 110', 110)
+
+
+def bounds(r, pads, P):
+    """P1 walks into each side of the stage: the stage walls (min/max of its position)."""
+    r.mark('bounds')
+    for st in ((1.0, 0.0), (0.0, 1.0), (-1.0, 0.0), (0.0, -1.0)):
+        pads[0].stick(st)
+        r.step(600, 'bounds')
+    pads[0].stick(P.NEUTRAL)
+    wait_idle(r)
+
+
+def holdout(r, pads, P):
+    """Spacings the fit never sees (labels end in ' ho'): --sim-check reports them apart."""
+    for d in (160, 140, 110):
+        r.mark(f'reach {d} ho')
+        space(r, pads, P, d)
+        press(r, pads[0], (P.NATTACK,))
+        wait_idle(r)
+    r.mark('chain 130 ho')
+    space(r, pads, P, 130)
+    mash(r, pads[0], (P.NATTACK,), 240)
+    wait_idle(r)
+    r.mark('chain_guard 140 ho')
+    space(r, pads, P, 140)
+    pads[1].hold(P.GUARD)
+    r.step(10, 'guard')
+    mash(r, pads[0], (P.NATTACK,), 240)
+    pads[1].release(P.GUARD)
+    wait_idle(r)
+    for name, btn, d in (('q1', P.QUIRKTEC1, 200), ('q2', P.QUIRKTEC2, 250)):
+        r.mark(f'{name} {d} ho')
+        space(r, pads, P, d)
+        press(r, pads[0], (btn,), 3)
+        wait_idle(r, limit=500)
+    tech_run(r, pads, P, 'tech 130 ho', 130)
+
+
+ALL = ['bounds', 'reach', 'chain', 'chain_guard', 'ub_guard', 'quirks', 'air', 'tech', 'holdout']
 REST = ALL[1:]
 
 
