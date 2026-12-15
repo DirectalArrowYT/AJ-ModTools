@@ -10,6 +10,7 @@ mod dxbc;
 mod fx;
 mod fxedit;
 mod fxexport;
+mod gifout;
 mod fxmat;
 mod matshader;
 mod wgsl;
@@ -83,6 +84,8 @@ enum Msg {
     Fighter(anyhow::Result<Fighter>),
     Move(anyhow::Result<Move>),
     Export(anyhow::Result<(PathBuf, String)>),
+    /// a GIF export finished: its file, or why not
+    Gif(Result<PathBuf, String>),
 }
 
 /// an effect system the Effects panel has loaded (or is loading)
@@ -130,8 +133,28 @@ struct App {
     drag: Option<(usize, Grab, f32)>,
     /// timeline shows every raw notify row instead of the simple lanes
     tl_advanced: bool,
-    /// MS_AUTOSHOT="Attack:anim index:seconds:out.png": open, pick, screenshot, quit (for tests)
+    /// MS_AUTOSHOT="Attack:anim index:seconds:out.png": open, pick, screenshot, quit (for tests); out.gif records the
+    /// move as a GIF instead (from `seconds`)
     autoshot: Option<(String, usize, f32, String, u32)>,
+    /// a GIF being recorded (see record_gif)
+    gif: Option<GifRec>,
+    gif_fps: f32,
+    /// GIF width in pixels (0 = the viewport's)
+    gif_width: u32,
+    gif_status: String,
+    /// the last GIF written
+    gif_last: Option<PathBuf>,
+}
+
+/// a GIF recording: the viewport renders the move frame by frame at `t`, and each frame is read back
+struct GifRec {
+    t: f32,
+    end: f32,
+    frames: Vec<gifout::Frame>,
+    path: PathBuf,
+    /// the playback state to put back
+    t0: f32,
+    playing: bool,
 }
 
 fn default_project_dir() -> PathBuf {
@@ -388,6 +411,11 @@ impl App {
             mesh_for: String::new(),
             show_hitboxes: true,
             show_effects: true,
+            gif: None,
+            gif_fps: 30.0,
+            gif_width: 480,
+            gif_status: String::new(),
+            gif_last: None,
             fx_runs: HashMap::new(),
             fx_edited: HashMap::new(),
             project_dir: default_project_dir().to_string_lossy().into_owned(),
@@ -474,6 +502,24 @@ impl App {
         while let Ok(m) = self.rx.try_recv() {
             match m {
                 Msg::Log(s) => self.status = s,
+                Msg::Gif(r) => {
+                    match r {
+                        Ok(p) => {
+                            self.gif_status = format!("saved {}", p.display());
+                            self.gif_last = Some(p.clone());
+                            if self.autoshot.as_ref().is_some_and(|a| a.3.ends_with(".gif")) {
+                                std::process::exit(0);
+                            }
+                        }
+                        Err(e) => {
+                            self.gif_status = format!("GIF failed: {e}");
+                            if self.autoshot.is_some() {
+                                eprintln!("{}", self.gif_status);
+                                std::process::exit(1);
+                            }
+                        }
+                    }
+                }
                 Msg::Effect(p, r) => {
                     self.effects.insert(p, r.map(|(s, a)| FxEntry::Ready(s, a)).unwrap_or_else(FxEntry::Failed));
                 }
@@ -993,6 +1039,8 @@ impl App {
             return;
         };
         let len = m.montage.length.max(1e-3);
+        // the row's buttons change self (GIF recording too): it reads its own copy of the montage
+        let mo = m.montage.clone();
         ui.horizontal(|ui| {
             if ui.button(if self.playing { "Pause" } else { "Play" }).clicked() {
                 self.playing = !self.playing;
@@ -1002,7 +1050,7 @@ impl App {
             }
             let step = |t: f32| -> f32 {
                 // one game frame at the speed in force
-                1.0 / data::FPS * m.montage.speed_at(t)
+                1.0 / data::FPS * mo.speed_at(t)
             };
             if ui.button("< frame").clicked() {
                 self.t = (self.t - step(self.t)).max(0.0);
@@ -1016,16 +1064,18 @@ impl App {
             ui.checkbox(&mut self.show_hitboxes, "hitboxes");
             ui.checkbox(&mut self.show_effects, "effects")
                 .on_hover_text("draw effect notifies' particles (Niagara CPU emitters, mesh renderers; materials approximate)");
+            self.gif_controls(ui);
             ui.checkbox(&mut self.tl_advanced, "Advanced")
                 .on_hover_text("show every notify as its own row, including engine bookkeeping (sections, anim end, camera)");
             ui.label(format!(
                 "frame {:.1} / {:.0}   {:.3}s{}",
-                m.montage.frame(self.t),
-                m.montage.frame(len) - 1.0,
+                mo.frame(self.t),
+                mo.frame(len) - 1.0,
                 self.t,
-                if m.montage.hit_open(self.t) { "   HIT WINDOW" } else { "" }
+                if mo.hit_open(self.t) { "   HIT WINDOW" } else { "" }
             ));
         });
+        let Some(m) = self.mv.as_ref() else { return };
         // rows: simple mode groups notifies into a few named lanes and hides engine
         // bookkeeping; Advanced shows one row per raw notify name, montage first
         let adv = self.tl_advanced;
@@ -1250,6 +1300,10 @@ impl App {
             }
             self.mesh_for = f.pl.clone();
         }
+        if let Some(g) = &self.gif {
+            self.t = g.t;
+            self.playing = false;
+        }
         // pose
         let mut pose = f.skel.bind_global.clone();
         let mut spheres = Vec::new();
@@ -1276,6 +1330,39 @@ impl App {
         let px = [(size.x * ppp) as u32, (size.y * ppp) as u32];
         let vpm = self.cam.view_proj(size.x / size.y.max(1.0));
         let id = vp.render(rs, px, vpm, &spheres, &fx_draws, self.t);
+        // GIF: keep this frame once the effects it shows have loaded, then step one GIF frame of game time
+        if self.gif.is_some() {
+            ui.ctx().request_repaint();
+            let loading = self.show_effects && self.effects.values().any(|e| matches!(e, FxEntry::Loading));
+            if !loading {
+                if let (Some((w, h, px)), Some(m)) = (vp.read_pixels(rs), self.mv.as_ref()) {
+                    let g = self.gif.as_mut().unwrap();
+                    let (w, h, px) = gifout::scale(w, h, &px, self.gif_width);
+                    // a resized viewport mid-recording: keep the first size's frames only
+                    if g.frames.first().is_none_or(|f0| f0.w == w && f0.h == h) {
+                        g.frames.push(gifout::Frame { w, h, rgba: px, delay: 0 });
+                    }
+                    // game time: the montage's speed in force (slow motion), as Play shows it
+                    g.t += m.montage.speed_at(g.t) / self.gif_fps;
+                    if g.t > g.end + 1e-4 || g.frames.len() >= 3000 {
+                        let mut g = self.gif.take().unwrap();
+                        self.t = g.t0;
+                        self.playing = g.playing;
+                        let d = gifout::delays(g.frames.len(), self.gif_fps);
+                        for (f, d) in g.frames.iter_mut().zip(d) {
+                            f.delay = d;
+                        }
+                        self.gif_status = format!("encoding {} frames", g.frames.len());
+                        let (tx, ctx) = (self.tx.clone(), ui.ctx().clone());
+                        std::thread::spawn(move || {
+                            let r = gifout::write(&g.path, &mut g.frames).map(|_| g.path.clone()).map_err(|e| format!("{e:#}"));
+                            let _ = tx.send(Msg::Gif(r));
+                            ctx.request_repaint();
+                        });
+                    }
+                }
+            }
+        }
         let resp = ui.add(egui::Image::new(egui::load::SizedTexture::new(id, size)).sense(Sense::click_and_drag()));
         if resp.dragged_by(egui::PointerButton::Primary) {
             let d = resp.drag_delta();
@@ -1294,6 +1381,74 @@ impl App {
 }
 
 impl App {
+    /// start recording the open move as a GIF from montage time `from` to its end, from the viewport camera
+    fn record_gif(&mut self, from: f32) {
+        let (Some(f), Some(m)) = (self.fighter.as_ref(), self.mv.as_ref()) else { return };
+        let atk = f.attacks.get(m.attack).map(|a| a.name.clone()).unwrap_or_default();
+        let path = match self.autoshot.as_ref().filter(|a| a.3.ends_with(".gif")) {
+            Some(a) => PathBuf::from(&a.3),
+            None => {
+                let base = format!("{}_{atk}_{}", f.pl, m.anim);
+                let dir = self.project.dir.join("gifs");
+                let mut p = dir.join(format!("{base}.gif"));
+                let mut n = 2;
+                while p.exists() {
+                    p = dir.join(format!("{base}_{n}.gif"));
+                    n += 1;
+                }
+                p
+            }
+        };
+        self.gif = Some(GifRec { t: from, end: m.montage.length, frames: Vec::new(), path, t0: self.t, playing: self.playing });
+        self.gif_status = "recording".into();
+    }
+
+    fn gif_controls(&mut self, ui: &mut egui::Ui) {
+        if let Some(g) = &self.gif {
+            let len = g.end.max(1e-3);
+            ui.label(egui::RichText::new(format!("recording GIF {:.0}%", (g.t / len * 100.0).min(100.0))).color(Color32::from_rgb(240, 120, 90)));
+            if ui.button("Cancel").clicked() {
+                let g = self.gif.take().unwrap();
+                self.t = g.t0;
+                self.playing = g.playing;
+                self.gif_status = "GIF cancelled".into();
+            }
+            return;
+        }
+        ui.menu_button("GIF", |ui| {
+            ui.label("Record the move from the viewport camera, at game speed (slow motion included).");
+            ui.horizontal(|ui| {
+                ui.label("width");
+                ui.add(egui::DragValue::new(&mut self.gif_width).range(0..=1920).speed(8.0).suffix(" px"))
+                    .on_hover_text("0 = the viewport's size; smaller is a smaller file");
+                ui.label("fps");
+                for f in [20.0, 30.0, 50.0] {
+                    ui.selectable_value(&mut self.gif_fps, f, format!("{f}"));
+                }
+            });
+            ui.label(egui::RichText::new("hitboxes and effects follow their checkboxes; the camera is the viewport's").weak().size(11.0));
+            if ui.button("Record whole move").clicked() {
+                self.record_gif(0.0);
+                ui.close();
+            }
+            if ui.button("Record from the playhead").clicked() {
+                self.record_gif(self.t);
+                ui.close();
+            }
+            if let Some(p) = self.gif_last.clone() {
+                ui.separator();
+                ui.label(egui::RichText::new(p.display().to_string()).monospace().size(11.0));
+                if ui.button("Show in folder").clicked() {
+                    let _ = std::process::Command::new("explorer").arg(format!("/select,{}", p.display())).spawn();
+                    ui.close();
+                }
+            }
+        });
+        if !self.gif_status.is_empty() {
+            ui.label(egui::RichText::new(&self.gif_status).weak().size(11.0));
+        }
+    }
+
     fn autoshot_step(&mut self, ui: &mut egui::Ui) {
         let Some((atk, ni, t, out, n)) = self.autoshot.clone() else { return };
         let ctx = ui.ctx().clone();
@@ -1350,7 +1505,11 @@ impl App {
         let a = self.autoshot.as_mut().unwrap();
         a.4 += 1;
         if a.4 == 8 {
-            ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(Default::default()));
+            if out.ends_with(".gif") {
+                self.record_gif(t);
+            } else {
+                ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(Default::default()));
+            }
         }
     }
 }
@@ -1617,11 +1776,17 @@ impl App {
                                                 ui.label(egui::RichText::new(name).size(11.0).color(if edited { Color32::from_rgb(240, 200, 90) } else { ui.visuals().text_color() }));
                                                 let mut ch = false;
                                                 if v.len() == 4 {
-                                                    let (rect, _) = ui.allocate_exact_size(egui::vec2(14.0, 14.0), egui::Sense::hover());
-                                                    ui.painter().rect_filled(rect, 2.0, Color32::from(egui::Rgba::from_rgb(v[0].clamp(0.0, 1.0), v[1].clamp(0.0, 1.0), v[2].clamp(0.0, 1.0))));
-                                                }
-                                                for x in v.iter_mut() {
-                                                    ch |= ui.add(egui::DragValue::new(x).speed(0.01).max_decimals(3)).changed();
+                                                    ch |= color_field(ui, ("mi", id, mp.as_str(), name.as_str()), &mut v[..3], true);
+                                                    ui.add(egui::DragValue::new(&mut v[3]).speed(0.01).max_decimals(3).prefix("a ")).changed().then(|| ch = true);
+                                                    ui.collapsing("rgb", |ui| {
+                                                        for x in v[..3].iter_mut() {
+                                                            ch |= ui.add(egui::DragValue::new(x).speed(0.01).max_decimals(3)).changed();
+                                                        }
+                                                    });
+                                                } else {
+                                                    for x in v.iter_mut() {
+                                                        ch |= ui.add(egui::DragValue::new(x).speed(0.01).max_decimals(3)).changed();
+                                                    }
                                                 }
                                                 if ch {
                                                     fxedit::set(fx_edits, fxedit::FxEdit { system: id.to_string(), target: t.clone(), value: v.clone() }, base);
@@ -1677,16 +1842,36 @@ impl App {
                                 ui.painter().rect_filled(r, 0.0, Color32::from(egui::Rgba::from_rgb(c[0].max(0.0) / m, c[1].max(0.0) / m, c[2].max(0.0) / m)));
                             }
                             let mut ch = false;
+                            // "make it this colour": the picked hue and saturation become the curve's main colour
+                            let main = fxedit::curve_main(&lut);
+                            ui.horizontal(|ui| {
+                                ui.label(egui::RichText::new("colour").size(11.0)).on_hover_text("the curve's main colour: pick one (or type a hex) and the whole gradient moves to that hue, saturation and brightness (black = off); glow over 1 is val x and tint");
+                                // brightness: the swatch shows "val x" up to 1; a darker pick lowers it, the game's glow over 1
+                                // stays unless the pick's brightness changes
+                                let shown_v = v[2].clamp(0.0, 1.0);
+                                let mut cur = fxedit::hsv(main.0 + v[0], (main.1 * v[1]).clamp(0.0, 1.0), shown_v);
+                                if color_field(ui, ("curve", id, names[0].as_str()), &mut cur, false) {
+                                    let m = fxedit::match_color(main, cur, [v[0], v[1], v[2]]);
+                                    v[0] = m[0];
+                                    v[1] = m[1];
+                                    if (m[2] - shown_v).abs() > 0.002 {
+                                        v[2] = m[2];
+                                    }
+                                    ch = true;
+                                }
+                                if v[..3] != fxedit::COLOR_IDENTITY[..3] && ui.small_button("↺").on_hover_text("back to the game's colours").clicked() {
+                                    v[..3].copy_from_slice(&fxedit::COLOR_IDENTITY[..3]);
+                                    ch = true;
+                                }
+                            });
                             ui.horizontal(|ui| {
                                 ch |= ui.add(egui::DragValue::new(&mut v[0]).range(-180.0..=180.0).speed(1.0).prefix("hue ")).changed();
                                 ch |= ui.add(egui::DragValue::new(&mut v[1]).range(0.0..=4.0).speed(0.01).prefix("sat x")).changed();
                                 ch |= ui.add(egui::DragValue::new(&mut v[2]).range(0.0..=20.0).speed(0.01).prefix("val x")).changed();
                             });
                             ui.horizontal(|ui| {
-                                ui.label(egui::RichText::new("tint").size(11.0));
-                                for x in v[3..6].iter_mut() {
-                                    ch |= ui.add(egui::DragValue::new(x).range(0.0..=20.0).speed(0.01)).changed();
-                                }
+                                ui.label(egui::RichText::new("tint").size(11.0)).on_hover_text("multiplies the curve's colour (white = unchanged)");
+                                ch |= color_field(ui, ("tint", id, names[0].as_str()), &mut v[3..6], true);
                             });
                             if ch {
                                 for nm in &names {
@@ -1701,22 +1886,71 @@ impl App {
                             if lits.is_empty() {
                                 continue;
                             }
-                            egui::CollapsingHeader::new(format!("{} constants ({})", s.usage, lits.len())).id_salt(("fxl", path, i, s.name.as_str())).show(ui, |ui| {
-                                ui.label(egui::RichText::new("numbers the compiled script uses; what each one means isn't named in the cooked asset").weak().size(11.0));
-                                egui::Grid::new(("fxlg", path, i, s.name.as_str())).show(ui, |ui| {
-                                    for (k, (idx, base)) in lits.iter().enumerate() {
-                                        let t = fxedit::Target::Literal { script: fxedit::script_id(&sys, s), index: *idx };
-                                        let mut v = fxedit::get(fx_edits, id, &t).and_then(|x| x.first().copied()).unwrap_or(*base);
-                                        ui.label(egui::RichText::new(format!("#{idx}")).weak().size(11.0));
-                                        if ui.add(egui::DragValue::new(&mut v).speed((base.abs() * 0.01).max(0.001)).max_decimals(4)).changed() {
-                                            fxedit::set(fx_edits, fxedit::FxEdit { system: id.to_string(), target: t, value: vec![v] }, &[*base]);
+                            let uses = fxedit::literal_uses(s);
+                            let script_id = fxedit::script_id(&sys, s);
+                            // named by what each value feeds (fxedit::literal_uses); shared 0/1s and internals last
+                            let mut rows: Vec<(usize, f32, String, String, String)> = lits
+                                .iter()
+                                .map(|(k, x)| {
+                                    let (n, also) = fxedit::literal_label_parts(uses.get(k));
+                                    let op = uses.get(k).map(|u| u.op.clone()).unwrap_or_default();
+                                    (*k, *x, n, also, op)
+                                })
+                                .collect();
+                            let minor = |n: &str| n.starts_with("shared constant") || n == "internal" || n == "not read" || n == "spawn/kill test";
+                            rows.sort_by(|a, b| (minor(&a.2), a.2.as_str(), a.0).cmp(&(minor(&b.2), b.2.as_str(), b.0)));
+                            let title = if s.usage.contains("Spawn") { "Spawn settings (set once per particle)" } else { "Per-frame settings (every frame)" };
+                            let named = rows.iter().filter(|r| !minor(&r.2)).count();
+                            egui::CollapsingHeader::new(format!("{title}: {named}")).id_salt(("fxl", path, i, s.name.as_str())).show(ui, |ui| {
+                                ui.label(
+                                    egui::RichText::new("values the compiled script uses, named by the particle property each one sets (hover for details)")
+                                        .weak()
+                                        .size(11.0),
+                                );
+                                let mut row = |ui: &mut egui::Ui, (idx, base, name, also, op): &(usize, f32, String, String, String)| {
+                                    let t = fxedit::Target::Literal { script: script_id.clone(), index: *idx };
+                                    let cur = fxedit::get(fx_edits, id, &t).and_then(|x| x.first().copied());
+                                    let mut v = cur.unwrap_or(*base);
+                                    let hover = format!(
+                                        "constant #{idx} of {script_id}
+game value {base}
+first read by: {op}{}",
+                                        if also.is_empty() { String::new() } else { format!("
+also changes: {also}") }
+                                    );
+                                    ui.label(if cur.is_some() { egui::RichText::new(name).strong() } else { egui::RichText::new(name) }).on_hover_text(&hover);
+                                    if ui.add(egui::DragValue::new(&mut v).speed((base.abs() * 0.01).max(0.001)).max_decimals(4)).on_hover_text(&hover).changed() {
+                                        fxedit::set(fx_edits, fxedit::FxEdit { system: id.to_string(), target: t.clone(), value: vec![v] }, &[*base]);
+                                        changed = true;
+                                    }
+                                    if cur.is_some() {
+                                        if ui.small_button("↺").on_hover_text(format!("back to the game's {base}")).clicked() {
+                                            fxedit::set(fx_edits, fxedit::FxEdit { system: id.to_string(), target: t, value: vec![*base] }, &[*base]);
                                             changed = true;
                                         }
-                                        if k % 4 == 3 {
-                                            ui.end_row();
-                                        }
+                                    } else {
+                                        ui.label("");
+                                    }
+                                    ui.label(egui::RichText::new(if also.is_empty() { String::new() } else { format!("also {also}") }).weak().size(10.5));
+                                    ui.end_row();
+                                };
+                                egui::Grid::new(("fxlg", path, i, s.name.as_str())).num_columns(4).show(ui, |ui| {
+                                    for r in rows.iter().filter(|r| !minor(&r.2)) {
+                                        row(ui, r);
                                     }
                                 });
+                                let rest: Vec<_> = rows.iter().filter(|r| minor(&r.2)).collect();
+                                if !rest.is_empty() {
+                                    egui::CollapsingHeader::new(format!("other ({}): shared 0/1 values and internals; changing one changes many things", rest.len()))
+                                        .id_salt(("fxlo", path, i, s.name.as_str()))
+                                        .show(ui, |ui| {
+                                            egui::Grid::new(("fxlgo", path, i, s.name.as_str())).num_columns(4).show(ui, |ui| {
+                                                for r in rest {
+                                                    row(ui, r);
+                                                }
+                                            });
+                                        });
+                                }
                             });
                         }
                     });
@@ -1822,7 +2056,11 @@ fn main() -> eframe::Result {
         std::process::exit(code);
     }
     let opts = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default().with_inner_size([1500.0, 950.0]).with_title("Moveset Studio").with_app_id("moveset-studio"),
+        viewport: {
+            let v = egui::ViewportBuilder::default().with_inner_size([1500.0, 950.0]).with_title("Moveset Studio").with_app_id("moveset-studio");
+            // MS_AUTOSHOT_OFFSCREEN=1: test runs open their window off the desktop
+            if std::env::var_os("MS_AUTOSHOT_OFFSCREEN").is_some() { v.with_position([-6000.0, -6000.0]).with_taskbar(false) } else { v }
+        },
         renderer: eframe::Renderer::Wgpu,
         ..Default::default()
     };
@@ -1951,4 +2189,47 @@ fn pose_at(f: &Fighter, m: &Move, t: f32) -> Vec<Mat4> {
         }
     }
     f.skel.bind_global.clone()
+}
+
+/// a colour in the effect panel: a swatch (click: colour picker), its hex (sRGB, editable: Enter or click away to
+/// apply) and, with `hdr`, a glow factor for values over 1 (the game's effect colours often are). `rgb` is linear, as
+/// the game stores it.
+fn color_field(ui: &mut egui::Ui, salt: impl std::hash::Hash, rgb: &mut [f32], hdr: bool) -> bool {
+    let mut ch = false;
+    let m = rgb[..3].iter().cloned().fold(0.0f32, f32::max);
+    let mut k = if m > 1.0 { m } else { 1.0 };
+    let mut n = [rgb[0].max(0.0) / k, rgb[1].max(0.0) / k, rgb[2].max(0.0) / k];
+    if ui.color_edit_button_rgb(&mut n).on_hover_text("pick a colour").changed() {
+        ch = true;
+    }
+    let c = Color32::from(egui::Rgba::from_rgb(n[0], n[1], n[2]));
+    let cur = format!("#{:02X}{:02X}{:02X}", c.r(), c.g(), c.b());
+    let id = ui.make_persistent_id(("hex", salt));
+    let mut text = ui.data_mut(|d| d.get_temp::<String>(id)).unwrap_or_else(|| cur.clone());
+    let r = ui.add(egui::TextEdit::singleline(&mut text).desired_width(62.0).font(egui::TextStyle::Monospace)).on_hover_text("hex colour, e.g. #A040FF (Enter to apply)");
+    if r.has_focus() {
+        ui.data_mut(|d| d.insert_temp(id, text.clone()));
+    } else {
+        if r.lost_focus() {
+            let h = text.trim().trim_start_matches('#');
+            let h = if h.len() == 3 { h.chars().flat_map(|c| [c, c]).collect::<String>() } else { h.to_string() };
+            if h.len() == 6 {
+                if let Ok(x) = u32::from_str_radix(&h, 16) {
+                    let l = egui::Rgba::from(Color32::from_rgb((x >> 16) as u8, (x >> 8) as u8, x as u8));
+                    n = [l.r(), l.g(), l.b()];
+                    ch = true;
+                }
+            }
+        }
+        ui.data_mut(|d| d.remove::<String>(id));
+    }
+    if hdr {
+        ch |= ui.add(egui::DragValue::new(&mut k).range(0.0..=100.0).speed(0.02).max_decimals(2).prefix("glow x")).on_hover_text("brightness over 1: how strongly it glows in game").changed();
+    }
+    if ch {
+        for i in 0..3 {
+            rgb[i] = n[i] * k;
+        }
+    }
+    ch
 }

@@ -70,6 +70,11 @@ When an entry is done, move it to **Done** with the commit hash.
 
 ## Done
 
+- [x] GIF of a move from the editor camera (maintainer, 2026-12-15)
+  Timeline "GIF" menu: record the whole move or from the playhead, at game speed (slow motion included), width and
+  fps; frames are read back from the viewport and encoded in the background to `<project>/gifs/`. Tests:
+  `MS_AUTOSHOT=Attack:anim:from:out.gif` (with `MS_AUTOSHOT_OFFSCREEN=1` to keep the window off the desktop).
+
 - [x] Variant fighters without a body of their own (maintainer, 2026-12-10)
   Pl216 ships only skeleton carriers and a physics asset, so `--list Pl216` failed with "no .uemodel". The importer
   now skips physics/ragdoll assets and falls back to the base fighter's body (Pl216 -> Pl16).

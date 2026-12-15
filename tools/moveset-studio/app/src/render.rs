@@ -553,6 +553,41 @@ impl Viewport {
         self.fx_mats.insert(key.to_string(), r);
     }
 
+    /// the last rendered frame as sRGB RGBA8 (width, height, pixels), read back from the GPU (blocks until done)
+    pub fn read_pixels(&self, rs: &egui_wgpu::RenderState) -> Option<(u32, u32, Vec<u8>)> {
+        let (tex, _, _, [w, h]) = self.target.as_ref()?;
+        let (device, queue) = (&rs.device, &rs.queue);
+        let row = (w * 4).div_ceil(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT) * wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
+        let buf = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("readback"),
+            size: (row * h) as u64,
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        let mut enc = device.create_command_encoder(&Default::default());
+        enc.copy_texture_to_buffer(
+            tex.as_image_copy(),
+            wgpu::TexelCopyBufferInfo { buffer: &buf, layout: wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(row), rows_per_image: Some(*h) } },
+            wgpu::Extent3d { width: *w, height: *h, depth_or_array_layers: 1 },
+        );
+        queue.submit([enc.finish()]);
+        let slice = buf.slice(..);
+        let (tx, rx) = std::sync::mpsc::channel();
+        slice.map_async(wgpu::MapMode::Read, move |r| {
+            let _ = tx.send(r);
+        });
+        let _ = device.poll(wgpu::PollType::wait_indefinitely());
+        rx.recv().ok()?.ok()?;
+        let data = slice.get_mapped_range();
+        let mut out = Vec::with_capacity((w * h * 4) as usize);
+        for y in 0..*h as usize {
+            out.extend_from_slice(&data[y * row as usize..y * row as usize + *w as usize * 4]);
+        }
+        drop(data);
+        buf.unmap();
+        Some((*w, *h, out))
+    }
+
     pub fn update_mesh(&self, queue: &wgpu::Queue, verts: &[[f32; 6]]) {
         if let Some((vb, _, _, n)) = &self.mesh {
             if *n == verts.len() {
@@ -593,7 +628,8 @@ impl Viewport {
                 sample_count: 1,
                 dimension: wgpu::TextureDimension::D2,
                 format: COLOR,
-                usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+                // COPY_SRC: read_pixels (GIF export)
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_SRC,
                 view_formats: &[wgpu::TextureFormat::Rgba8Unorm],
             });
             let depth = mk(DEPTH, wgpu::TextureUsages::RENDER_ATTACHMENT);

@@ -736,10 +736,13 @@ fn fx_show(path: &str) -> Result<()> {
         }
         for s in [&e.spawn, &e.update].into_iter().flatten() {
             let n = (0..s.literals.len() / 4).filter(|k| crate::fxedit::literal(s, *k).is_some_and(crate::fxedit::plausible)).count();
-            let v: Vec<String> = (0..s.literals.len() / 4)
-                .filter_map(|k| crate::fxedit::literal(s, k).filter(|x| crate::fxedit::plausible(*x)).map(|x| format!("#{k}={x}")))
-                .collect();
-            println!("  literal {} ({}): {n} floats  {}", crate::fxedit::script_id(&sys, s), s.usage, v.join(" "));
+            println!("  literal {} ({}): {n} floats", crate::fxedit::script_id(&sys, s), s.usage);
+            let uses = crate::fxedit::literal_uses(s);
+            for k in 0..s.literals.len() / 4 {
+                if let Some(x) = crate::fxedit::literal(s, k).filter(|x| crate::fxedit::plausible(*x)) {
+                    println!("    #{k:<3} = {x:<12}  {}", crate::fxedit::literal_label(uses.get(&k)));
+                }
+            }
         }
     }
     for (_, name, lut) in crate::fxedit::color_curves(&sys) {

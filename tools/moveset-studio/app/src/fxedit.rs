@@ -365,3 +365,308 @@ pub fn apply(base: &System, edits: &[&FxEdit]) -> (System, Vec<String>) {
     }
     (sys, notes)
 }
+
+/// What a script literal feeds: the particle attributes its value flows into (through the script's math and data
+/// interface calls), and the op that first reads it. Cooked scripts keep no names for their inputs (module input
+/// names are compiled out), so this is how the panel names them.
+#[derive(Clone, Debug, Default)]
+pub struct LiteralUse {
+    /// attribute names with the component, e.g. "Scale.y", "Lifetime"
+    pub attrs: Vec<String>,
+    /// the first op that reads it ("mul", "clamp", a data interface function, ...)
+    pub op: String,
+    /// read by a data interface call (a curve's sample time, ...)
+    pub di: Option<String>,
+    /// decides whether the particle is kept (spawn/kill)
+    pub kill: bool,
+    /// how many of `attrs` (from the start) it reaches most directly: its name
+    pub direct: usize,
+}
+
+/// byte offset of the literal table in a particle script's constant table (niagara_sim::consts: global 32, system 64,
+/// owner 512, emitter 32, parameter store; twice for interpolated spawn scripts); system scripts: global + store
+fn literal_base(s: &crate::niagara::Script, particle: bool) -> usize {
+    let one = if particle { 32 + 64 + 512 + 32 + s.param_size } else { 32 + s.param_size };
+    if particle && s.interpolated() {
+        one * 2
+    } else {
+        one
+    }
+}
+
+pub fn literal_uses(s: &crate::niagara::Script) -> HashMap<usize, LiteralUse> {
+    use crate::vvm::{Ins, Src, OP_NAMES};
+    use std::collections::BTreeMap;
+    let mut out: HashMap<usize, LiteralUse> = HashMap::new();
+    let ext: Vec<usize> = s.ext.iter().map(|f| f.n_in + f.n_out).collect();
+    let Ok(code) = crate::vvm::decode(&s.bytecode, &ext) else { return out };
+    let particle = s.usage.starts_with("Particle");
+    let base = literal_base(s, particle);
+    let lit = |off: u16| (off as usize).checked_sub(base).filter(|o| o % 4 == 0 && o / 4 < s.literals.len() / 4).map(|o| o / 4);
+    // per data set 0 float/int component, the attribute it belongs to
+    let layout = crate::niagara::Layout::build(&s.attributes);
+    let comp_name = |kind: u8, c: usize| -> String {
+        for (v, st, n) in &layout.vars {
+            let (s0, k) = if kind == 1 { (st.i, n.i) } else { (st.f, n.f) };
+            if c >= s0 && c < s0 + k {
+                let name = v.name.trim_start_matches("Particles.").trim_start_matches("Previous.");
+                return if k > 1 { format!("{name}.{}", ["x", "y", "z", "w"].get(c - s0).unwrap_or(&"?")) } else { name.to_string() };
+            }
+        }
+        format!("#{c}")
+    };
+    // register -> literal -> ops between the literal and the register (how directly it shapes the value)
+    type Taint = BTreeMap<usize, u32>;
+    let mut regs: HashMap<u16, Taint> = HashMap::new();
+    let mut attrs: HashMap<usize, Vec<(String, u32)>> = HashMap::new();
+    let merge = |t: &mut Taint, x: &Taint, d: u32| {
+        for (l, h) in x {
+            let e = t.entry(*l).or_insert(u32::MAX);
+            *e = (*e).min(h + d);
+        }
+    };
+    let taint = |regs: &HashMap<u16, Taint>, x: &Src| -> Taint {
+        match x {
+            Src::Reg(r) => regs.get(r).cloned().unwrap_or_default(),
+            Src::Const(o) => lit(*o).into_iter().map(|l| (l, 0)).collect(),
+        }
+    };
+    for ins in &code {
+        match ins {
+            Ins::Math { op, a, n, dst } => {
+                let mut t = Taint::new();
+                for x in &a[..*n] {
+                    if let Src::Const(o) = x {
+                        if let Some(l) = lit(*o) {
+                            let u = out.entry(l).or_default();
+                            if u.op.is_empty() {
+                                u.op = OP_NAMES.get(*op as usize).unwrap_or(&"?").to_string();
+                            }
+                        }
+                    }
+                    merge(&mut t, &taint(&regs, x), 1);
+                }
+                regs.insert(*dst, t);
+            }
+            Ins::Ext { f, ops } => {
+                let func = s.ext.get(*f as usize);
+                let nin = func.map(|x| x.n_in).unwrap_or(0).min(ops.len());
+                let fname = func.map(|x| x.name.clone()).unwrap_or_default();
+                let mut t = Taint::new();
+                for &o in &ops[..nin] {
+                    if o & 0x8000 != 0 {
+                        merge(&mut t, &regs.get(&(o & 0x7FFF)).cloned().unwrap_or_default(), 1);
+                    } else if let Some(l) = lit(o) {
+                        let u = out.entry(l).or_default();
+                        if u.op.is_empty() {
+                            u.op = fname.clone();
+                        }
+                        u.di = Some(fname.clone());
+                        t.insert(l, 1);
+                    }
+                }
+                for &o in &ops[nin..] {
+                    regs.insert(o & 0x7FFF, t.clone());
+                }
+            }
+            Ins::ExecIndex { dst } | Ins::Input { dst, .. } => {
+                regs.insert(*dst, Taint::new());
+            }
+            Ins::AcquireIndex { keep, dst, .. } => {
+                for l in taint(&regs, keep).keys() {
+                    out.entry(*l).or_default().kill = true;
+                }
+                regs.insert(*dst, Taint::new());
+            }
+            Ins::Output { kind, ds, src, comp, .. } => {
+                if *ds != 0 {
+                    continue;
+                }
+                let name = comp_name(*kind, *comp as usize);
+                for (l, h) in taint(&regs, src) {
+                    let u = out.entry(l).or_default();
+                    if u.op.is_empty() {
+                        u.op = "set".into();
+                    }
+                    let v = attrs.entry(l).or_default();
+                    match v.iter_mut().find(|x| x.0 == name) {
+                        Some(x) => x.1 = x.1.min(h),
+                        None => v.push((name.clone(), h)),
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    // nearest first
+    for (l, mut v) in attrs {
+        v.sort_by_key(|x| x.1);
+        let near = v.first().map(|x| x.1).unwrap_or(0);
+        let u = out.entry(l).or_default();
+        u.attrs = v.iter().map(|x| x.0.clone()).collect();
+        u.direct = v.iter().filter(|x| x.1 <= near + 1).count();
+    }
+    out
+}
+
+/// a plain-words name for a particle attribute ("Scale.y" -> "size y")
+pub fn attr_words(a: &str) -> String {
+    let (n, c) = a.split_once('.').map(|(n, c)| (n, format!(" {c}"))).unwrap_or((a, String::new()));
+    let w = match n {
+        "Lifetime" => "lifetime (s)",
+        "Age" | "NormalizedAge" => "age",
+        "Scale" | "MeshScale" | "SpriteSize" => "size",
+        "Color" => "colour",
+        "Velocity" => "velocity",
+        "Position" => "position",
+        "MeshOrientation" | "SpriteRotation" => "rotation",
+        "RotationRate" | "MeshRotationRate" | "AngularVelocity" | "RotationalVelocity" => "spin",
+        "RotationalInertia" => "spin inertia",
+        "MaterialRandom" => "material random",
+        "SubImageIndex" => "flipbook frame",
+        "CameraOffset" => "camera offset",
+        "RibbonWidth" => "ribbon width",
+        "DynamicMaterialParameter" | "DynamicMaterialParameter1" => "material param",
+        "Mass" => "mass",
+        "Drag" => "drag",
+        "UniqueID" | "ID" => "id",
+        _ => n,
+    };
+    format!("{w}{c}")
+}
+
+/// (name, also affects) for a literal: "size x/y", "colour, age" / "curve input", "not read"
+pub fn literal_label_parts(u: Option<&LiteralUse>) -> (String, String) {
+    let Some(u) = u else { return ("not read".into(), String::new()) };
+    let words = |attrs: &[String]| -> Vec<String> {
+        // merge components of one attribute: "size x/y"
+        let mut seen: Vec<(String, Vec<String>)> = Vec::new();
+        for a in attrs {
+            let w = attr_words(a);
+            let (n, c) = w.rsplit_once(' ').filter(|(_, c)| ["x", "y", "z", "w"].contains(c)).map(|(n, c)| (n.to_string(), c.to_string())).unwrap_or((w, String::new()));
+            match seen.iter_mut().find(|s| s.0 == n) {
+                Some(s) if !c.is_empty() && !s.1.contains(&c) => s.1.push(c),
+                Some(_) => {}
+                None => seen.push((n, if c.is_empty() { vec![] } else { vec![c] })),
+            }
+        }
+        seen.into_iter().map(|(n, cs)| if cs.is_empty() || cs.len() >= 3 { n } else { format!("{n} {}", cs.join("/")) }).collect()
+    };
+    let near = words(&u.attrs[..u.direct.min(u.attrs.len())]);
+    if near.len() > 3 {
+        // a 0 or 1 every module reads: changing it changes many things at once
+        return (format!("shared constant ({} things)", u.attrs.len()), near.into_iter().take(4).collect::<Vec<_>>().join(", "));
+    }
+    let base = |w: &str| w.rsplit_once(' ').filter(|(_, c)| c.len() <= 3 && c.chars().all(|ch| "xyzw/".contains(ch))).map(|(n, _)| n.to_string()).unwrap_or(w.to_string());
+    let mut far = words(&u.attrs[u.direct.min(u.attrs.len())..]);
+    far.retain(|w| !near.iter().any(|n| base(n) == base(w)));
+    let mut name = if near.is_empty() {
+        if u.kill { "spawn/kill test".to_string() } else if u.di.is_some() { "curve input".to_string() } else { "internal".to_string() }
+    } else {
+        near.join(", ")
+    };
+    if let Some(d) = &u.di {
+        name += &format!(" (via {d})");
+    }
+    let mut also = far.into_iter().take(4).collect::<Vec<_>>().join(", ");
+    if u.kill && !near.is_empty() {
+        also = if also.is_empty() { "spawn/kill".into() } else { format!("{also}, spawn/kill") };
+    }
+    (name, also)
+}
+
+/// one line for a literal: name, then what else it changes and the op that reads it
+pub fn literal_label(u: Option<&LiteralUse>) -> String {
+    let (n, also) = literal_label_parts(u);
+    let op = u.map(|u| u.op.clone()).unwrap_or_default();
+    let mut s = n;
+    if !also.is_empty() {
+        s += &format!("; also {also}");
+    }
+    if !op.is_empty() {
+        s += &format!("  [{op}]");
+    }
+    s
+}
+
+/// a colour curve's main colour: hue (circular mean, weighted by saturation x brightness) and mean saturation
+/// (weighted by brightness), so "make it this colour" can be turned into a hue shift and a saturation factor
+pub fn curve_main(lut: &[f32]) -> (f32, f32) {
+    let (mut x, mut y, mut sw, mut s_sum, mut v_sum) = (0.0f32, 0.0f32, 0.0f32, 0.0f32, 0.0f32);
+    for px in lut.chunks(4) {
+        if px.len() < 3 {
+            continue;
+        }
+        let (h, s, v) = rgb_to_hsv(px[0], px[1], px[2]);
+        let w = s * v;
+        x += w * h.to_radians().cos();
+        y += w * h.to_radians().sin();
+        sw += w;
+        s_sum += s * v;
+        v_sum += v;
+    }
+    let h = if sw > 0.0 { y.atan2(x).to_degrees().rem_euclid(360.0) } else { 0.0 };
+    (h, if v_sum > 0.0 { s_sum / v_sum } else { 0.0 })
+}
+
+/// the curve edit's (hue shift, saturation factor, value factor) that make a curve whose main colour is `main` read
+/// as `rgb` (0..1, the swatch's colour at value factor 1 = full brightness). A grey/black/white has no hue: the
+/// current hue shift `cur` is kept; black keeps the saturation too.
+pub fn match_color(main: (f32, f32), rgb: [f32; 3], cur: [f32; 3]) -> [f32; 3] {
+    let (h, s, v) = rgb_to_hsv(rgb[0], rgb[1], rgb[2]);
+    let dh = if s > 0.01 && v > 0.01 { (h - main.0 + 180.0).rem_euclid(360.0) - 180.0 } else { cur[0] };
+    let f = if v <= 0.01 { cur[1] } else if main.1 > 0.01 { (s / main.1).clamp(0.0, 4.0) } else { 1.0 };
+    [dh, f, v]
+}
+
+/// a colour from hue (degrees), saturation and value
+pub fn hsv(h: f32, s: f32, v: f32) -> [f32; 3] {
+    let (r, g, b) = hsv_to_rgb(h, s, v);
+    [r, g, b]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // a warm curve (orange), as the game's slash curves are
+    fn warm() -> Vec<f32> {
+        vec![3.0, 1.5, 0.2, 1.0, 1.0, 0.5, 0.05, 1.0]
+    }
+
+    #[test]
+    fn black_keeps_hue_and_saturation() {
+        let main = curve_main(&warm());
+        let m = match_color(main, [0.0, 0.0, 0.0], [40.0, 1.2, 1.0]);
+        assert_eq!(m, [40.0, 1.2, 0.0]);
+        // and the curve comes out black
+        let c = recolor([3.0, 1.5, 0.2], &[m[0], m[1], m[2], 1.0, 1.0, 1.0]);
+        assert!(c.iter().all(|x| x.abs() < 1e-6), "{c:?}");
+    }
+
+    #[test]
+    fn grey_keeps_hue() {
+        let main = curve_main(&warm());
+        let m = match_color(main, [0.5, 0.5, 0.5], [40.0, 1.0, 1.0]);
+        assert_eq!(m[0], 40.0);
+        assert!(m[1] < 0.01 && (m[2] - 0.5).abs() < 1e-6, "{m:?}");
+    }
+
+    #[test]
+    fn picked_colour_becomes_the_main_colour() {
+        let lut = warm();
+        let main = curve_main(&lut);
+        let want = hsv(275.0, 0.8, 1.0); // purple
+        let m = match_color(main, want, [0.0, 1.0, 1.0]);
+        let (h2, s2) = curve_main(&recolor_lut(&lut, &[m[0], m[1], m[2], 1.0, 1.0, 1.0]));
+        assert!((h2 - 275.0).abs() < 1.0, "hue {h2}");
+        assert!((s2 - 0.8).abs() < 0.02, "sat {s2}");
+    }
+
+    fn recolor_lut(lut: &[f32], v: &[f32]) -> Vec<f32> {
+        lut.chunks(4).flat_map(|p| {
+            let c = recolor([p[0], p[1], p[2]], v);
+            [c[0], c[1], c[2], p[3]]
+        }).collect()
+    }
+}
