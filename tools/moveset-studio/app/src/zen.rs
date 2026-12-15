@@ -93,7 +93,12 @@ pub(crate) fn legacy(z: &ZenTools, cache: &Path, cs: &[Container], montage: &str
         let root = cache.join("legacy");
         let p = root.join(&file);
         if !p.is_file() {
-            to_legacy(z, &z.paks, &root, &r, &file)?;
+            to_legacy(z, &z.paks, &root, &r, &file).map_err(|e| {
+                if !e.to_string().starts_with("retoc did not extract") { e } else {
+                    anyhow::anyhow!("{montage} is not in the game's own files (a mod adds it), and this project is based on \
+                        vanilla. Tick \"with mods\" (CLI: --base <project> mods) so it is edited from the mod's copy.\n({e})")
+                }
+            })?;
         }
         return Ok(p);
     };
