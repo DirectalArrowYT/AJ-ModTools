@@ -3,6 +3,7 @@
 //! montages and loads above the game's. Never re-feed a converted container: always start from the game's.
 
 use crate::project::{Project, Timing};
+use crate::modpaks::Container;
 use anyhow::{bail, Context, Result};
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -83,23 +84,46 @@ pub(crate) fn rel(montage: &str) -> Result<(String, PathBuf)> {
     Ok((r.to_string(), Path::new("HeroGame/Content").join(format!("{r}.uasset"))))
 }
 
-/// the game's montage as a legacy asset, cached under <cache>/legacy (extracted once)
-pub(crate) fn legacy(z: &ZenTools, cache: &Path, montage: &str) -> Result<PathBuf> {
+/// the game's montage (or clip) as a legacy asset, cached under <cache>/legacy (extracted once). When a mod
+/// container in `cs` carries the package, it's the mod's copy, from the game's containers plus that one (retoc needs
+/// the game's packages to name the imports), checked against the container read on its own.
+pub(crate) fn legacy(z: &ZenTools, cache: &Path, cs: &[Container], montage: &str) -> Result<PathBuf> {
     let (r, file) = rel(montage)?;
-    // per Paks folder: a layer's packages differ from the game's
-    let root = cache.join("legacy").join(z.paks.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "paks".into()));
-    let p = root.join(&file);
-    if !p.is_file() {
-        run(Command::new(&z.retoc)
-            .args(["-a", &z.aes, "to-legacy", "--version", "UE5_4", "-f", &r])
-            .arg(&z.paks)
-            .arg(&root))
-        .with_context(|| format!("retoc to-legacy {r}"))?;
+    let Some(c) = crate::modpaks::owner(cs, montage) else {
+        let root = cache.join("legacy");
+        let p = root.join(&file);
         if !p.is_file() {
-            bail!("retoc did not extract {}", file.display());
+            to_legacy(z, &z.paks, &root, &r, &file)?;
         }
+        return Ok(p);
+    };
+    let root = cache.join("legacy-mods").join(c.stem());
+    let p = root.join(&file);
+    let stamp = root.join(&file).with_extension("container.txt");
+    if !p.is_file() || std::fs::read_to_string(&stamp).ok().as_deref() != Some(c.sig()) {
+        let _ = std::fs::remove_file(&p);
+        to_legacy(z, &crate::modpaks::full_mount(cache, &z.paks, c)?, &root, &r, &file)?;
+        // the export data must be the mod's (only the import names differ on the container's own mount)
+        let alone = cache.join("legacy-mods").join(format!("{}.alone", c.stem()));
+        let _ = std::fs::remove_dir_all(&alone);
+        to_legacy(z, &crate::modpaks::mod_mount(cache, &z.paks, c)?, &alone, &r, &file)?;
+        let uexp = |root: &Path| std::fs::read(root.join(&file).with_extension("uexp")).ok();
+        if uexp(&root).is_none() || uexp(&root) != uexp(&alone) {
+            bail!("{r}: could not read {}'s copy apart from the game's (retoc kept another one)", c.name);
+        }
+        let _ = std::fs::remove_dir_all(&alone);
+        std::fs::write(&stamp, c.sig())?;
     }
     Ok(p)
+}
+
+pub(crate) fn to_legacy(z: &ZenTools, paks: &Path, root: &Path, r: &str, file: &Path) -> Result<()> {
+    run(Command::new(&z.retoc).args(["-a", &z.aes, "to-legacy", "--version", "UE5_4", "-f", r]).arg(paks).arg(root))
+        .with_context(|| format!("retoc to-legacy {r}"))?;
+    if !root.join(file).is_file() {
+        bail!("retoc did not extract {}", file.display());
+    }
+    Ok(())
 }
 
 pub(crate) fn tojson(z: &ZenTools, asset: &Path, json: &Path) -> Result<Value> {
@@ -297,8 +321,10 @@ pub(crate) fn write_asset(z: &ZenTools, work: &Path, content: &Path, pkg: &str, 
 /// Montage notifies are edited in the montage. Clip notifies are edited in a copy of the clip under
 /// <montage dir>/MovesetStudio/<montage>/, and the montage is pointed at that copy, so the game's clip
 /// (which other montages and fighters may share) stays as it is.
-pub fn export(p: &Project, fm: &crate::import::Fmcli, z: &ZenTools, cache: &Path, name: &str, log: &dyn Fn(String)) -> Result<(PathBuf, String)> {
-    let work = p.dir.join("zen");
+/// `cs`: mod containers when the project is based on the installed mods (empty for vanilla); a montage, clip, effect
+/// or material instance a mod carries is edited from the mod's copy, and the container is numbered to load after those
+/// mods.
+pub fn export(p: &Project, fm: &crate::import::Fmcli, z: &ZenTools, cache: &Path, cs: &[Container], name: &str, log: &dyn Fn(String)) -> Result<(PathBuf, String)> {    let work = p.dir.join("zen");
     let _ = std::fs::remove_dir_all(&work);
     let content = work.join("content");
     std::fs::create_dir_all(&content)?;
@@ -314,12 +340,22 @@ pub fn export(p: &Project, fm: &crate::import::Fmcli, z: &ZenTools, cache: &Path
     }
     let copies_in = |m: &str, clip: &str| p.fx_copies.iter().filter(move |c| c.montage == m && c.clip == clip).collect::<Vec<_>>();
     let mut report = String::new();
+    let mut above = 0;
+    let mut based: Vec<String> = Vec::new();
+    for (m, assets) in &by {
+        for a in std::iter::once(*m).chain(assets.keys().copied().filter(|c| !c.is_empty())) {
+            if let Some(c) = crate::modpaks::owner(cs, a) {
+                above = above.max(c.order());
+                based.push(format!("{} ({})", a.rsplit('/').next().unwrap_or(a), c.name));
+            }
+        }
+    }
     // package -> (expected notifies, expected package imports)
     let mut expect: Vec<(String, Vec<(String, f64, f64)>, Vec<String>)> = Vec::new();
     for (m, assets) in &by {
         let short = m.rsplit('/').next().unwrap_or(m);
         log(format!("montage {short}"));
-        let mut mj = tojson(z, &legacy(z, cache, m)?, &work.join(format!("{short}.json")))?;
+        let mut mj = tojson(z, &legacy(z, cache, cs, m)?, &work.join(format!("{short}.json")))?;
         for (clip, edits) in assets {
             if clip.is_empty() {
                 apply(&mut mj, edits).with_context(|| short.to_string())?;
@@ -332,7 +368,7 @@ pub fn export(p: &Project, fm: &crate::import::Fmcli, z: &ZenTools, cache: &Path
             let cshort = clip.rsplit('/').next().unwrap_or(clip);
             let copy = clip_copy_path(m, clip);
             log(format!("clip {cshort} -> copy for {short}"));
-            let mut cj = tojson(z, &legacy(z, cache, clip)?, &work.join(format!("{cshort}.json")))?;
+            let mut cj = tojson(z, &legacy(z, cache, cs, clip)?, &work.join(format!("{cshort}.json")))?;
             apply(&mut cj, edits).with_context(|| format!("{short} clip {cshort}"))?;
             for c in copies_in(m, clip) {
                 repoint(&mut cj, &c.from, &c.path).with_context(|| format!("{short} clip {cshort}: plays {}", c.from))?;
@@ -356,15 +392,31 @@ pub fn export(p: &Project, fm: &crate::import::Fmcli, z: &ZenTools, cache: &Path
             }
         }
     }
-    // effect edits: systems patched in their cooked bytes, material instances through UAssetAPI (fxexport.rs)
-    let written = crate::fxexport::write(&p.fx, &p.fx_copies, fm, z, cache, &work, &content, log)?;
+    // effect edits: systems patched in their cooked bytes, material instances through UAssetAPI (fxexport.rs);
+    // a system or instance a mod carries is patched from the mod's copy, and the container loads after that mod
+    let mi_of = |e: &crate::fxedit::FxEdit| match &e.target {
+        crate::fxedit::Target::Mi { mi, .. } => Some(mi.clone()),
+        _ => None,
+    };
+    let pkgs = p.fx.iter().map(|e| crate::fxedit::source(&p.fx_copies, &e.system).to_string()).chain(p.fx.iter().filter_map(mi_of)).chain(p.fx_copies.iter().map(|c| c.from.clone()));
+    for pkg in pkgs {
+        if let Some(c) = crate::modpaks::owner(cs, &pkg) {
+            above = above.max(c.order());
+            let b = format!("{} ({})", pkg.rsplit('/').next().unwrap_or(&pkg), c.name);
+            if !based.contains(&b) {
+                based.push(b);
+            }
+        }
+    }
+    let written = crate::fxexport::write(&p.fx, &p.fx_copies, fm, z, cache, cs, &work, &content, log)?;
     for w in &written {
         report.push_str(&w.report);
     }
-    let utoc = outd.join(format!("zzz_{name}_P.utoc"));
-    for ext in ["utoc", "ucas", "pak"] {
-        let _ = std::fs::remove_file(utoc.with_extension(ext));
+    let stem = if above == 0 { format!("zzz_{name}_P") } else { format!("zzz_{name}_{}_P", crate::modpaks::patch_number_above(above)) };
+    if !based.is_empty() {
+        report.push_str(&format!("From the installed mods: {}. The container is numbered to load after them.\n", based.join(", ")));
     }
+    let utoc = outd.join(format!("{stem}.utoc"));
     log("retoc to-zen".into());
     run(Command::new(&z.retoc).args(["to-zen", "--version", "UE5_4"]).arg(&content).arg(&utoc)).context("retoc to-zen")?;
     // check: convert the new container back (it needs the game's global.utoc beside it) and compare
@@ -372,7 +424,7 @@ pub fn export(p: &Project, fm: &crate::import::Fmcli, z: &ZenTools, cache: &Path
     let chk = work.join("check");
     std::fs::create_dir_all(&chk)?;
     for ext in ["utoc", "ucas", "pak"] {
-        std::fs::copy(utoc.with_extension(ext), chk.join(format!("zzz_{name}_P.{ext}")))?;
+        std::fs::copy(utoc.with_extension(ext), chk.join(format!("{stem}.{ext}")))?;
     }
     for g in ["global.utoc", "global.ucas"] {
         link_or_copy(&z.paks.join(g), &chk.join(g))?;

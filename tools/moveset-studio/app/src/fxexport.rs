@@ -1,4 +1,4 @@
-//! Effect edits into the cooked packages (see fxedit.rs for the edits, DESIGN 9g for why it works this way).
+//! Effect edits into the cooked packages (see fxedit.rs for the edits, DESIGN 9h for why it works this way).
 //!
 //! A Niagara system is never re-saved through UAssetAPI: the save drops its scripts' native data and the game then
 //! silently never spawns the effect. So the system's own cooked bytes (`retoc to-legacy`) are patched in place and
@@ -13,6 +13,7 @@
 
 use crate::fxedit::{self, FxCopy, FxEdit, Target};
 use crate::import::Fmcli;
+use crate::modpaks::Container;
 use crate::zen::{self, ZenTools};
 use anyhow::{bail, Context, Result};
 use serde_json::Value;
@@ -196,11 +197,11 @@ fn rename(ua: &mut [u8], pairs: &[(String, String)]) -> Result<Vec<usize>> {
 /// one system's edits into its cooked bytes, written under `content` at `path`; `from` is the package it is a copy
 /// of (or `path`), `mis` the material instances it should play from their copies (source, copy)
 #[allow(clippy::too_many_arguments)]
-fn system(fm: &Fmcli, z: &ZenTools, cache: &Path, work: &Path, content: &Path, path: &str, from: &str, mis: &[(String, String)], edits: &[&FxEdit], log: &dyn Fn(String)) -> Result<Written> {
+fn system(fm: &Fmcli, z: &ZenTools, cache: &Path, cs: &[Container], work: &Path, content: &Path, path: &str, from: &str, mis: &[(String, String)], edits: &[&FxEdit], log: &dyn Fn(String)) -> Result<Written> {
     let short = crate::import::slug(path);
     log(format!("effect {short}{}", if from == path { String::new() } else { " (copy)".into() }));
     let sys = crate::niagara::load_system(&crate::import::effect_json(fm, from)?, from)?;
-    let base = zen::legacy(z, cache, from)?;
+    let base = zen::legacy(z, cache, cs, from)?;
     let mut ua = std::fs::read(&base)?;
     let mut x = std::fs::read(uexp(&base))?;
     let x0 = x.clone();
@@ -262,10 +263,11 @@ fn system(fm: &Fmcli, z: &ZenTools, cache: &Path, work: &Path, content: &Path, p
 }
 
 /// a material instance's parameter edits (a plain asset: UAssetAPI save)
-fn material_instance(z: &ZenTools, cache: &Path, work: &Path, content: &Path, mi: &str, to: &str, edits: &[&FxEdit], log: &dyn Fn(String)) -> Result<Written> {
+#[allow(clippy::too_many_arguments)]
+fn material_instance(z: &ZenTools, cache: &Path, cs: &[Container], work: &Path, content: &Path, mi: &str, to: &str, edits: &[&FxEdit], log: &dyn Fn(String)) -> Result<Written> {
     let short = crate::import::slug(mi);
     log(format!("material instance {short}{}", if to == mi { "" } else { " (copy)" }));
-    let mut j = zen::tojson(z, &zen::legacy(z, cache, mi)?, &work.join(format!("{short}.{:x}.json", to.len() * 131 + to.bytes().map(|b| b as usize).sum::<usize>())))?;
+    let mut j = zen::tojson(z, &zen::legacy(z, cache, cs, mi)?, &work.join(format!("{short}.{:x}.json", to.len() * 131 + to.bytes().map(|b| b as usize).sum::<usize>())))?;
     let k = j["Exports"]
         .as_array()
         .and_then(|a| a.iter().position(|e| e["$type"].as_str().is_some_and(|t| t.contains("NormalExport")) && e["OuterIndex"].as_i64() == Some(0)))
@@ -304,10 +306,11 @@ fn material_instance(z: &ZenTools, cache: &Path, work: &Path, content: &Path, mi
     Ok(Written { pkg: to.to_string(), bytes: None, report })
 }
 
-/// every effect edit and copy of the project into `content` (for the container).
+/// every effect edit and copy of the project into `content` (for the container); `cs`: the installed mods'
+/// containers (a system or instance a mod carries is patched from the mod's copy).
 /// A copy's material instance edits go into a copy of the instance that only the copy plays; other systems' go into
 /// the instance itself (every effect that uses it changes).
-pub fn write(fx: &[FxEdit], copies: &[FxCopy], fm: &Fmcli, z: &ZenTools, cache: &Path, work: &Path, content: &Path, log: &dyn Fn(String)) -> Result<Vec<Written>> {
+pub fn write(fx: &[FxEdit], copies: &[FxCopy], fm: &Fmcli, z: &ZenTools, cache: &Path, cs: &[Container], work: &Path, content: &Path, log: &dyn Fn(String)) -> Result<Vec<Written>> {
     let mut by_sys: BTreeMap<&str, Vec<&FxEdit>> = BTreeMap::new();
     // instance path as written -> (source instance, edits)
     let mut by_mi: BTreeMap<String, (String, Vec<&FxEdit>)> = BTreeMap::new();
@@ -338,10 +341,10 @@ pub fn write(fx: &[FxEdit], copies: &[FxCopy], fm: &Fmcli, z: &ZenTools, cache: 
     for (path, edits) in by_sys {
         let from = fxedit::source(copies, path);
         let mis = mi_of.get(path).cloned().unwrap_or_default();
-        out.push(system(fm, z, cache, work, content, path, from, &mis, &edits, log)?);
+        out.push(system(fm, z, cache, cs, work, content, path, from, &mis, &edits, log)?);
     }
     for (to, (mi, edits)) in &by_mi {
-        out.push(material_instance(z, cache, work, content, mi, to, edits, log)?);
+        out.push(material_instance(z, cache, cs, work, content, mi, to, edits, log)?);
     }
     Ok(out)
 }

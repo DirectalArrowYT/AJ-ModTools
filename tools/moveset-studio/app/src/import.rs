@@ -53,6 +53,28 @@ impl Fmcli {
     }
 
     fn run(&self, args: &[&str]) -> Result<String> {
+        self.run_game(&self.game, args)
+    }
+
+    pub fn run_pub(&self, args: &[&str]) -> Result<String> {
+        self.run(args)
+    }
+
+    /// fmcli on a folder of containers of our own (`custom --dir`), with the game's AES key and engine version
+    pub fn run_dir(&self, dir: &Path, args: &[&str]) -> Result<String> {
+        let cfg = crate::roster::aj_config(&self.exe);
+        let aes = std::env::var("MS_AES").ok().or_else(|| cfg.as_ref().and_then(|c| c["aes"].as_str().map(String::from)));
+        let ver = cfg.as_ref().and_then(|c| c["version"].as_str().map(String::from)).unwrap_or_else(|| "GAME_UE5_4".into());
+        let d = dir.to_string_lossy().into_owned();
+        let mut a: Vec<&str> = args.to_vec();
+        a.extend(["--dir", &d, "--ver", &ver]);
+        if let Some(k) = aes.as_deref() {
+            a.extend(["--aes", k]);
+        }
+        self.run_game("custom", &a)
+    }
+
+    fn run_game(&self, game: &str, args: &[&str]) -> Result<String> {
         let mut cmd;
         if cfg!(target_os = "linux") && !self.mem_max.is_empty() && which("systemd-run") {
             cmd = Command::new("systemd-run");
@@ -60,14 +82,17 @@ impl Fmcli {
         } else {
             cmd = Command::new(&self.exe);
         }
-        cmd.arg(&self.game).args(args);
-        if let Some(p) = &self.paks {
-            cmd.arg("--dir").arg(p);
+        cmd.arg(game).args(args);
+        // the Paks layer (MS_LAYER / the Paks field), except for runs that name their own folder (run_dir)
+        if game == self.game {
+            if let Some(p) = &self.paks {
+                cmd.arg("--dir").arg(p);
+            }
         }
         let out = cmd.output().with_context(|| format!("run {}", self.exe.display()))?;
         if !out.status.success() {
             let e = String::from_utf8_lossy(&out.stderr);
-            bail!("fmcli {} failed: {}", args.join(" "), &e[e.len().saturating_sub(600)..]);
+            bail!("fmcli {} failed: {}", args.iter().take(2).copied().collect::<Vec<_>>().join(" "), &e[e.len().saturating_sub(600)..]);
         }
         Ok(String::from_utf8_lossy(&out.stdout).into_owned())
     }
@@ -141,42 +166,58 @@ pub fn slug(p: &str) -> String {
 pub fn import_fighter(fm: &Fmcli, pl: &str, force: bool, log: &dyn Fn(String)) -> Result<()> {
     log(format!("{pl}: attack DB"));
     fm.export(pl, "raw", &format!("{C}/DB/Character/Player/{pl}/Attack/**"), "db", force)?;
+    // projectile files (`弾名` in ActionAttackParam); the marker keeps older caches from re-running it each time
+    let prj_mark = fm.dir(pl).join("db/projectiles.txt");
+    if force || !prj_mark.exists() {
+        log(format!("{pl}: projectiles"));
+        let d = fm.dir(pl).join("db").to_string_lossy().into_owned();
+        // a fighter with no Projectile folder makes fmcli report no match: that's fine
+        let _ = fm.run_pub(&["raw", &format!("{C}/DB/Character/Player/{pl}/Projectile/**"), "-o", &d]);
+        std::fs::write(&prj_mark, "")?;
+    }
     log(format!("{pl}: attack Lua"));
     fm.export(pl, "raw", &format!("{C}/Script/Character/Player/{pl}/Battle/Action/Attack/**"), "lua", force)?;
+    log(format!("{pl}: battle scripts"));
+    import_scripts(fm, pl, force)?;
     log(format!("{pl}: anim table"));
     fm.export(pl, "json", &format!("{C}/Character/Common/AnimTable/DA_AnimTable_{pl}.uasset"), "table", force)?;
+    ensure_mesh(fm, pl, force, log)
+}
+
+/// the script trees the training-stage sim loads (DESIGN.md 9d): the fighter's whole Script folder, and the
+/// shared Common ones in <cache>/_common
+pub fn import_scripts(fm: &Fmcli, pl: &str, force: bool) -> Result<()> {
+    fm.export(pl, "raw", &format!("{C}/Script/Character/Player/{pl}/**"), "scripts", force)?;
+    fm.export("_common", "raw", &format!("{C}/Script/Character/Player/Common/**"), "scripts", force)?;
+    fm.export("_common", "raw", &format!("{C}/Script/Common/**"), "basic", force)?;
+    Ok(())
+}
+
+/// script roots for `pl`, highest priority first (each holds HeroGame/Content/Script/...)
+pub fn script_roots(fm: &Fmcli, pl: &str, fighter_root: &Path) -> Vec<PathBuf> {
+    let mut v = vec![fighter_root.join("lua"), fm.dir(pl).join("lua"), fm.dir(pl).join("scripts")];
+    v.dedup();
+    v.push(fm.dir("_common").join("scripts"));
+    v.push(fm.dir("_common").join("basic"));
+    v
+}
+
+/// export the fighter's main costume mesh once (or note in mesh/none.txt that it has none)
+pub fn ensure_mesh(fm: &Fmcli, pl: &str, force: bool, log: &dyn Fn(String)) -> Result<()> {
     log(format!("{pl}: model"));
     let mesh_dir = fm.dir(pl).join("mesh");
-    if force || find_files(&mesh_dir, ".uemodel").next().is_none() {
-        let body = |pl: &str| -> Option<String> {
-            let low = pl.to_lowercase();
-            let main = format!("{C}/Character/Player/{pl}/Model/{pl}_100/Mesh/SK_{low}_100.uasset");
-            if fm.ls(&main).map(|v| !v.is_empty()).unwrap_or(false) {
-                return Some(main);
-            }
-            // _000/_001 are skeleton carriers (a 24-vertex cube), and physics/ragdoll assets aren't meshes
-            fm.ls(&format!("{C}/Character/Player/{pl}/Model/**/Mesh/SK_*.uasset")).ok()?.into_iter().find(|p| {
-                let l = p.to_lowercase();
-                !l.ends_with("_000.uasset") && !l.ends_with("_001.uasset") && !l.contains("physics") && !l.contains("ragdoll")
-            })
-        };
-        // variants like Pl216 (AFO Rewind) ship only skeleton carriers and play on their base fighter's body (Pl16)
-        let base = pl.get(2..).and_then(|n| n.parse::<u32>().ok()).filter(|n| *n >= 100).map(|n| format!("Pl{}", n % 100));
-        let path = body(pl)
-            .or_else(|| {
-                let b = base.as_deref()?;
-                log(format!("{pl}: no body of its own, using {b}'s"));
-                body(b)
-            })
-            .or_else(|| {
-                // a mod's clone (Alt AFO, Pl170) plays another fighter's animations: use the body of the fighter its
-                // anim table borrows most from (Pl00 is the shared set); MS_BODY=PlNN overrides
-                let b = std::env::var("MS_BODY").ok().or_else(|| borrowed_from(&fm.dir(pl).join("table"), pl))?;
-                log(format!("{pl}: no body of its own, using {b}'s (its anim table plays {b}'s animations)"));
-                body(&b)
-            })
-            .context("no skeletal mesh found")?;
-        fm.export(pl, "export", &path, "mesh", true)?;
+    // v2: none.txt from before the _001 / clone fallbacks is retried once
+    let none = mesh_dir.join("none.txt");
+    if std::fs::read_to_string(&none).is_ok_and(|t| !t.starts_with("v2 ")) {
+        let _ = std::fs::remove_dir_all(&mesh_dir);
+    }
+    // some modded fighters have no mesh of their own (they borrow another's); moves and values still work
+    if force || (find_files(&mesh_dir, ".uemodel").next().is_none() && !none.exists()) {
+        if let Err(e) = import_mesh(fm, pl) {
+            log(format!("{pl}: no model ({e:#})"));
+            std::fs::create_dir_all(&mesh_dir)?;
+            std::fs::write(&none, format!("v2 {e:#}\n"))?;
+        }
     }
     Ok(())
 }
@@ -196,6 +237,67 @@ fn borrowed_from(table: &Path, pl: &str) -> Option<String> {
         }
     }
     n.into_iter().max_by_key(|x| x.1).map(|x| x.0)
+}
+
+fn import_mesh(fm: &Fmcli, pl: &str) -> Result<()> {
+    let low = pl.to_lowercase();
+    let main = format!("{C}/Character/Player/{pl}/Model/{pl}_100/Mesh/SK_{low}_100.uasset");
+    let mut cands = if fm.ls(&main).map(|v| !v.is_empty()).unwrap_or(false) {
+        vec![main]
+    } else {
+        fm.ls(&format!("{C}/Character/Player/{pl}/Model/**/Mesh/SK_*.uasset"))?
+            .into_iter()
+            .filter(|p| !p.contains("PhysicsAsset") && !p.contains("_Ragdoll"))
+            .collect()
+    };
+    // _000/_001 are usually skeleton carriers (a 24-vertex cube), but some fighters' only real mesh is _001: try them last
+    let carrier = |p: &String| p.ends_with("_000.uasset") || p.ends_with("_001.uasset");
+    cands.sort_by_key(|p| (carrier(p), p.ends_with("_000.uasset")));
+    let mesh_dir = fm.dir(pl).join("mesh");
+    for path in cands {
+        let _ = std::fs::remove_dir_all(&mesh_dir);
+        fm.export(pl, "export", &path, "mesh", true)?;
+        let ok = find_files(&mesh_dir, ".uemodel")
+            .next()
+            .and_then(|m| crate::ueformat::read_model(&m).ok())
+            .is_some_and(|m| m.positions.len() > 100);
+        if ok {
+            return Ok(());
+        }
+    }
+    let _ = std::fs::remove_dir_all(&mesh_dir);
+    bail!("no skeletal mesh found")
+}
+
+/// the fighter whose model `pl` uses: its own, or for a Deluxe clone with none, the base fighter from clones.txt
+pub fn model_owner(fm: &Fmcli, pl: &str, force: bool, log: &dyn Fn(String)) -> String {
+    let own = fm.dir(pl).join("mesh");
+    if find_files(&own, ".uemodel").next().is_some() {
+        return pl.to_string();
+    }
+    let paks = crate::roster::paks_dir(&fm.exe);
+    if let Some(base) = crate::roster::clone_base(paks.as_deref(), pl).filter(|b| b != pl) {
+        log(format!("{pl}: using {base}'s model (Deluxe clone)"));
+        if let Err(e) = ensure_mesh(fm, &base, force, log) {
+            log(format!("{base}: {e:#}"));
+        }
+        return base;
+    }
+    // not in clones.txt: a variant like Pl216 (AFO Rewind) plays on its base fighter's body (Pl16); a mod's clone
+    // (Alt AFO, Pl170) on the body of the fighter its anim table borrows most from (MS_BODY=PlNN overrides)
+    let variant = pl.get(2..).and_then(|n| n.parse::<u32>().ok()).filter(|n| *n >= 100).map(|n| format!("Pl{}", n % 100));
+    let borrowed = || std::env::var("MS_BODY").ok().or_else(|| borrowed_from(&fm.dir(pl).join("table"), pl));
+    for (base, why) in [(variant, "variant"), (borrowed(), "its anim table plays its animations")] {
+        let Some(base) = base.filter(|b| b != pl) else { continue };
+        match ensure_mesh(fm, &base, force, log) {
+            Ok(()) if find_files(&fm.dir(&base).join("mesh"), ".uemodel").next().is_some() => {
+                log(format!("{pl}: no body of its own, using {base}'s ({why})"));
+                return base;
+            }
+            _ => {}
+        }
+    }
+    pl.to_string()
 }
 
 /// a montage's json (lazy, per montage)

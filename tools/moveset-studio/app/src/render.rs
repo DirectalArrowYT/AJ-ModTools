@@ -385,7 +385,7 @@ impl Viewport {
             min_filter: wgpu::FilterMode::Linear,
             ..Default::default()
         });
-        let s = 800.0f32;
+        let s = 4000.0f32; // big enough for root-motion rushes in the training stage
         let floor: Vec<[f32; 6]> = [[-s, -s], [s, -s], [s, s], [-s, -s], [s, s], [-s, s]]
             .iter()
             .map(|p| [p[0], p[1], 0.0, 0.0, 0.0, 1.0])
