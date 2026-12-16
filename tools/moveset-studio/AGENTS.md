@@ -25,21 +25,28 @@ table and mesh into the cache, which takes a minute. After that, commands take a
 
 ### On AllMight (the box)
 
-Nothing is built there yet. Notes from 2026-12-05:
+Notes from 2026-12-16 (a Deluxe clone port ran with these):
 
 ```bash
 cd /mnt/ssd/Git/AJ-ModTools/tools/moveset-studio/app      # or your own clone
 CARGO_TARGET_DIR=/mnt/ssd/tmp/moveset-target cargo build --release -j4   # box memory limits: keep -j4
-export FMCLI=/mnt/ssd/tmp/fmcli-build/out/fmcli-box     # wrapper: adds --dir <vanilla paks> for "aj"
-export MS_PAKS=/mnt/ssd/tmp/aj-vanilla-paks              # hardlinks of the 6 vanilla paks, no mods
-export MS_CACHE=/mnt/ssd/tmp/moveset-cache                # never /tmp
+export FMCLI=/mnt/ssd/tmp/fmcli-build/out/fmcli           # plain fmcli: fmcli-box appends --dir <vanilla paks>,
+                                                          # which overrides MS_LAYER / MS_PAKS
+export MS_LAYER=/mnt/ssd/tmp/<your-layer>/HeroGame/Content/Paks   # vanilla paks + the mods you build on (flat)
+export MS_CACHE=/mnt/ssd/tmp/<your-cache>                 # never /tmp
+export RETOC=/mnt/ssd/tmp/stages/se/bin/retoc
+export UATOOL=/mnt/ssd/tmp/stages/se/bin/uatool/uatool
 ```
 
-- Leave the shared `games.json` alone: its `aj` entry points at the desktop's path. `fmcli-box` (Aj Deluxe,
-  2026-12-05) passes `--dir /mnt/ssd/tmp/aj-vanilla-paks` instead, and the AES key still comes from the
-  `games.json` beside it. Both reads and exports then see vanilla only. A full import and export with these
-  variables hasn't been run yet; if one fails, file it.
-- Timing and clip exports also need retoc and uatool (setup above), put in `AJ-ModTools/tools/bin`.
+- Leave the shared `games.json` alone; the AES key comes from the one beside fmcli. For vanilla only, point
+  `MS_PAKS` at `/mnt/ssd/tmp/aj-vanilla-paks` (hardlinks of the 6 vanilla paks) instead of `MS_LAYER`.
+- A layer is a folder of paks: vanilla `HeroGame-Windows*`/`global` plus top-level `zzz_*_P` mods (`.pak` plus
+  `.utoc/.ucas`), and `HeroGame/DeluxeEdition/clones.txt` beside `Content/` for Deluxe clones. The game's load order
+  applies (`_P` = 100, `_N_P` = 100(N+1)); exports are numbered after every mod holding what they change.
+- Deluxe clones: with no DB, CommandList or Lua of their own, the app reads the base fighter's (as ajclone does).
+  Edits to a borrowed DB file land at the clone's path, and --export adds its dblist line (ajclone only reads a
+  clone's own file when the dblist lists it).
+- Clone work: `--lua`, `--lua-step`, `--new-montage` and `--anim-row` (see the loop below and `--help`).
 
 ## The loop
 
@@ -60,6 +67,10 @@ $MS --add-notify $P Pl02 Melee 0 AN_PlayEffect_Niagara f6 - NiagaraTemplate=/Gam
 $MS --add-notify $P Pl02 Melee 0 at000_Attack1_0:1 f10 - SoundName=SeBattle_Footstep   # copy a clip's notify
 $MS --add-notify $P Pl02 Melee 0 '#1' f13 -    # copy this move's notify #1; then --time/--remove/--notify-set '+N'
 $MS --notify-set $P Pl02 Melee 0 +1 'CancelParam[0].CancelPattern' NotBlockedCancel
+$MS --lua $P Pl02 Melee                     # copy the Lua the game runs into $P/lua/ (hand-edit; --export packs it)
+$MS --lua-step $P Pl02 Melee ground --anim EPl02AnimId::at004_x   # new Melee_Ground_N+1, chained from N
+$MS --new-montage $P AM_sa015_New /Game/Character/Player/Pl02/Animation/AM_at003_Attack1_3 at002_Attack1_2
+$MS --anim-row $P Pl02 sa015_AttackUnique3Air_2 AM_sa015_New   # point an anim table key at it (montages.txt)
 $MS --changes $P                           # everything the project changes
 $MS --export $P                            # -> $P/out/zzz_<Name>loose_P.pak (DB) and zzz_<Name>_P.utoc/.ucas/.pak (montages)
 $MS --revert $P all                        # or: <file> <path>   or: time <montage> <notify#>   or: add <N>

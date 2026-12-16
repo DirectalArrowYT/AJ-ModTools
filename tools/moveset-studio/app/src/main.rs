@@ -830,7 +830,17 @@ fn load_fighter(fm: &Fmcli, pl: &str, force: bool, base: Option<&Project>, log: 
     }
     let mut luas: Vec<PathBuf> = import::find_files(&root.join("lua"), ".lua").collect();
     let mut script_roots = import::script_roots(fm, pl, &root);
-    let clone_base = roster::clone_base(roster::paks_dir(&fm.exe).as_deref(), pl);
+    // the project's own Lua (<project>/lua/, game paths) comes before the game's and the mods'
+    if let Some(p) = base.filter(|p| !p.dir.as_os_str().is_empty()) {
+        let own = p.lua_files(Some(pl));
+        if !own.is_empty() {
+            log(format!("{pl}: {} Lua file(s) from the project", own.len()));
+            luas.retain(|l| !own.iter().any(|o| o.file_name() == l.file_name()));
+            luas.splice(0..0, own);
+            script_roots.insert(0, p.lua_dir());
+        }
+    }
+    let clone_base = roster::clone_base_of(fm, pl).filter(|b| b != pl);
     // a Deluxe clone runs its base's Lua for every script it doesn't ship (ajclone falls back by file name)
     if let Some(cb) = clone_base.clone() {
         log(format!("{pl}: {cb}'s Lua (Deluxe clone base)"));
@@ -850,9 +860,10 @@ fn load_fighter(fm: &Fmcli, pl: &str, force: bool, base: Option<&Project>, log: 
     }
     let mut attacks = Vec::new();
     // the project's adds (new files, rows, list entries) applied on a copy
-    let db = project::staged_db(base, pl, &root.join("db")).unwrap_or_else(|e| {
+    let fdb = if clone_base.is_some() { modpaks::fighter_db(fm, pl, with_mods, &base.map(|p| modpaks::export_prefix(&p.name)).unwrap_or_default(), log) } else { root.join("db") };
+    let db = project::staged_db(base, pl, &fdb).unwrap_or_else(|e| {
         log(format!("{pl}: adds not applied ({e:#})"));
-        root.join("db")
+        fdb.clone()
     });
     for ap in import::find_files(&db, "AttackParam.json") {
         let fname = ap.file_name().and_then(|f| f.to_str()).unwrap_or("");
@@ -1943,7 +1954,8 @@ impl App {
                 let missing: Vec<project::Add> = self.project.adds.iter().filter(|a| matches!(a, project::Add::Drop { .. }) && !self.drop_warn.contains_key(&a.text())).cloned().collect();
                 if !missing.is_empty() {
                     let (root, _) = modpaks::fighter_root(&self.fm, &f.pl, !self.project.vanilla, &modpaks::export_prefix(&self.project.name), &|_| {});
-                    let st = project::staged_db(Some(&self.project), &f.pl, &root.join("db")).unwrap_or(root.join("db"));
+                    let fdb = modpaks::fighter_db(&self.fm, &f.pl, !self.project.vanilla, &modpaks::export_prefix(&self.project.name), &|_| {});
+                    let st = project::staged_db(Some(&self.project), &f.pl, &fdb).unwrap_or(fdb);
                     for a in missing {
                         let w = if project::fighter_of(a.target()) == Some(f.pl.as_str()) { project::drop_refs(&self.project, &st, &root.join("lua"), &a) } else { Vec::new() };
                         self.drop_warn.insert(a.text(), w);
@@ -3217,7 +3229,9 @@ impl eframe::App for App {
         }
         if let (Some((attack, src, new)), Some(f)) = (self.want_clone.take(), self.fighter.clone()) {
             let (root, _) = modpaks::fighter_root(&self.fm, &f.pl, !self.project.vanilla, &modpaks::export_prefix(&self.project.name), &|_| {});
-            match self.project.clone_projectile(&root.join("db"), &f.pl, &attack, &src, &new) {
+            let db = modpaks::fighter_db(&self.fm, &f.pl, !self.project.vanilla, &modpaks::export_prefix(&self.project.name), &|_| {});
+            let _ = &root;
+            match self.project.clone_projectile(&db, &f.pl, &attack, &src, &new) {
                 Ok(_) => {
                     self.status = format!("{new}: new projectile (copy of {src}), fired by {attack}");
                     self.dirty = true;
@@ -3229,7 +3243,8 @@ impl eframe::App for App {
         if let (Some(add), Some(f)) = (self.want_add.take(), self.fighter.clone()) {
             let (root, _) = modpaks::fighter_root(&self.fm, &f.pl, !self.project.vanilla, &modpaks::export_prefix(&self.project.name), &|_| {});
             let what = add.describe();
-            match self.project.try_add(add.clone(), &root.join("db")) {
+            let _ = &root;
+            match self.project.try_add(add.clone(), &modpaks::fighter_db(&self.fm, &f.pl, !self.project.vanilla, &modpaks::export_prefix(&self.project.name), &|_| {})) {
                 Ok(()) => {
                     let mut warn = Vec::new();
                     if matches!(add, project::Add::Drop { .. }) {

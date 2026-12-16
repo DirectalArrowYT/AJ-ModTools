@@ -329,7 +329,8 @@ pub(crate) fn write_asset(z: &ZenTools, work: &Path, content: &Path, pkg: &str, 
 /// `cs`: mod containers when the project is based on the installed mods (empty for vanilla); a montage, clip, effect
 /// or material instance a mod carries is edited from the mod's copy, and the container is numbered to load after those
 /// mods.
-pub fn export(p: &Project, fm: &crate::import::Fmcli, z: &ZenTools, cache: &Path, cs: &[Container], name: &str, log: &dyn Fn(String)) -> Result<(PathBuf, String)> {    let work = p.dir.join("zen");
+/// `floor`: containers that only set the number (a hand-made layer's mods, whose packages are read from the layer)
+pub fn export(p: &Project, fm: &crate::import::Fmcli, z: &ZenTools, cache: &Path, cs: &[Container], floor: &[Container], name: &str, log: &dyn Fn(String)) -> Result<(PathBuf, String)> {    let work = p.dir.join("zen");
     let _ = std::fs::remove_dir_all(&work);
     let content = work.join("content");
     std::fs::create_dir_all(&content)?;
@@ -347,16 +348,41 @@ pub fn export(p: &Project, fm: &crate::import::Fmcli, z: &ZenTools, cache: &Path
     for c in &p.fx_copies {
         by.entry(c.montage.as_str()).or_default().entry(c.clip.as_str()).or_default();
     }
+    // montages.txt: new montages are written even with no other edit; rows go into their anim table
+    let ops = p.montage_ops();
+    let news: BTreeMap<&str, (&str, &str, Option<f64>)> = ops
+        .iter()
+        .filter_map(|o| match o {
+            MontageOp::New { path, from, clip, len } => Some((path.as_str(), (from.as_str(), clip.as_str(), *len))),
+            _ => None,
+        })
+        .collect();
+    let mut rows: BTreeMap<&str, Vec<(&str, &str)>> = BTreeMap::new();
+    for o in &ops {
+        if let MontageOp::Row { table, key, montage } = o {
+            rows.entry(table.as_str()).or_default().push((key.as_str(), montage.as_str()));
+        }
+    }
+    for n in news.keys() {
+        by.entry(n).or_default().entry("").or_default();
+    }
     let copies_in = |m: &str, clip: &str| p.fx_copies.iter().filter(move |c| c.montage == m && c.clip == clip).collect::<Vec<_>>();
     let mut report = String::new();
     let mut above = 0;
     let mut based: Vec<String> = Vec::new();
     for (m, assets) in &by {
-        for a in std::iter::once(*m).chain(assets.keys().copied().filter(|c| !c.is_empty())) {
-            if let Some(c) = crate::modpaks::owner(cs, a) {
+        let src: Vec<&str> = news.get(m).map(|n| vec![n.0, n.1]).unwrap_or_default();
+        for a in std::iter::once(*m).chain(src).chain(assets.keys().copied()).filter(|c| !c.is_empty()) {
+            if let Some(c) = crate::modpaks::owner(cs, a).or_else(|| crate::modpaks::owner(floor, a)) {
                 above = above.max(c.order());
                 based.push(format!("{} ({})", a.rsplit('/').next().unwrap_or(a), c.name));
             }
+        }
+    }
+    for t in rows.keys() {
+        if let Some(c) = crate::modpaks::owner(cs, t).or_else(|| crate::modpaks::owner(floor, t)) {
+            above = above.max(c.order());
+            based.push(format!("{} ({})", short(t), c.name));
         }
     }
     // package -> (expected notifies, expected package imports)
@@ -364,7 +390,10 @@ pub fn export(p: &Project, fm: &crate::import::Fmcli, z: &ZenTools, cache: &Path
     for (m, assets) in &by {
         let short = m.rsplit('/').next().unwrap_or(m);
         log(format!("montage {short}"));
-        let mut mj = tojson(z, &legacy(z, cache, cs, m)?, &work.join(format!("{short}.json")))?;
+        let mut mj = match news.get(m) {
+            Some((from, clip, len)) => new_montage(z, cache, cs, &work, m, from, clip, *len, &mut report).with_context(|| format!("new montage {short}"))?,
+            None => tojson(z, &legacy(z, cache, cs, m)?, &work.join(format!("{short}.json")))?,
+        };
         for (clip, edits) in assets {
             if clip.is_empty() {
                 apply(&mut mj, edits).with_context(|| short.to_string())?;
@@ -415,6 +444,23 @@ pub fn export(p: &Project, fm: &crate::import::Fmcli, z: &ZenTools, cache: &Path
             }
         }
     }
+    // anim table rows
+    for (t, rs) in &rows {
+        let ts = short(t);
+        log(format!("anim table {ts}"));
+        let mut tj = tojson(z, &legacy(z, cache, cs, t)?, &work.join(format!("{ts}.json")))?;
+        for (key, m) in rs {
+            if !news.contains_key(m) && !p.timing.iter().any(|e| e.montage == *m) && crate::modpaks::owner(cs, m).is_none() && crate::modpaks::owner(floor, m).is_none() {
+                log(format!("{ts} {key}: {m} is not new in this project; it must already be in the game or a mod"));
+            }
+            let old = set_row(&mut tj, key, m).with_context(|| format!("{ts} {key}"))?;
+            report.push_str(&match old {
+                Some(o) => format!("{ts}: {key} -> {} (was {})\n", short(m), short(&o)),
+                None => format!("{ts}: + {key} -> {} (new key)\n", short(m)),
+            });
+        }
+        write_asset(z, &work, &content, t, tj)?;
+    }
     // effect edits: systems patched in their cooked bytes, material instances through UAssetAPI (fxexport.rs);
     // a system or instance a mod carries is patched from the mod's copy, and the container loads after that mod
     let mi_of = |e: &crate::fxedit::FxEdit| match &e.target {
@@ -423,7 +469,7 @@ pub fn export(p: &Project, fm: &crate::import::Fmcli, z: &ZenTools, cache: &Path
     };
     let pkgs = p.fx.iter().map(|e| crate::fxedit::source(&p.fx_copies, &e.system).to_string()).chain(p.fx.iter().filter_map(mi_of)).chain(p.fx_copies.iter().map(|c| c.from.clone()));
     for pkg in pkgs {
-        if let Some(c) = crate::modpaks::owner(cs, &pkg) {
+        if let Some(c) = crate::modpaks::owner(cs, &pkg).or_else(|| crate::modpaks::owner(floor, &pkg)) {
             above = above.max(c.order());
             let b = format!("{} ({})", pkg.rsplit('/').next().unwrap_or(&pkg), c.name);
             if !based.contains(&b) {
@@ -436,6 +482,8 @@ pub fn export(p: &Project, fm: &crate::import::Fmcli, z: &ZenTools, cache: &Path
         report.push_str(&w.report);
     }
     let stem = if above == 0 { format!("zzz_{name}_P") } else { format!("zzz_{name}_{}_P", crate::modpaks::patch_number_above(above)) };
+    let mut seen = std::collections::HashSet::new();
+    based.retain(|b| seen.insert(b.clone()));
     if !based.is_empty() {
         report.push_str(&format!("From the installed mods: {}. The container is numbered to load after them.\n", based.join(", ")));
     }
@@ -478,10 +526,23 @@ pub fn export(p: &Project, fm: &crate::import::Fmcli, z: &ZenTools, cache: &Path
             bail!("{short}: container lost the import {miss}");
         }
     }
+    for (t, rs) in &rows {
+        let ts = short(t);
+        let f = back.join(rel(t)?.1);
+        if !f.is_file() {
+            bail!("{t} is missing from the container");
+        }
+        let mut bj = tojson(z, &f, &work.join(format!("{ts}.back.json")))?;
+        for (key, m) in rs {
+            if table_row(&mut bj, key).as_deref() != Some(*m) {
+                bail!("{ts}: {key} does not read back as {m}");
+            }
+        }
+    }
     report.push_str(&crate::fxexport::check(&written, &back)?);
     report.push_str(&format!(
         "checked {} package(s) read back exactly\n{} montage(s), {} effect package(s) in {}\n",
-        expect.len() + written.len(),
+        expect.len() + written.len() + rows.len(),
         by.len(),
         written.len(),
         utoc.display()
@@ -765,4 +826,260 @@ fn insert_notify(j: &mut Value, donor: &Value, nn: &crate::project::NewNotify) -
     let d = montage_props(j)?;
     prop_mut(d, "Notifies").and_then(|p| p["Value"].as_array_mut()).unwrap().push(entry);
     Ok(())
+}
+
+/// montages.txt: new montages (a copy of a montage playing another clip) and anim table rows pointed at a montage.
+///   new <path> <from montage> <clip|-> [<clip seconds>]
+///   row <anim table> <key> <montage>
+#[derive(Clone, Debug, PartialEq)]
+pub enum MontageOp {
+    New { path: String, from: String, clip: String, len: Option<f64> },
+    Row { table: String, key: String, montage: String },
+}
+
+impl MontageOp {
+    pub fn line(&self) -> String {
+        match self {
+            MontageOp::New { path, from, clip, len } => {
+                format!("new\t{path}\t{from}\t{}{}", if clip.is_empty() { "-" } else { clip }, len.map(|l| format!("\t{l}")).unwrap_or_default())
+            }
+            MontageOp::Row { table, key, montage } => format!("row\t{table}\t{key}\t{montage}"),
+        }
+    }
+    fn same_slot(&self, o: &MontageOp) -> bool {
+        match (self, o) {
+            (MontageOp::New { path: a, .. }, MontageOp::New { path: b, .. }) => a == b,
+            (MontageOp::Row { table: a, key: k, .. }, MontageOp::Row { table: b, key: l, .. }) => a == b && k == l,
+            _ => false,
+        }
+    }
+}
+
+pub fn parse_montage_ops(t: &str) -> Vec<MontageOp> {
+    t.lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty() && !l.starts_with('#'))
+        .filter_map(|l| {
+            let f: Vec<&str> = l.split_whitespace().collect();
+            match f.as_slice() {
+                ["new", path, from, clip, rest @ ..] => Some(MontageOp::New {
+                    path: path.to_string(),
+                    from: from.to_string(),
+                    clip: if *clip == "-" { String::new() } else { clip.to_string() },
+                    len: rest.first().and_then(|s| s.parse().ok()),
+                }),
+                ["row", table, key, montage] => Some(MontageOp::Row { table: table.to_string(), key: key.to_string(), montage: montage.to_string() }),
+                _ => None,
+            }
+        })
+        .collect()
+}
+
+/// add or replace (same new path, or same table + key)
+pub fn put_montage_op(ops: &mut Vec<MontageOp>, op: MontageOp) {
+    match ops.iter().position(|o| o.same_slot(&op)) {
+        Some(i) => ops[i] = op,
+        None => ops.push(op),
+    }
+}
+
+pub fn montage_ops_text(ops: &[MontageOp]) -> String {
+    let mut s = String::from("# new <path> <from montage> <clip|-> [<clip seconds>]   |   row <anim table> <key> <montage>\n");
+    for o in ops {
+        s.push_str(&o.line());
+        s.push('\n');
+    }
+    s
+}
+
+fn short(p: &str) -> &str {
+    p.rsplit('/').next().unwrap_or(p)
+}
+
+/// every scalar property called `name` anywhere under `v`
+fn scalars_mut<'a>(v: &'a mut Value, name: &str, out: &mut Vec<&'a mut Value>) {
+    match v {
+        Value::Array(a) => {
+            for x in a {
+                scalars_mut(x, name, out);
+            }
+        }
+        Value::Object(_) => {
+            let hit = v["Name"].as_str() == Some(name) && !matches!(v.get("Value"), Some(Value::Array(_)) | Some(Value::Object(_)));
+            if hit {
+                out.push(v);
+            } else if let Some(x) = v.get_mut("Value") {
+                scalars_mut(x, name, out);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn clip_length(z: &ZenTools, cache: &Path, cs: &[Container], work: &Path, clip: &str) -> Result<f64> {
+    let mut j = tojson(z, &legacy(z, cache, cs, clip)?, &work.join(format!("{}.clip.json", short(clip))))?;
+    for e in j["Exports"].as_array_mut().into_iter().flatten() {
+        let mut v = Vec::new();
+        scalars_mut(&mut e["Data"], "SequenceLength", &mut v);
+        if let Some(x) = v.first() {
+            return Ok(num(&x["Value"]));
+        }
+    }
+    bail!("{clip}: no SequenceLength (give the clip's length in seconds as the last field of its montages.txt line)")
+}
+
+/// a copy of montage `from` saved as `path`, playing `clip` (its one segment refit to the clip's length)
+fn new_montage(z: &ZenTools, cache: &Path, cs: &[Container], work: &Path, path: &str, from: &str, clip: &str, len: Option<f64>, report: &mut String) -> Result<Value> {
+    let (fs, ns) = (short(from), short(path));
+    let mut j = tojson(z, &legacy(z, cache, cs, from)?, &work.join(format!("{fs}.template.json")))?;
+    j["FolderName"] = Value::String(path.into());
+    add_name(&mut j, path);
+    let mut renamed = false;
+    for e in j["Exports"].as_array_mut().into_iter().flatten() {
+        if e["ObjectName"] == fs {
+            e["ObjectName"] = Value::String(ns.into());
+            renamed = true;
+        }
+    }
+    if !renamed {
+        bail!("{from}: no export named {fs}");
+    }
+    add_name(&mut j, ns);
+    if clip.is_empty() {
+        report.push_str(&format!("{ns}: new montage, a copy of {fs}\n"));
+        return Ok(j);
+    }
+    let imports = j["Imports"].as_array().context("no Imports")?.clone();
+    let seqs: Vec<usize> = imports.iter().enumerate().filter(|(_, i)| i["ClassName"] == "AnimSequence").map(|(n, _)| n).collect();
+    let [seq] = seqs.as_slice() else { bail!("{fs} plays {} clips; pick a template that plays one", seqs.len()) };
+    let outer = imports[*seq]["OuterIndex"].as_i64().unwrap_or(0);
+    let pkg = usize::try_from(-outer - 1).ok().filter(|i| imports.get(*i).is_some_and(|p| p["ClassName"] == "Package")).context("clip import has no package")?;
+    let old_clip = imports[pkg]["ObjectName"].as_str().unwrap_or("").to_string();
+    j["Imports"][pkg]["ObjectName"] = Value::String(clip.into());
+    j["Imports"][*seq]["ObjectName"] = Value::String(short(clip).into());
+    add_name(&mut j, clip);
+    add_name(&mut j, short(clip));
+    let len = match len {
+        Some(l) => l,
+        None => clip_length(z, cache, cs, work, clip)?,
+    };
+    let d = montage_props(&mut j)?;
+    let mut tracks = prop_mut(d, "SlotAnimTracks").context("no SlotAnimTracks")?.clone();
+    let mut v = Vec::new();
+    scalars_mut(&mut tracks, "AnimEndTime", &mut v);
+    if v.len() != 1 {
+        bail!("{fs} has {} anim segments; pick a template with one", v.len());
+    }
+    v[0]["Value"] = fl(len);
+    let mut s = Vec::new();
+    scalars_mut(&mut tracks, "AnimStartTime", &mut s);
+    let start = s.first().map(|x| num(&x["Value"])).unwrap_or(0.0);
+    let mut r = Vec::new();
+    scalars_mut(&mut tracks, "AnimPlayRate", &mut r);
+    let rate = r.first().map(|x| num(&x["Value"]).abs()).filter(|r| *r > 1e-6).unwrap_or(1.0);
+    let mut l = Vec::new();
+    scalars_mut(&mut tracks, "LoopingCount", &mut l);
+    let loops = l.first().map(|x| num(&x["Value"]).max(1.0)).unwrap_or(1.0);
+    let mlen = (len - start).max(0.0) / rate * loops;
+    *prop_mut(d, "SlotAnimTracks").unwrap() = tracks;
+    let old_len = prop(d, "SequenceLength").map(|p| num(&p["Value"])).unwrap_or(0.0);
+    if let Some(p) = prop_mut(d, "SequenceLength") {
+        p["Value"] = fl(mlen);
+    }
+    if let Some(cs) = prop_mut(d, "CompositeSections") {
+        let mut v = Vec::new();
+        scalars_mut(cs, "SegmentLength", &mut v);
+        for x in v {
+            x["Value"] = fl(mlen);
+        }
+        let mut v = Vec::new();
+        scalars_mut(cs, "LinkValue", &mut v);
+        for x in v {
+            let t = num(&x["Value"]);
+            if (t - old_len).abs() < 1e-3 || t > mlen {
+                x["Value"] = fl(mlen);
+            }
+        }
+    }
+    let late = prop(d, "Notifies")
+        .and_then(|n| n["Value"].as_array())
+        .map(|a| {
+            a.iter()
+                .filter(|n| {
+                    let mut n = (*n).clone();
+                    let mut v = Vec::new();
+                    scalars_mut(&mut n, "LinkValue", &mut v);
+                    v.first().is_some_and(|x| num(&x["Value"]) > mlen + 1e-4)
+                })
+                .count()
+        })
+        .unwrap_or(0);
+    report.push_str(&format!(
+        "{ns}: new montage, a copy of {fs} playing {} ({len:.4}s clip, {mlen:.4}s montage; was {} {old_len:.4}s){}\n",
+        short(clip),
+        short(&old_clip),
+        if late > 0 { format!(" -- {late} notify(s) start past the end, retime or remove them") } else { String::new() }
+    ));
+    Ok(j)
+}
+
+/// the anim table's name -> montage map
+fn table_map(j: &mut Value) -> Result<&mut Vec<Value>> {
+    for e in j["Exports"].as_array_mut().context("no Exports")? {
+        for p in e["Data"].as_array_mut().into_iter().flatten() {
+            if p["$type"].as_str().is_some_and(|t| t.contains("MapPropertyData")) {
+                let soft = p["Value"].as_array().and_then(|a| a.first()).and_then(|kv| kv[1]["$type"].as_str()).is_some_and(|t| t.contains("SoftObject"));
+                if soft {
+                    return p["Value"].as_array_mut().context("map");
+                }
+            }
+        }
+    }
+    bail!("not an anim table (no name -> montage map)")
+}
+
+fn table_row(j: &mut Value, key: &str) -> Option<String> {
+    table_map(j).ok()?.iter().find(|kv| kv[0]["Value"] == key).and_then(|kv| kv[1]["Value"]["AssetPath"]["PackageName"].as_str().map(String::from))
+}
+
+/// point `key` at `montage` (a new row copies the first one's layout); returns the old montage
+fn set_row(j: &mut Value, key: &str, montage: &str) -> Result<Option<String>> {
+    let m = table_map(j)?;
+    let (i, added) = match m.iter().position(|kv| kv[0]["Value"] == key) {
+        Some(i) => (i, false),
+        None => {
+            let mut kv = m.first().context("empty anim table")?.clone();
+            kv[0]["Value"] = Value::String(key.into());
+            m.push(kv);
+            (m.len() - 1, true)
+        }
+    };
+    let ap = &mut m[i][1]["Value"]["AssetPath"];
+    let old = if added { None } else { ap["PackageName"].as_str().map(String::from) };
+    *ap = serde_json::json!({ "$type": "UAssetAPI.PropertyTypes.Objects.FTopLevelAssetPath, UAssetAPI", "PackageName": montage, "AssetName": short(montage) });
+    add_name(j, key);
+    add_name(j, montage);
+    add_name(j, short(montage));
+    Ok(old)
+}
+
+#[cfg(test)]
+mod montage_op_tests {
+    use super::*;
+    #[test]
+    fn parse_put_text() {
+        let mut ops = parse_montage_ops("# c\nnew /Game/a/AM_x /Game/a/AM_y /Game/a/at/at1 1.5\nrow /Game/T k /Game/a/AM_x\n");
+        assert_eq!(ops.len(), 2);
+        assert_eq!(ops[0], MontageOp::New { path: "/Game/a/AM_x".into(), from: "/Game/a/AM_y".into(), clip: "/Game/a/at/at1".into(), len: Some(1.5) });
+        put_montage_op(&mut ops, MontageOp::Row { table: "/Game/T".into(), key: "k".into(), montage: "/Game/a/AM_z".into() });
+        assert_eq!(ops.len(), 2);
+        let back = parse_montage_ops(&montage_ops_text(&ops));
+        assert_eq!(back, ops);
+        let kv = |k: &str, m: &str| serde_json::json!([{"Value": k}, {"$type": "SoftObjectPropertyData", "Value": {"AssetPath": {"PackageName": m, "AssetName": "x"}}}]);
+        let mut j = serde_json::json!({"NameMap": [], "Exports": [{"Data": [{"$type": "MapPropertyData", "Value": [kv("a", "/Game/A")]}]}]});
+        assert_eq!(set_row(&mut j, "a", "/Game/B").unwrap().as_deref(), Some("/Game/A"));
+        assert_eq!(set_row(&mut j, "n", "/Game/C").unwrap(), None);
+        assert_eq!(table_row(&mut j, "n").as_deref(), Some("/Game/C"));
+        assert_eq!(table_row(&mut j, "a").as_deref(), Some("/Game/B"));
+    }
 }

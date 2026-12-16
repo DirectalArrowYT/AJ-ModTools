@@ -131,6 +131,11 @@ pub fn clone_base(paks: Option<&Path>, pl: &str) -> Option<String> {
     })
 }
 
+/// the Deluxe clone base of `pl` from clones.txt, looked up beside the layer (MS_LAYER) first, then the game's Paks
+pub fn clone_base_of(fm: &Fmcli, pl: &str) -> Option<String> {
+    clone_base(crate::modpaks::mods_dir(fm).as_deref(), pl).or_else(|| clone_base(paks_dir(&fm.exe).as_deref(), pl))
+}
+
 /// Selectable fighters, `(PlNN, name)`, cached in <cache>/_game/roster.tsv. `fallback` names fill the gaps.
 pub fn roster(fm: &Fmcli, paks: Option<&Path>, fallback: &BTreeMap<String, String>, force: bool) -> Result<Vec<(String, String)>> {
     let cache = fm.dir(GAME).join("roster.tsv");
@@ -194,7 +199,17 @@ pub fn move_names(fm: &Fmcli, pl: &str) -> Result<BTreeMap<String, CmdMove>> {
         return Ok(m);
     }
     let n = plnum(pl).context("not a Pl id")?;
-    let d: PathBuf = fm.export(pl, "json", &format!("{C}/GUI/Common/DataTable/CommandList/DT_CommandList{}.uasset", pl_name(n)), "cmdlist", false)?;
+    let list = format!("{C}/GUI/Common/DataTable/CommandList/DT_CommandList{}.uasset", pl_name(n));
+    // a Deluxe clone ships no command list of its own: the game shows its base's, so use those names
+    if let Some(b) = clone_base_of(fm, pl).filter(|b| b != pl) {
+        if fm.ls(&list).map(|v| v.is_empty()).unwrap_or(true) {
+            let m = move_names(fm, &b)?;
+            std::fs::create_dir_all(fm.dir(pl))?;
+            std::fs::write(&cache, m.iter().map(|(r, c)| format!("{r}\t{}\t{}\n", c.name, c.input)).collect::<String>())?;
+            return Ok(m);
+        }
+    }
+    let d: PathBuf = fm.export(pl, "json", &list, "cmdlist", false)?;
     if let Some(p) = import::find_files(&d, ".json").next() {
         let lr = locres(fm)?;
         let v = read_first_json(&p)?;

@@ -168,7 +168,8 @@ fn decode_entry(enc: &[u8], e: usize) -> Result<(u64, u64, bool)> {
 /// for the parts of a pak the move editor reads: the fighter's attack DB and attack Lua
 pub fn fighter_rel(path: &str, pl: &str) -> Option<(&'static str, String)> {
     let db = format!("HeroGame/Content/DB/Character/Player/{pl}/Attack/");
-    let lua = format!("HeroGame/Content/Script/Character/Player/{pl}/Battle/Action/Attack/");
+    // the fighter's whole Script folder: the sim runs its Initial.lua and helpers too
+    let lua = format!("HeroGame/Content/Script/Character/Player/{pl}/");
     let prj = format!("HeroGame/Content/DB/Character/Player/{pl}/Projectile/");
     let under = |d: &str| path.len() > d.len() && path[..d.len()].eq_ignore_ascii_case(d);
     if under(&db) || under(&prj) {
@@ -180,13 +181,15 @@ pub fn fighter_rel(path: &str, pl: &str) -> Option<(&'static str, String)> {
     }
 }
 
-/// every legacy pak below the game's Paks folder that isn't the game's own or an IoStore stub, in load order
-/// (lowest priority first). `skip` drops paks whose name starts with it (the project's own export).
+/// every mod pak below a Paks folder, in load order (lowest priority first): the paks in its mod folders (`~mods`...)
+/// and the patch paks (`*_P.pak`) beside the game's own, which is how a flat layer (MS_LAYER) holds a mod. The .pak
+/// beside a mod's .utoc counts too: IoStore keeps only packages in the container, so a mod's Lua and DB JSON are in
+/// that .pak. `skip` drops paks whose name starts with it (the project's own export).
 pub fn scan(paks: &Path, skip: &str) -> Vec<ModPak> {
     let mut out = Vec::new();
     for p in crate::import::find_files(paks, ".pak") {
         let name = p.file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default();
-        if p.parent() == Some(paks) || p.with_extension("utoc").exists() || (!skip.is_empty() && name.starts_with(skip)) {
+        if (p.parent() == Some(paks) && patch_order(&name) == 0) || (!skip.is_empty() && name.starts_with(skip)) {
             continue;
         }
         if let Ok(files) = read_index(&p) {
@@ -222,8 +225,8 @@ pub fn export_prefix(project_name: &str) -> String {
 fn modded_cache(fighter_dir: &Path, mods: &[ModPak], pl: &str) -> Result<Vec<String>> {
     let used: Vec<&ModPak> = mods.iter().filter(|m| m.touches(pl)).collect();
     let dir = fighter_dir.join("modded");
-    // the first line changes when what's copied changes (v2: Projectile/)
-    let sig: String = std::iter::once("v2\n".to_string())
+    // the first line changes when what's copied changes (v2: Projectile/, v3: the whole Script folder, IoStore paks)
+    let sig: String = std::iter::once("v3\n".to_string())
         .chain(used.iter()
         .map(|m| {
             let md = std::fs::metadata(&m.path).ok();
@@ -246,9 +249,11 @@ fn modded_cache(fighter_dir: &Path, mods: &[ModPak], pl: &str) -> Result<Vec<Str
     for m in &used {
         for f in &m.files {
             let Some((sub, rel)) = fighter_rel(&f.path, pl) else { continue };
+            // a compressed or encrypted entry can't be read here: fmcli's copy stays
+            let Ok(b) = m.read(f) else { continue };
             let dst = dir.join(sub).join(&rel);
             std::fs::create_dir_all(dst.parent().unwrap())?;
-            std::fs::write(&dst, m.read(f)?)?;
+            std::fs::write(&dst, b)?;
         }
     }
     std::fs::write(dir.join("mods.txt"), sig)?;
@@ -411,29 +416,7 @@ pub fn containers(fm: &crate::import::Fmcli, project: Option<&str>, log: &dyn Fn
         if project.is_some_and(|p| is_own_export(&name, p)) {
             continue;
         }
-        let sig = format!("{} {}", file_sig(&utoc), file_sig(&utoc.with_extension("ucas")));
-        let mut c = Container { name, utoc, files: Default::default(), sig };
-        let list = fm.cache.join("_iostore").join(format!("{}.txt", c.stem()));
-        let cached = std::fs::read_to_string(&list).ok().filter(|t| t.lines().next() == Some(c.sig.as_str()));
-        let text = match cached {
-            Some(t) => t,
-            None => {
-                log(format!("indexing mod {}", c.name));
-                let r = mod_mount(&fm.cache, &paks, &c).and_then(|d| fm.run_dir(&d, &["ls", "**"]));
-                match r {
-                    Ok(ls) => {
-                        let t = format!("{}\n{}", c.sig, ls.trim());
-                        let _ = std::fs::write(&list, &t);
-                        t
-                    }
-                    Err(e) => {
-                        log(format!("mod {}: not read ({e:#})", c.name));
-                        continue;
-                    }
-                }
-            }
-        };
-        c.files = text.lines().skip(1).map(|l| l.trim().to_lowercase()).filter(|l| l.ends_with(".uasset")).collect();
+        let Some(c) = index_container(fm, &paks, utoc, name, log) else { continue };
         out.push(c);
     }
     out.sort_by(|a, b| b.order().cmp(&a.order()).then_with(|| b.name.cmp(&a.name)));
@@ -505,7 +488,7 @@ pub fn mod_montages(fm: &crate::import::Fmcli, cs: &[Container], paths: &[&Strin
 pub fn dblist(fm: &crate::import::Fmcli, skip: &str) -> Result<(PathBuf, Option<String>)> {
     let d = fm.cache.join("_dblist");
     std::fs::create_dir_all(&d)?;
-    if let Some(paks) = crate::roster::paks_dir(&fm.exe) {
+    if let Some(paks) = mods_dir(fm) {
         let all = scan(&paks, skip);
         let hit = all.iter().rev().find_map(|m| m.files.iter().find(|f| f.path.eq_ignore_ascii_case("HeroGame/Content/DB/dblist.txt")).map(|f| (m, f)));
         if let Some((m, f)) = hit {
@@ -547,7 +530,7 @@ pub fn fighter_root(fm: &crate::import::Fmcli, pl: &str, mods: bool, skip: &str,
     if !mods {
         return (dir, Vec::new());
     }
-    let Some(paks) = crate::roster::paks_dir(&fm.exe) else { return (dir, Vec::new()) };
+    let Some(paks) = mods_dir(fm) else { return (dir, Vec::new()) };
     let all = scan(&paks, skip);
     let used: Vec<ModPak> = all.iter().filter(|m| m.touches(pl)).cloned().collect();
     match modded_cache(&dir, &all, pl) {
@@ -558,4 +541,102 @@ pub fn fighter_root(fm: &crate::import::Fmcli, pl: &str, mods: bool, skip: &str,
             (dir, Vec::new())
         }
     }
+}
+
+/// the Paks folder whose mods count: the layer (MS_LAYER / the Paks field) when one is set, else the game's
+pub fn mods_dir(fm: &crate::import::Fmcli) -> Option<PathBuf> {
+    fm.paks.clone().or_else(|| crate::roster::paks_dir(&fm.exe))
+}
+
+/// a hand-made layer's mod containers (top-level `*_P.utoc` beside the game's), highest priority first, with their
+/// package lists. Only for numbering an export above them: packages are still read from the layer as fmcli has it.
+/// Indexed with `retoc list --path` (fmcli can't mount a lone mod container beside global on every setup).
+pub fn layer_containers(fm: &crate::import::Fmcli, z: &crate::zen::ZenTools, layer: &Path, project: Option<&str>, log: &dyn Fn(String)) -> Vec<Container> {
+    let mut out = Vec::new();
+    for e in std::fs::read_dir(layer).into_iter().flatten().flatten() {
+        let utoc = e.path();
+        let name = format!("{}.pak", utoc.file_stem().unwrap_or_default().to_string_lossy());
+        if utoc.extension().is_none_or(|x| x != "utoc") || patch_order(&name) == 0 || project.is_some_and(|p| is_own_export(&name, p)) {
+            continue;
+        }
+        let sig = format!("{} {}", file_sig(&utoc), file_sig(&utoc.with_extension("ucas")));
+        let mut c = Container { name, utoc, files: Default::default(), sig };
+        let list = fm.cache.join("_iostore").join(format!("{}.retoc.txt", c.stem()));
+        let text = match std::fs::read_to_string(&list).ok().filter(|t| t.lines().next() == Some(c.sig.as_str())) {
+            Some(t) => t,
+            None => {
+                log(format!("indexing mod {}", c.name));
+                let o = std::process::Command::new(&z.retoc).arg("-a").arg(&z.aes).args(["list", "--path"]).arg(&c.utoc).output();
+                match o {
+                    Ok(o) if o.status.success() => {
+                        let paths: Vec<String> = String::from_utf8_lossy(&o.stdout)
+                            .lines()
+                            .filter_map(|l| l.split_whitespace().last())
+                            .filter_map(|p| p.trim_start_matches("../").to_lowercase().strip_prefix("herogame/content/").map(|r| format!("herogame/content/{r}")))
+                            .collect();
+                        let t = format!("{}\n{}", c.sig, paths.join("\n"));
+                        let _ = std::fs::create_dir_all(list.parent().unwrap());
+                        let _ = std::fs::write(&list, &t);
+                        t
+                    }
+                    Ok(o) => {
+                        log(format!("mod {}: not read ({})", c.name, String::from_utf8_lossy(&o.stderr).trim()));
+                        continue;
+                    }
+                    Err(e) => {
+                        log(format!("mod {}: not read ({e})", c.name));
+                        continue;
+                    }
+                }
+            }
+        };
+        c.files = text.lines().skip(1).map(|l| l.trim().to_string()).filter(|l| l.ends_with(".uasset")).collect();
+        out.push(c);
+    }
+    out.sort_by(|a, b| b.order().cmp(&a.order()).then_with(|| b.name.cmp(&a.name)));
+    out
+}
+
+/// a container's package list, read once with fmcli and cached under `<cache>/_iostore/`
+fn index_container(fm: &crate::import::Fmcli, paks: &Path, utoc: PathBuf, name: String, log: &dyn Fn(String)) -> Option<Container> {
+    let sig = format!("{} {}", file_sig(&utoc), file_sig(&utoc.with_extension("ucas")));
+    let mut c = Container { name, utoc, files: Default::default(), sig };
+    let list = fm.cache.join("_iostore").join(format!("{}.txt", c.stem()));
+    let cached = std::fs::read_to_string(&list).ok().filter(|t| t.lines().next() == Some(c.sig.as_str()));
+    let text = match cached {
+        Some(t) => t,
+        None => {
+            log(format!("indexing mod {}", c.name));
+            match mod_mount(&fm.cache, paks, &c).and_then(|d| fm.run_dir(&d, &["ls", "**"])) {
+                Ok(ls) => {
+                    let t = format!("{}\n{}", c.sig, ls.trim());
+                    let _ = std::fs::write(&list, &t);
+                    t
+                }
+                Err(e) => {
+                    log(format!("mod {}: not read ({e:#})", c.name));
+                    return None;
+                }
+            }
+        }
+    };
+    c.files = text.lines().skip(1).map(|l| l.trim().to_lowercase()).filter(|l| l.ends_with(".uasset")).collect();
+    Some(c)
+}
+
+/// the fighter's DB tree to read and edit: `fighter_root`'s db, and for a Deluxe clone the base's files it doesn't
+/// ship laid in under its own path (import::clone_db)
+pub fn fighter_db(fm: &crate::import::Fmcli, pl: &str, mods: bool, skip: &str, log: &dyn Fn(String)) -> PathBuf {
+    let (root, _) = fighter_root(fm, pl, mods, skip, log);
+    let db = root.join("db");
+    let Some(cb) = crate::roster::clone_base_of(fm, pl).filter(|b| b != pl) else { return db };
+    if let Err(e) = fm.export(&cb, "raw", &format!("{}/DB/Character/Player/{cb}/Attack/**", crate::import::C), "db", false) {
+        log(format!("{cb}: DB not read ({e:#})"));
+        return db;
+    }
+    let (broot, _) = fighter_root(fm, &cb, mods, skip, log);
+    crate::import::clone_db(fm, pl, &db, &cb, &broot.join("db")).unwrap_or_else(|e| {
+        log(format!("{pl}: {cb}'s DB not laid in ({e:#})"));
+        db
+    })
 }

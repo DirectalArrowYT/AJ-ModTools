@@ -20,10 +20,6 @@ When an entry is done, move it to **Done** with the commit hash.
 - [ ] Export without Python (port dbedit and pakbuild into the app) (maintainer, 2026-12-05)
 - [ ] Neither export has been loaded in the game yet (maintainer, 2026-12-05)
   Wanted: the first in-game test of a DB pak plus a timing container.
-- [ ] Ship Lua with the DB export (Aizawa rework, 2026-12-05)
-  Wanted: one `zzz_<Name>loose_P.pak` holding the DB edits plus the fighter's edited `ActionAttack*.lua`.
-  Missing: export only packs DB JSON. Proposed: a project `lua/` folder (paths under Script/) packed into the same pak.
-  Stopgap: Aizawa/tools/build.sh copies the export's build tree, adds the Lua, and packs with pakv11.py.
 - [ ] Effects in the viewport and an effect editor (user, 2026-12-10)
   Wanted: effects rendered as close to the game as possible, and edited in the app; first Alt AFO's Q2 sweep.
   Done so far: system loader, VectorVM interpreter, CPU Niagara simulation, Effects panel, mesh particles drawn in
@@ -75,7 +71,41 @@ When an entry is done, move it to **Done** with the commit hash.
   Each step adds held-out recordings and its own line to the parity check, and the Play tab line shows them.
   Order: 2, 3, 1+4 (Pl169), 5, 6.
 
+- [ ] Clone port follow-ups (Deluxe clone port, 2026-12-16)
+  Wanted: the rest of a Deluxe clone (Pl174) port in the app.
+  Missing: new montages and anim table rows (montages.txt) are CLI only and don't show in the GUI or --list/--sim
+  until exported and re-read from a layer; a `--lua-step` step that plays the same anim as the one before it shares
+  its --list row; none of the clone exports below has been loaded in the game yet.
+
 ## Done
+
+- [x] Deluxe clone port gaps (Deluxe clone port, 2026-12-16) (branch studio-clone)
+  Wanted: port a Deluxe clone (Pl174, a clone of Pl20) on AllMight with `MS_LAYER` = vanilla + zzz_Deluxe_P + the
+  clone's mod paks. Nine gaps, most blocking first:
+  1. Lua in a project: `<project>/lua/` (paths under Script/) is read by --list/--sim/--show and packed by --export
+     (this also closes "Ship Lua with the DB export", Aizawa rework 2026-12-05). `--lua <project> <PlNN> <Attack>`
+     copies the Lua the game runs (mod or clone base) in; `--lua-step <project> <PlNN> <Attack> ground|air
+     [--row N] [--anim X]` adds Ground_N+1/Air_N+1, chains it from N (adds the NextAttack check when N has none)
+     and reports the DB row to add.
+  2. Duplicate files across mod paks: the mod list and fighter files are the game's winner (patch order: _P = 100,
+     _N_P = 100(N+1); then name), not fmcli's pick; IoStore mods' .pak halves (Lua, JSON) count.
+  3. The notify donor catalog reads layer caches (`MS_CACHE/layer-*/<Pl>/`).
+  4. A clone with no DB of its own reads its base's DB files (as ajclone does); the first edit copies them to the
+     clone's path in the project.
+  5. New montage from a clip: `--new-montage <project> <AM name> <from montage> [<clip>] [--len s]` copies montage X
+     (its notifies included), points it at the clip and refits its segment, sections and length; `--anim-row
+     <project> <PlNN|table> <key> <montage>` points an anim table key (e.g. a free sa0xx key) at it. Both live in
+     `<project>/montages.txt` and go into the timing container, checked on read-back.
+  6. Clone DB paths and dblist: ajclone loads a clone's JSON from the base only when the clone's node is missing,
+     and the dblist merge lists the base's files for folders where the clone lists its own. So an edited copy of a
+     borrowed file needs its own dblist line under the clone's path; --export now adds one for every build DB file
+     the dblist lacks, and names them in the report.
+  7. Export suffix: both the loose pak and the timing container are numbered to load after every mod holding what
+     they change, on a hand-made layer too (indexed with `retoc list`).
+  8. A clone with no CommandList uses its base fighter's move names.
+  9. AGENTS.md's AllMight setup: plain fmcli with `MS_LAYER` (fmcli-box's `--dir` overrides it), and the box's
+     retoc/uatool paths.
+  Not covered: sim accuracy (tracked under the parity plan).
 
 - [x] Enum fields as dropdowns (user, 2026-12-15) (4e6e4d8)
   Wanted (while tuning OJ2 Bakugo Pl169 jab 3's stun): DamageType / DamageKind and the like as lists to pick from.
