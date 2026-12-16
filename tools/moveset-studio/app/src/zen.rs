@@ -366,6 +366,17 @@ pub fn export(p: &Project, fm: &crate::import::Fmcli, z: &ZenTools, cache: &Path
     for n in news.keys() {
         by.entry(n).or_default().entry("").or_default();
     }
+    // trims: applied last, after the montage's other edits (which are in untrimmed seconds)
+    let trims: BTreeMap<&str, (f64, f64)> = ops
+        .iter()
+        .filter_map(|o| match o {
+            MontageOp::Trim { montage, from, to } => Some((montage.as_str(), (*from, *to))),
+            _ => None,
+        })
+        .collect();
+    for m in trims.keys() {
+        by.entry(m).or_default().entry("").or_default();
+    }
     let copies_in = |m: &str, clip: &str| p.fx_copies.iter().filter(move |c| c.montage == m && c.clip == clip).collect::<Vec<_>>();
     let mut report = String::new();
     let mut above = 0;
@@ -432,6 +443,10 @@ pub fn export(p: &Project, fm: &crate::import::Fmcli, z: &ZenTools, cache: &Path
             expect.push((copy.clone(), read_back(&cj)?, package_imports(&cj)));
             write_asset(z, &work, &content, &copy, cj)?;
             report.push_str(&format!("{short}: clip {cshort} -> own copy {copy}\n"));
+        }
+        if let Some((from, to)) = trims.get(m) {
+            let r = trim_montage(&mut mj, *from, *to).with_context(|| format!("trim {short}"))?;
+            report.push_str(&format!("{short}: trimmed: {r}\n"));
         }
         expect.push((m.to_string(), read_back(&mj)?, package_imports(&mj)));
         write_asset(z, &work, &content, m, mj)?;
@@ -828,13 +843,16 @@ fn insert_notify(j: &mut Value, donor: &Value, nn: &crate::project::NewNotify) -
     Ok(())
 }
 
-/// montages.txt: new montages (a copy of a montage playing another clip) and anim table rows pointed at a montage.
+/// montages.txt: new montages (a copy of a montage playing another clip), anim table rows pointed at a montage, and
+/// trims (the montage plays only from..to, in seconds of the untrimmed montage).
 ///   new <path> <from montage> <clip|-> [<clip seconds>]
 ///   row <anim table> <key> <montage>
+///   trim <montage> <from> <to>
 #[derive(Clone, Debug, PartialEq)]
 pub enum MontageOp {
     New { path: String, from: String, clip: String, len: Option<f64> },
     Row { table: String, key: String, montage: String },
+    Trim { montage: String, from: f64, to: f64 },
 }
 
 impl MontageOp {
@@ -844,12 +862,14 @@ impl MontageOp {
                 format!("new\t{path}\t{from}\t{}{}", if clip.is_empty() { "-" } else { clip }, len.map(|l| format!("\t{l}")).unwrap_or_default())
             }
             MontageOp::Row { table, key, montage } => format!("row\t{table}\t{key}\t{montage}"),
+            MontageOp::Trim { montage, from, to } => format!("trim\t{montage}\t{from}\t{to}"),
         }
     }
     fn same_slot(&self, o: &MontageOp) -> bool {
         match (self, o) {
             (MontageOp::New { path: a, .. }, MontageOp::New { path: b, .. }) => a == b,
             (MontageOp::Row { table: a, key: k, .. }, MontageOp::Row { table: b, key: l, .. }) => a == b && k == l,
+            (MontageOp::Trim { montage: a, .. }, MontageOp::Trim { montage: b, .. }) => a == b,
             _ => false,
         }
     }
@@ -869,6 +889,7 @@ pub fn parse_montage_ops(t: &str) -> Vec<MontageOp> {
                     len: rest.first().and_then(|s| s.parse().ok()),
                 }),
                 ["row", table, key, montage] => Some(MontageOp::Row { table: table.to_string(), key: key.to_string(), montage: montage.to_string() }),
+                ["trim", montage, from, to] => Some(MontageOp::Trim { montage: montage.to_string(), from: from.parse().ok()?, to: to.parse().ok()? }),
                 _ => None,
             }
         })
@@ -884,7 +905,7 @@ pub fn put_montage_op(ops: &mut Vec<MontageOp>, op: MontageOp) {
 }
 
 pub fn montage_ops_text(ops: &[MontageOp]) -> String {
-    let mut s = String::from("# new <path> <from montage> <clip|-> [<clip seconds>]   |   row <anim table> <key> <montage>\n");
+    let mut s = String::from("# new <path> <from montage> <clip|-> [<clip seconds>]   |   row <anim table> <key> <montage>   |   trim <montage> <from s> <to s>\n");
     for o in ops {
         s.push_str(&o.line());
         s.push('\n');
@@ -1023,6 +1044,101 @@ fn new_montage(z: &ZenTools, cache: &Path, cs: &[Container], work: &Path, path: 
     Ok(j)
 }
 
+/// trim a montage asset to untrimmed seconds from..to: its one segment plays only that part of the clip, the length
+/// and sections refit, and notifies shift by -from (a window cut by an edge is shortened; one wholly outside is
+/// dropped, as are instant notifies outside, except those at the montage's start). The same rules as
+/// data::Notify::trim, so the app shows what this writes.
+fn trim_montage(j: &mut Value, from: f64, to: f64) -> Result<String> {
+    let d = montage_props(j)?;
+    let old_len = prop(d, "SequenceLength").map(|p| num(&p["Value"])).context("no SequenceLength")?;
+    let to = to.min(old_len);
+    if from < -1e-6 || to - from < 1e-3 {
+        bail!("trim {from:.4}-{to:.4}s is not inside the {old_len:.4}s montage");
+    }
+    let len = to - from;
+    let mut tracks = prop_mut(d, "SlotAnimTracks").context("no SlotAnimTracks")?.clone();
+    {
+        let g = |tracks: &mut Value, k: &str| -> Vec<f64> {
+            let mut v = Vec::new();
+            scalars_mut(tracks, k, &mut v);
+            v.iter().map(|x| num(&x["Value"])).collect()
+        };
+        let ends = g(&mut tracks, "AnimEndTime");
+        if ends.len() != 1 {
+            bail!("the montage plays {} anim segments; trimming handles one", ends.len());
+        }
+        for k in ["AnimStartTime", "StartPos"] {
+            if g(&mut tracks, k).len() != 1 {
+                bail!("the montage's segment has no {k} to change");
+            }
+        }
+        let start = g(&mut tracks, "AnimStartTime").first().copied().unwrap_or(0.0);
+        let rate = g(&mut tracks, "AnimPlayRate").first().copied().filter(|r| *r != 0.0).unwrap_or(1.0);
+        let sp = g(&mut tracks, "StartPos").first().copied().unwrap_or(0.0);
+        if rate < 0.0 {
+            bail!("the montage plays its clip backwards; trimming handles forward play");
+        }
+        if g(&mut tracks, "LoopingCount").first().is_some_and(|l| *l > 1.0) {
+            bail!("the montage loops its clip; trimming handles a clip played once");
+        }
+        let seg_end = sp + (ends[0] - start) / rate;
+        let lo = sp.max(from).min(seg_end);
+        let hi = seg_end.min(to).max(lo);
+        let put = |tracks: &mut Value, k: &str, x: f64| {
+            let mut v = Vec::new();
+            scalars_mut(tracks, k, &mut v);
+            for p in v {
+                p["Value"] = fl(x);
+            }
+        };
+        put(&mut tracks, "AnimStartTime", start + (lo - sp) * rate);
+        put(&mut tracks, "AnimEndTime", start + (hi - sp) * rate);
+        put(&mut tracks, "StartPos", (lo - from).max(0.0));
+    }
+    *prop_mut(d, "SlotAnimTracks").unwrap() = tracks;
+    if let Some(p) = prop_mut(d, "SequenceLength") {
+        p["Value"] = fl(len);
+    }
+    let segs = segments(d);
+    if let Some(cs) = prop_mut(d, "CompositeSections").and_then(|p| p["Value"].as_array_mut()) {
+        for s in cs {
+            let v = &mut s["Value"];
+            let t = prop(v, "LinkValue").map(|p| num(&p["Value"])).unwrap_or(0.0);
+            link(v, &segs, (t - from).clamp(0.0, len));
+        }
+    }
+    let mut gone = Vec::new();
+    if let Some(ns) = prop_mut(d, "Notifies").and_then(|p| p["Value"].as_array_mut()) {
+        for (i, n) in ns.iter_mut().enumerate() {
+            let p = &mut n["Value"];
+            let t0 = prop(p, "LinkValue").map(|p| num(&p["Value"])).unwrap_or(0.0);
+            let t = t0 - from;
+            let dur = prop(p, "Duration").map(|p| num(&p["Value"])).unwrap_or(0.0);
+            // an instant notify at the montage's start (setup) stays at the start
+            let at_start = dur <= 0.0 && t0 <= 1e-4;
+            let out = if dur > 0.0 { t + dur <= 1e-5 || t >= len - 1e-5 } else { !at_start && (t < -1e-4 || t > len + 1e-4) };
+            if out {
+                gone.push(i);
+                continue;
+            }
+            let a = t.clamp(0.0, len);
+            let dur = if dur > 0.0 { ((t + dur).min(len) - a).max(0.0) } else { 0.0 };
+            link(p, &segs, a);
+            set(p, "Duration", fl(dur));
+            if let Some(el) = prop_mut(p, "EndLink") {
+                link(&mut el["Value"], &segs, a + dur);
+            }
+        }
+        for i in gone.iter().rev() {
+            ns.remove(*i);
+        }
+    }
+    Ok(format!(
+        "plays {from:.4}s to {to:.4}s of the {old_len:.4}s montage, now {len:.4}s{}",
+        if gone.is_empty() { String::new() } else { format!("; {} notify(s) outside dropped", gone.len()) }
+    ))
+}
+
 /// the anim table's name -> montage map
 fn table_map(j: &mut Value) -> Result<&mut Vec<Value>> {
     for e in j["Exports"].as_array_mut().context("no Exports")? {
@@ -1081,5 +1197,51 @@ mod montage_op_tests {
         assert_eq!(set_row(&mut j, "n", "/Game/C").unwrap(), None);
         assert_eq!(table_row(&mut j, "n").as_deref(), Some("/Game/C"));
         assert_eq!(table_row(&mut j, "a").as_deref(), Some("/Game/B"));
+    }
+
+    #[test]
+    fn trim_line() {
+        let mut ops = parse_montage_ops("trim /Game/a/AM_x 0.05 0.75\n");
+        assert_eq!(ops, vec![MontageOp::Trim { montage: "/Game/a/AM_x".into(), from: 0.05, to: 0.75 }]);
+        put_montage_op(&mut ops, MontageOp::Trim { montage: "/Game/a/AM_x".into(), from: 0.1, to: 0.7 });
+        assert_eq!(ops.len(), 1);
+        assert_eq!(parse_montage_ops(&montage_ops_text(&ops)), ops);
+    }
+
+    #[test]
+    fn trim_montage_json() {
+        let f = |n: &str, v: f64| serde_json::json!({"Name": n, "Value": fl(v)});
+        let link = |t: f64| vec![f("SegmentIndex", 0.0), f("SegmentBeginTime", 0.0), f("SegmentLength", 1.0), f("LinkValue", t)];
+        let notify = |t: f64, d: f64| {
+            let mut v = link(t);
+            v.push(serde_json::json!({"Name": "NotifyName", "Value": "N"}));
+            v.push(f("Duration", d));
+            v.push(serde_json::json!({"Name": "EndLink", "Value": link(t + d)}));
+            serde_json::json!({"Value": v})
+        };
+        let seg = serde_json::json!([f("StartPos", 0.0), f("AnimStartTime", 0.0), f("AnimEndTime", 1.0), f("AnimPlayRate", 1.0)]);
+        let track = serde_json::json!([{"Name": "AnimTrack", "Value": [{"Name": "AnimSegments", "Value": [{"Value": seg}]}]}]);
+        let mut j = serde_json::json!({"Exports": [{"Data": [
+            {"Name": "SlotAnimTracks", "Value": [{"Value": track}]},
+            {"Name": "CompositeSections", "Value": [{"Value": link(0.0)}, {"Value": link(1.0)}]},
+            {"Name": "Notifies", "Value": [notify(0.0, 0.0), notify(0.05, 0.0), notify(0.1, 0.3), notify(0.5, 0.0), notify(0.7, 0.3)]},
+            {"Name": "SequenceLength", "Value": 1.0}
+        ]}]});
+        trim_montage(&mut j, 0.2, 0.8).unwrap();
+        let back = read_back(&j).unwrap();
+        // the instant at 0 stays at the start, the one at 0.05 is cut; the window 0.1+0.3 loses its head,
+        // 0.7+0.3 its tail
+        let want = [(0.0, 0.0), (0.0, 0.2), (0.3, 0.0), (0.5, 0.1)];
+        assert_eq!(back.len(), 4);
+        for (g, w) in back.iter().zip(want) {
+            assert!((g.1 - w.0).abs() < 1e-9 && (g.2 - w.1).abs() < 1e-9, "{back:?}");
+        }
+        let d = montage_props(&mut j).unwrap();
+        assert!((num(&prop(d, "SequenceLength").unwrap()["Value"]) - 0.6).abs() < 1e-9);
+        let s = segments(d);
+        assert!((s[0].len - 0.6).abs() < 1e-9);
+        let mut v = Vec::new();
+        scalars_mut(d, "AnimStartTime", &mut v);
+        assert!((num(&v[0]["Value"]) - 0.2).abs() < 1e-9);
     }
 }

@@ -402,9 +402,38 @@ impl Project {
     pub fn put_montage_op(&self, op: crate::zen::MontageOp) -> Result<()> {
         let mut ops = self.montage_ops();
         crate::zen::put_montage_op(&mut ops, op);
+        self.write_montage_ops(&ops)
+    }
+
+    fn write_montage_ops(&self, ops: &[crate::zen::MontageOp]) -> Result<()> {
         std::fs::create_dir_all(&self.dir)?;
-        std::fs::write(self.dir.join("montages.txt"), crate::zen::montage_ops_text(&ops))?;
+        let f = self.dir.join("montages.txt");
+        if ops.is_empty() {
+            let _ = std::fs::remove_file(f);
+            return Ok(());
+        }
+        std::fs::write(f, crate::zen::montage_ops_text(ops))?;
         Ok(())
+    }
+
+    /// the montage's trim (seconds of the untrimmed montage), see zen::MontageOp::Trim
+    pub fn trim_of(&self, montage: &str) -> Option<(f32, f32)> {
+        self.montage_ops().into_iter().find_map(|o| match o {
+            crate::zen::MontageOp::Trim { montage: m, from, to } if m == montage => Some((from as f32, to as f32)),
+            _ => None,
+        })
+    }
+
+    /// trim the montage to untrimmed seconds from..to, or play it whole again (None)
+    pub fn set_trim(&self, montage: &str, trim: Option<(f32, f32)>) -> Result<()> {
+        let mut ops = self.montage_ops();
+        ops.retain(|o| !matches!(o, crate::zen::MontageOp::Trim { montage: m, .. } if m == montage));
+        if let Some((from, to)) = trim {
+            // rounded so montages.txt reads well; 0.1 ms is far below a frame
+            let r = |x: f32| (x as f64 * 1e4).round() / 1e4;
+            ops.push(crate::zen::MontageOp::Trim { montage: montage.into(), from: r(from), to: r(to) });
+        }
+        self.write_montage_ops(&ops)
     }
 
     /// the project's Lua: `<project>/lua/HeroGame/Content/Script/...`, read before the game's and the mods' copies

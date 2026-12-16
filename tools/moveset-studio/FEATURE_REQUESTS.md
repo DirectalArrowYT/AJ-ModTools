@@ -97,6 +97,23 @@ When an entry is done, move it to **Done** with the commit hash.
   AN_DisabledHoming, so the capsule contact stops the rush and the hit lands (空中格闘1, 45). Unmeasured: the
   homing model is a guess (direction only, no turn rate), noted in the sim's output. --sim-check is unchanged.
 
+- [x] Trim a move's animation (user, 2026-12-16) (branch studio-trim)
+  Wanted: cut extra frames off the start and/or end of a move's animation (OJ2 Bakugo Pl169 jabs), e.g. so Jab 2
+  starts a few frames into its swing when chained from Jab 1.
+  Done: `--trim <project> <PlNN> <Attack> <anim> <from> <to> | off` and the timeline's **Trim** menu (start / end at
+  the playhead, play whole move); a `trim` line in montages.txt (untrimmed seconds). Export refits the montage's one
+  segment (AnimStartTime/AnimEndTime, StartPos), SequenceLength and sections and shifts the notifies: a window cut by
+  an edge is shortened, notifies wholly outside are dropped, an instant montage notify at the start stays there
+  (setup, e.g. AN_NextEasyComboDetail); clip notifies outside don't play. The timeline, viewport, --show and the sim
+  show the trimmed move; retimes and added notifies are kept in untrimmed seconds, so changing the trim keeps them.
+  Checked: Pl169 Jab 2 trimmed f6-f47 with a retime and an added cancel window exports and reads back exactly; the
+  sim's Jab 2 hit moves from its f15 to f10. Gaps: montages with several segments, a looping or reversed segment are
+  refused; trim handles are menu buttons (no drag handles on the timeline yet); not loaded in the game yet.
+- [x] + Notify menu empty on Windows (user, 2026-12-16) (branch studio-trim)
+  The notify catalog split cache paths on `/HeroGame/Content/`, which never matched Windows paths, and skipped the
+  `am_all` folder (a fighter's every montage). Both fixed; an empty catalog is read again (at most every 2 s) and the
+  menu says why it's empty. `--add-notify <class>` also falls back to this move's own notify of that class.
+
 - [x] Deluxe clone port gaps (Deluxe clone port, 2026-12-16) (branch studio-clone)
   Wanted: port a Deluxe clone (Pl174, a clone of Pl20) on AllMight with `MS_LAYER` = vanilla + zzz_Deluxe_P + the
   clone's mod paks. Nine gaps, most blocking first:

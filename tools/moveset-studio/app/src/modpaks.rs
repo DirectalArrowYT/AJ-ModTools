@@ -406,17 +406,26 @@ pub fn is_own_export(name: &str, project_name: &str) -> bool {
 /// (read once per container with fmcli and cached under `<cache>/_iostore/`). `project`: the open project's name,
 /// whose own exports are skipped.
 pub fn containers(fm: &crate::import::Fmcli, project: Option<&str>, log: &dyn Fn(String)) -> Vec<Container> {
-    let Some(paks) = crate::roster::paks_dir(&fm.exe) else { return Vec::new() };
+    // the Paks field set to the installed game: its mods are mirrored flat beside the vanilla files (resolve_paks)
+    let flat = fm.layer().as_deref() == Some("paks-installed");
+    let paks = match &fm.paks {
+        Some(p) if flat => p.clone(),
+        _ => match crate::roster::paks_dir(&fm.exe) {
+            Some(p) => p,
+            None => return Vec::new(),
+        },
+    };
+    let z = crate::zen::ZenTools::find(&fm.exe, crate::project::tools_dir().as_deref()).ok();
     let mut out = Vec::new();
     for utoc in crate::import::find_files(&paks, ".utoc") {
-        if utoc.parent() == Some(paks.as_path()) {
+        let name = format!("{}.pak", utoc.file_stem().unwrap_or_default().to_string_lossy());
+        if utoc.parent() == Some(paks.as_path()) && !(flat && patch_order(&name) > 0) {
             continue;
         }
-        let name = format!("{}.pak", utoc.file_stem().unwrap_or_default().to_string_lossy());
         if project.is_some_and(|p| is_own_export(&name, p)) {
             continue;
         }
-        let Some(c) = index_container(fm, &paks, utoc, name, log) else { continue };
+        let Some(c) = index_container(fm, z.as_ref(), &paks, utoc, name, log) else { continue };
         out.push(c);
     }
     out.sort_by(|a, b| b.order().cmp(&a.order()).then_with(|| b.name.cmp(&a.name)));
@@ -559,52 +568,61 @@ pub fn layer_containers(fm: &crate::import::Fmcli, z: &crate::zen::ZenTools, lay
         if utoc.extension().is_none_or(|x| x != "utoc") || patch_order(&name) == 0 || project.is_some_and(|p| is_own_export(&name, p)) {
             continue;
         }
-        let sig = format!("{} {}", file_sig(&utoc), file_sig(&utoc.with_extension("ucas")));
-        let mut c = Container { name, utoc, files: Default::default(), sig };
-        let list = fm.cache.join("_iostore").join(format!("{}.retoc.txt", c.stem()));
-        let text = match std::fs::read_to_string(&list).ok().filter(|t| t.lines().next() == Some(c.sig.as_str())) {
-            Some(t) => t,
-            None => {
-                log(format!("indexing mod {}", c.name));
-                let o = std::process::Command::new(&z.retoc).arg("-a").arg(&z.aes).args(["list", "--path"]).arg(&c.utoc).output();
-                match o {
-                    Ok(o) if o.status.success() => {
-                        let paths: Vec<String> = String::from_utf8_lossy(&o.stdout)
-                            .lines()
-                            .filter_map(|l| l.split_whitespace().last())
-                            .filter_map(|p| p.trim_start_matches("../").to_lowercase().strip_prefix("herogame/content/").map(|r| format!("herogame/content/{r}")))
-                            .collect();
-                        let t = format!("{}\n{}", c.sig, paths.join("\n"));
-                        let _ = std::fs::create_dir_all(list.parent().unwrap());
-                        let _ = std::fs::write(&list, &t);
-                        t
-                    }
-                    Ok(o) => {
-                        log(format!("mod {}: not read ({})", c.name, String::from_utf8_lossy(&o.stderr).trim()));
-                        continue;
-                    }
-                    Err(e) => {
-                        log(format!("mod {}: not read ({e})", c.name));
-                        continue;
-                    }
-                }
-            }
-        };
-        c.files = text.lines().skip(1).map(|l| l.trim().to_string()).filter(|l| l.ends_with(".uasset")).collect();
-        out.push(c);
+        if let Some(c) = retoc_index(fm, z, utoc, name, log) {
+            out.push(c);
+        }
     }
     out.sort_by(|a, b| b.order().cmp(&a.order()).then_with(|| b.name.cmp(&a.name)));
     out
 }
 
-/// a container's package list, read once with fmcli and cached under `<cache>/_iostore/`
-fn index_container(fm: &crate::import::Fmcli, paks: &Path, utoc: PathBuf, name: String, log: &dyn Fn(String)) -> Option<Container> {
+/// a container's package list from `retoc list --path`, cached under `<cache>/_iostore/`
+fn retoc_index(fm: &crate::import::Fmcli, z: &crate::zen::ZenTools, utoc: PathBuf, name: String, log: &dyn Fn(String)) -> Option<Container> {
+    let sig = format!("{} {}", file_sig(&utoc), file_sig(&utoc.with_extension("ucas")));
+    let mut c = Container { name, utoc, files: Default::default(), sig };
+    let list = fm.cache.join("_iostore").join(format!("{}.retoc.txt", c.stem()));
+    let text = match std::fs::read_to_string(&list).ok().filter(|t| t.lines().next() == Some(c.sig.as_str())) {
+        Some(t) => t,
+        None => {
+            log(format!("indexing mod {}", c.name));
+            let o = std::process::Command::new(&z.retoc).arg("-a").arg(&z.aes).args(["list", "--path"]).arg(&c.utoc).output();
+            match o {
+                Ok(o) if o.status.success() => {
+                    let paths: Vec<String> = String::from_utf8_lossy(&o.stdout)
+                        .lines()
+                        .filter_map(|l| l.split_whitespace().last())
+                        .filter_map(|p| p.trim_start_matches("../").to_lowercase().strip_prefix("herogame/content/").map(|r| format!("herogame/content/{r}")))
+                        .collect();
+                    let t = format!("{}\n{}", c.sig, paths.join("\n"));
+                    let _ = std::fs::create_dir_all(list.parent().unwrap());
+                    let _ = std::fs::write(&list, &t);
+                    t
+                }
+                Ok(o) => {
+                    log(format!("mod {}: not read ({})", c.name, String::from_utf8_lossy(&o.stderr).trim()));
+                    return None;
+                }
+                Err(e) => {
+                    log(format!("mod {}: not read ({e})", c.name));
+                    return None;
+                }
+            }
+        }
+    };
+    c.files = text.lines().skip(1).map(|l| l.trim().to_string()).filter(|l| l.ends_with(".uasset")).collect();
+    Some(c)
+}
+
+/// a container's package list, read once and cached under `<cache>/_iostore/`: with retoc when it's there (fmcli
+/// can't mount a lone mod container beside global on every setup, e.g. Windows), else fmcli
+fn index_container(fm: &crate::import::Fmcli, z: Option<&crate::zen::ZenTools>, paks: &Path, utoc: PathBuf, name: String, log: &dyn Fn(String)) -> Option<Container> {
     let sig = format!("{} {}", file_sig(&utoc), file_sig(&utoc.with_extension("ucas")));
     let mut c = Container { name, utoc, files: Default::default(), sig };
     let list = fm.cache.join("_iostore").join(format!("{}.txt", c.stem()));
     let cached = std::fs::read_to_string(&list).ok().filter(|t| t.lines().next() == Some(c.sig.as_str()));
     let text = match cached {
         Some(t) => t,
+        None if z.is_some() => return retoc_index(fm, z.unwrap(), c.utoc, c.name, log),
         None => {
             log(format!("indexing mod {}", c.name));
             match mod_mount(&fm.cache, paks, &c).and_then(|d| fm.run_dir(&d, &["ls", "**"])) {

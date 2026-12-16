@@ -290,6 +290,37 @@ pub struct Notify {
     pub removed: bool,
     /// added by the project: index in its notifies.txt
     pub added: Option<usize>,
+    /// vanilla timing in untrimmed montage seconds (v_t/v_dur follow the project's trim)
+    pub o_t: f32,
+    pub o_dur: f32,
+    /// timing with the project's edits, in untrimmed montage seconds (t/dur follow the trim)
+    pub pre: (f32, f32),
+    /// outside the project's trim of the montage: it doesn't play (also marked removed)
+    pub cut: bool,
+}
+
+impl Notify {
+    /// t/dur (and the vanilla v_t/v_dur) moved into a montage trimmed to untrimmed seconds from..from+len;
+    /// marked cut when it falls outside. An instant notify at the montage's start (setup, e.g.
+    /// AN_NextEasyComboDetail) stays at the start. zen::trim_montage writes the same.
+    pub fn trim(&mut self, from: f32, len: f32) {
+        // clip notifies stay in the clip: before the new start they don't play
+        let montage = self.seg.is_none();
+        let fit = |t: f32, dur: f32| -> (f32, f32, bool) {
+            let (a, b) = (t - from, t - from + dur);
+            let at_start = montage && dur <= 0.0 && t <= 1e-4;
+            let out = if dur > 0.0 { b <= 1e-5 || a >= len - 1e-5 } else { !at_start && (a < -1e-4 || a > len + 1e-4) };
+            let a2 = a.clamp(0.0, len);
+            (a2, if dur > 0.0 { (b.min(len) - a2).max(0.0) } else { 0.0 }, out)
+        };
+        let (t, dur, out) = fit(self.t, self.dur);
+        (self.t, self.dur) = (t, dur);
+        (self.v_t, self.v_dur, _) = fit(self.v_t, self.v_dur);
+        if out && !self.removed {
+            self.cut = true;
+            self.removed = true;
+        }
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -315,6 +346,56 @@ impl Segment {
     pub fn montage_time(&self, ct: f32) -> f32 {
         self.start_pos + (ct - self.anim_start) / self.rate
     }
+    /// this segment in a montage trimmed to untrimmed seconds from..to (zero length when it falls outside)
+    pub fn trimmed(&self, from: f32, to: f32) -> Segment {
+        let (a, b) = (self.start_pos, self.start_pos + self.len());
+        let lo = a.max(from).min(b);
+        let hi = b.min(to).max(lo);
+        Segment { start_pos: (lo - from).max(0.0), anim_start: self.clip_time(lo), anim_end: self.clip_time(hi), ..self.clone() }
+    }
+}
+
+#[cfg(test)]
+mod trim_tests {
+    use super::*;
+    fn n(t: f32, dur: f32) -> Notify {
+        Notify { t, dur, name: "N".into(), track: 0, props: Value::Null, clip: String::new(), idx: Some(0), seg: None, v_t: t, v_dur: dur, v_raw: (t, dur), removed: false, added: None, o_t: t, o_dur: dur, pre: (t, dur), cut: false }
+    }
+    #[test]
+    fn notify_and_segment() {
+        let mut a = n(0.05, 0.0);
+        a.trim(0.2, 0.6);
+        assert!(a.cut && a.removed);
+        let mut s0 = n(0.0, 0.0);
+        s0.trim(0.2, 0.6);
+        assert!(!s0.cut && s0.t == 0.0, "a setup notify at the start stays");
+        let mut c0 = n(0.0, 0.0);
+        c0.seg = Some(0);
+        c0.trim(0.2, 0.6);
+        assert!(c0.cut, "a clip notify at the start doesn't play");
+        let mut b = n(0.1, 0.3);
+        b.trim(0.2, 0.6);
+        assert!(!b.cut && b.t == 0.0 && (b.dur - 0.2).abs() < 1e-6);
+        let mut c = n(0.7, 0.3);
+        c.trim(0.2, 0.6);
+        assert!(!c.cut && (c.t - 0.5).abs() < 1e-6 && (c.dur - 0.1).abs() < 1e-6);
+        let s = Segment { clip_path: String::new(), start_pos: 0.0, anim_start: 0.5, anim_end: 1.5, rate: 2.0 };
+        let t = s.trimmed(0.1, 0.4);
+        assert!((t.anim_start - 0.7).abs() < 1e-6 && (t.anim_end - 1.3).abs() < 1e-6 && t.start_pos == 0.0);
+        let mut m = Montage { length: 0.5, segments: vec![s], sections: vec![("End".into(), 0.5, "End".into())], ..Default::default() };
+        m.trim_to(0.1, 0.4);
+        assert!((m.length - 0.3).abs() < 1e-6 && (m.sections[0].1 - 0.3).abs() < 1e-6 && m.trim_from() == 0.1);
+        m.untrim();
+        assert!(m.length == 0.5 && m.trim.is_none() && m.segments[0].anim_start == 0.5);
+    }
+}
+
+/// the untrimmed montage's timeline, kept while a trim is applied
+#[derive(Clone, Debug)]
+pub struct Untrimmed {
+    pub length: f32,
+    pub sections: Vec<(String, f32, String)>,
+    pub segments: Vec<Segment>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -326,6 +407,9 @@ pub struct Montage {
     pub segments: Vec<Segment>,
     /// (start, end, speed or None if the asset leaves it at the unknown class default)
     pub speeds: Vec<(f32, f32, Option<f32>)>,
+    /// the project's trim (untrimmed seconds from, to) while applied, and the timeline before it
+    pub trim: Option<(f32, f32)>,
+    pub untrimmed: Option<Box<Untrimmed>>,
 }
 
 fn f(v: &Value) -> f32 {
@@ -367,6 +451,10 @@ fn read_notifies(props: &Value, objs: &BTreeMap<String, Value>, clip: &str) -> V
             v_raw: (t, dur),
             removed: false,
             added: None,
+            o_t: t,
+            o_dur: dur,
+            pre: (t, dur),
+            cut: false,
             name: n.get("NotifyName").and_then(|v| v.as_str()).unwrap_or("?").to_string(),
             track: n.get("TrackIndex").map(|v| f(v) as i32).unwrap_or(0),
             props: p,
@@ -437,7 +525,8 @@ pub fn notify_catalog(cache: &Path) -> Vec<Donor> {
         }
     }
     for pl in pls {
-        for sub in ["am", "clip"] {
+        // am: montages opened one by one; am_all: every montage of a fighter (the roster's cancel scan)
+        for sub in ["am", "am_all", "clip"] {
             let mut stack = vec![pl.join(sub)];
             while let Some(d) = stack.pop() {
                 for e in std::fs::read_dir(&d).into_iter().flatten().flatten() {
@@ -453,7 +542,8 @@ pub fn notify_catalog(cache: &Path) -> Vec<Donor> {
     }
     files.sort();
     for f in files {
-        let s = f.to_string_lossy();
+        // Windows paths: backslashes
+        let s = f.to_string_lossy().replace('\\', "/");
         let Some(rel) = s.split("/HeroGame/Content/").nth(1) else { continue };
         let asset = format!("/Game/{}", rel.trim_end_matches(".json"));
         let Ok(ex) = exports(&f) else { continue };
@@ -496,12 +586,53 @@ pub fn read_clip_notifies(path: &Path, seg: &Segment, si: usize) -> Result<Vec<N
         n.dur /= seg.rate.abs().max(1e-6);
         n.v_t = n.t;
         n.v_dur = n.dur;
+        (n.o_t, n.o_dur, n.pre) = (n.t, n.dur, (n.t, n.dur));
         n.seg = Some(si);
     }
     Ok(v)
 }
 
 impl Montage {
+    /// back to the untrimmed timeline (notifies are the caller's: see apply_timing)
+    pub fn untrim(&mut self) {
+        if let Some(u) = self.untrimmed.take() {
+            self.length = u.length;
+            self.sections = u.sections;
+            self.segments = u.segments;
+        }
+        self.trim = None;
+    }
+
+    /// play only untrimmed seconds from..to: length, sections and segments refit as the export writes them
+    pub fn trim_to(&mut self, from: f32, to: f32) {
+        self.untrim();
+        let u = Untrimmed { length: self.length, sections: self.sections.clone(), segments: self.segments.clone() };
+        let len = (to - from).max(0.0);
+        for s in &mut self.sections {
+            s.1 = (s.1 - from).clamp(0.0, len);
+        }
+        for s in &mut self.segments {
+            *s = s.trimmed(from, to);
+        }
+        self.length = len;
+        self.trim = Some((from, to));
+        self.untrimmed = Some(Box::new(u));
+    }
+
+    /// untrimmed seconds = shown seconds + this
+    pub fn trim_from(&self) -> f32 {
+        self.trim.map(|t| t.0).unwrap_or(0.0)
+    }
+
+    /// the untrimmed timeline's segments
+    pub fn untrimmed_segments(&self) -> &[Segment] {
+        self.untrimmed.as_ref().map(|u| u.segments.as_slice()).unwrap_or(&self.segments)
+    }
+
+    pub fn untrimmed_length(&self) -> f32 {
+        self.untrimmed.as_ref().map(|u| u.length).unwrap_or(self.length)
+    }
+
     pub fn refresh_speeds(&mut self) {
         self.speeds = self
             .notifies
