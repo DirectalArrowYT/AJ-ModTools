@@ -307,6 +307,25 @@ pub struct Setup<'a> {
     /// needed for the dummy's hit test (the skeleton poses the hitboxes)
     pub hitboxes: Option<&'a HitFn<'a>>,
     pub projectiles: Option<&'a PrjFn<'a>>,
+    /// played live (the Play tab): the pad drives the button, frames stream out as they are made
+    pub live: Option<&'a LiveHooks<'a>>,
+}
+
+/// the pad on one frame, for a live run
+#[derive(Clone, Copy, Debug, Default)]
+pub struct LiveIn {
+    /// the move's button went down this frame
+    pub pressed: bool,
+    /// the move's button is held
+    pub held: bool,
+}
+
+/// a live run's hooks: `input` is called at the start of each frame (it paces the run to real time) and returns
+/// the pad, or None to stop the move there (a cancel into another move, or the player left); `emit` gets each
+/// frame as soon as it is made, with the montages and hits so far
+pub struct LiveHooks<'a> {
+    pub input: &'a dyn Fn(u32) -> Option<LiveIn>,
+    pub emit: &'a dyn Fn(&Frame, &[Arc<Loaded>], &[Hit], &[String]),
 }
 
 pub type Loader<'a> = dyn FnMut(&str) -> Result<Arc<Loaded>> + 'a;
@@ -361,6 +380,8 @@ struct St {
     h: Option<Ramp>,
     v: Option<Ramp>,
     pressed_pending: bool,
+    /// the pad this frame on a live run
+    live_in: Option<LiveIn>,
     /// tracking speed of the current step (SetAttackSpeedHByDistance)
     track_v: Option<f32>,
     finish: Option<String>,
@@ -472,6 +493,9 @@ impl St {
         (t, ended)
     }
     fn button_pressed(&self) -> bool {
+        if let Some(l) = self.live_in {
+            return l.pressed;
+        }
         match &self.opts.press {
             Press::Mash => true,
             Press::None => false,
@@ -801,7 +825,10 @@ fn install(api: &Api, setup: &Setup) -> mlua::Result<()> {
     }
     api.def("Attack", "CheckPushCommand", Fid::Approx, |_, s, _| Ok(b(s.button_pressed())))?;
     for f in ["IsReleaseLawButton", "IsReleaseHold"] {
-        api.def("Attack", f, Fid::Approx, |_, s, _| Ok(b(s.n > s.opts.hold)))?;
+        api.def("Attack", f, Fid::Approx, |_, s, _| Ok(b(match s.live_in {
+            Some(l) => !l.held,
+            None => s.n > s.opts.hold,
+        })))?;
     }
     api.def("Awaking", "IsAwaking", Fid::Model, |_, s, _| Ok(b(s.opts.rising)))?;
     // with a dummy: what the hit test found for the current (previous) step; without: the toggles
@@ -1111,6 +1138,7 @@ pub fn run(setup: &Setup<'_>, loader: &mut Loader) -> Result<Run> {
         h: None,
         v: None,
         pressed_pending: false,
+        live_in: None,
         track_v: None,
         finish: None,
         events: Vec::new(),
@@ -1195,7 +1223,24 @@ pub fn run(setup: &Setup<'_>, loader: &mut Loader) -> Result<Run> {
     let mut end = String::new();
     let mut end_frame: Option<u32> = None;
     st.borrow_mut().calls.clear();
+    let emit = |f: &Frame, st: &Rc<RefCell<St>>| {
+        if let Some(l) = setup.live {
+            let s = st.borrow();
+            let hits = s.dummy.as_ref().map(|d| d.hits.clone()).unwrap_or_default();
+            (l.emit)(f, &s.montages, &hits, &s.notes);
+        }
+    };
     for fr in 1..=setup.opts.max_frames {
+        if let Some(l) = setup.live {
+            match (l.input)(fr) {
+                Some(i) => st.borrow_mut().live_in = Some(i),
+                None => {
+                    end = format!("frame {fr}: the player moved on");
+                    end_frame = Some(fr);
+                    break;
+                }
+            }
+        }
         {
             let mut s = st.borrow_mut();
             s.n = fr;
@@ -1342,6 +1387,7 @@ pub fn run(setup: &Setup<'_>, loader: &mut Loader) -> Result<Run> {
         f.stubs = std::mem::take(&mut s.stubs_now);
         drop(s);
         f.dummy = dummy_frame(&st, loader);
+        emit(&f, &st);
         let mut s = st.borrow_mut();
         frames.push(f);
         if let Some(a) = finish {
@@ -1532,6 +1578,11 @@ pub fn run(setup: &Setup<'_>, loader: &mut Loader) -> Result<Run> {
     // ...and the live projectiles run out their lives (measured: q1's lives 寿命 + its end motion, past the move)
     let mut stuck = false;
     while n < setup.opts.max_frames && (!stuck && st.borrow().dummy.as_ref().is_some_and(|d| d.reacting()) || !st.borrow().prj_live.is_empty()) {
+        if let Some(l) = setup.live {
+            if (l.input)(n + 1).is_none_or(|i| i.pressed) {
+                break;
+            }
+        }
         n += 1;
         let mut f = Frame { n, pos: last.1, ground: last.2, events: vec!["(move over: the dummy's reaction plays out)".into()], ..Default::default() };
         {
@@ -1553,6 +1604,7 @@ pub fn run(setup: &Setup<'_>, loader: &mut Loader) -> Result<Run> {
             f.events.extend(std::mem::take(&mut s.events));
         }
         f.dummy = dummy_frame(&st, loader);
+        emit(&f, &st);
         frames.push(f);
     }
     let s = st.borrow();

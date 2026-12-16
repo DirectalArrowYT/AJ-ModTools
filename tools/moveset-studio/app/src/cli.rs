@@ -25,6 +25,22 @@ moveset-studio --time <project> <PlNN> <Attack> <anim> <id> <start> <end>
 moveset-studio --remove <project> <PlNN> <Attack> <anim> <id>
 moveset-studio --restore <project> <PlNN> <Attack> <anim> <id>
                                                   drop a notify from this move, or bring it back
+moveset-studio --add-notify <project> <PlNN> <Attack> <anim> <from> <start> <end> [<param>=<value>...]
+                                                  a new montage notify, a copy of <from>: an id of this move as
+                                                  --show prints it (#N, <clip>:N, +N), a class name
+                                                  (ANS_AttackCancelFlag, AN_PlayEffect_Niagara, AN_PlaySound...;
+                                                  the copy comes from a cached fighter's move) or <asset>:N.
+                                                  Times as --time (end ignored for instant notifies); params as
+                                                  --notify-classes prints them, e.g. CancelParam[0].Command=Dash
+                                                  CancelParam[0].CancelPattern=HitCancel, NiagaraTemplate=/Game/..,
+                                                  SocketName=R_hand, LocationOffset.X=-30, SoundName=..; an index
+                                                  one past the end adds an entry (CancelParam[1].Command=Jump)
+moveset-studio --notify-set <project> <PlNN> <Attack> <anim> +N <param> <value>
+                                                  change a parameter of an added notify (+N as --show prints it);
+                                                  --time / --remove work on +N too
+moveset-studio --notify-classes [<filter>]        notify classes that can be added, with an example's params
+moveset-studio --parity <PlNN>                    the Play tab's parity line: sim vs that fighter's recordings
+moveset-studio --choices [<key>]                  enum-like DB keys (DamageType...) and the values the cached DBs use
 moveset-studio --add-file <project> <file> <new file>
 moveset-studio --add-row <project> <file> <row> <new row>
 moveset-studio --add-item <project> <file> <path to a list entry, ending in [N]> [<key>=<value>...]
@@ -96,6 +112,10 @@ pub fn run(args: &[String]) -> Option<i32> {
         "--restore" if a.len() == 5 => remove(a[0], a[1], a[2], a[3], a[4], false),
         "--revert" if a.len() >= 2 => revert(a[0], &a[1..]),
         "--changes" if a.len() == 1 => changes(a[0]),
+        "--add-notify" if a.len() >= 7 => add_notify(a[0], a[1], a[2], a[3], a[4], a[5], a[6], &a[7..]),
+        "--notify-set" if a.len() == 7 => notify_set(a[0], a[1], a[2], a[3], a[4], a[5], a[6]),
+        "--notify-classes" => notify_classes(a.first().copied().unwrap_or("")),
+        "--choices" => choices(a.first().copied().unwrap_or("")),
         "--add-file" if a.len() == 3 => add(a[0], project::Add::File { src: db_rel(a[1]), new: db_rel(a[2]) }),
         "--add-row" if a.len() == 4 => add(a[0], project::Add::Row { file: db_rel(a[1]), row: a[2].into(), new: a[3].into() }),
         "--add-item" if a.len() >= 3 => add(
@@ -125,6 +145,10 @@ pub fn run(args: &[String]) -> Option<i32> {
         "--shader" if !a.is_empty() => shader(&a),
         "--sim" if a.len() >= 2 => sim(a[0], a[1], &a[2..]),
         "--sim-check" => crate::simcheck::run(a.first().copied().unwrap_or("Pl02")),
+        "--parity" => {
+            println!("{}", crate::simcheck::parity(a.first().copied().unwrap_or("Pl02")));
+            Ok(())
+        }
         "--check" => crate::check(a.first().copied().unwrap_or("Pl02"), a.get(1).copied()),
         c if c.starts_with("--") => {
             eprint!("{USAGE}");
@@ -205,7 +229,7 @@ fn sim(pl: &str, attack: &str, rest: &[&str]) -> Result<()> {
     let p = proj.as_deref().map(|d| Project::open_or_new(Path::new(d))).transpose()?;
     let (fm, f) = fighter(pl, p.as_ref())?;
     let ai = attack_index(&f, attack)?;
-    let empty = Project { dir: PathBuf::new(), name: String::new(), edits: Vec::new(), timing: Vec::new(), adds: Vec::new(), vanilla: false, fx: Vec::new(), fx_copies: Vec::new() };
+    let empty = Project { dir: PathBuf::new(), name: String::new(), edits: Vec::new(), timing: Vec::new(), notifies: Vec::new(), adds: Vec::new(), vanilla: false, fx: Vec::new(), fx_copies: Vec::new() };
     let r = crate::run_sim(&fm, &f, p.as_ref().unwrap_or(&empty), ai, opts, &log)?;
     print!("{}", r.text(pl));
     for l in &r.log {
@@ -411,6 +435,9 @@ fn show(pl: &str, attack: &str, anim: &str, proj: Option<&str>) -> Result<()> {
 
 /// "#N" for a montage notify, "<clip>:N" for a clip notify
 fn notify_id(n: &data::Notify) -> String {
+    if let Some(k) = n.added {
+        return format!("+{}", k + 1);
+    }
     let i = n.idx.unwrap_or(0);
     if n.clip.is_empty() {
         format!("#{i}")
@@ -420,7 +447,7 @@ fn notify_id(n: &data::Notify) -> String {
 }
 
 fn find_notify(m: &Move, id: &str) -> Result<usize> {
-    let want = if id.contains(':') || id.starts_with('#') { id.to_string() } else { format!("#{id}") };
+    let want = if id.contains(':') || id.starts_with('#') || id.starts_with('+') { id.to_string() } else { format!("#{id}") };
     m.notifies.iter().position(|n| notify_id(n) == want).with_context(|| format!("no notify {want} (ids as --show prints them)"))
 }
 
@@ -437,6 +464,15 @@ fn open_move(proj: &str, pl: &str, attack: &str, anim: &str) -> Result<(Project,
 fn remove(proj: &str, pl: &str, attack: &str, anim: &str, id: &str, removed: bool) -> Result<()> {
     let (mut p, m) = open_move(proj, pl, attack, anim)?;
     let i = find_notify(&m, id)?;
+    if let Some(k) = m.notifies[i].added {
+        if !removed {
+            bail!("{id} is an added notify: --add-notify it again");
+        }
+        let n = p.notifies.remove(k);
+        p.save()?;
+        println!("{} {id} {}: added notify removed", import::slug(&m.montage.path), n.name);
+        return Ok(());
+    }
     let mut e = timing_for(&m, i, None).context("notify has no index")?;
     e.removed = removed;
     let what = format!("{} {} {}", import::slug(&m.montage.path), notify_id(&m.notifies[i]), e.name);
@@ -491,7 +527,7 @@ fn time(proj: &str, pl: &str, attack: &str, anim: &str, id: &str, start: &str, e
             None => s.parse().with_context(|| format!("bad time {s}"))?,
         })
     };
-    let (mut t0, mut t1) = (tm(start)?, tm(end)?);
+    let (mut t0, mut t1) = (tm(start)?, if end == "-" { tm(start)? } else { tm(end)? });
     // keep vanilla values exact when a frame lands on them
     for t in [&mut t0, &mut t1] {
         for v in [n.v_t, n.v_t + n.v_dur] {
@@ -515,6 +551,13 @@ fn time(proj: &str, pl: &str, attack: &str, anim: &str, id: &str, start: &str, e
     } else {
         0.0
     };
+    if let Some(k) = n.added {
+        p.notifies[k].t = t0;
+        p.notifies[k].dur = dur;
+        p.save()?;
+        println!("{} {} {}: -> {t0:.4}+{dur:.4}s (f{:.1}-f{:.1})", import::slug(&m.montage.path), notify_id(n), n.name, m.montage.frame(t0), m.montage.frame(t0 + dur));
+        return Ok(());
+    }
     let e = timing_for(&m, i, Some((t0, dur))).context("notify has no index")?;
     p.set_timing(e);
     p.save()?;
@@ -538,6 +581,7 @@ fn revert(proj: &str, what: &[&str]) -> Result<()> {
         ["all"] => {
             p.edits.clear();
             p.timing.clear();
+            p.notifies.clear();
             p.adds.clear();
         }
         ["add", n] => {
@@ -570,6 +614,9 @@ fn changes(proj: &str) -> Result<()> {
     }
     print!("{}", project::edits_text(&p.edits, None));
     print!("{}", project::timing_text(&p.timing));
+    for n in &p.notifies {
+        println!("{}", crate::notify_line(n));
+    }
     for c in &p.fx_copies {
         println!("{}", c.line());
     }
@@ -577,6 +624,93 @@ fn changes(proj: &str) -> Result<()> {
         println!("{}", e.line());
     }
     println!("{} change(s)", p.change_count());
+    Ok(())
+}
+
+fn parse_time(m: &Move, s: &str) -> Result<f32> {
+    Ok(match s.strip_prefix('f') {
+        Some(fr) => m.montage.time_of_frame(fr.parse().with_context(|| format!("bad frame {s}"))?),
+        None => s.parse().with_context(|| format!("bad time {s}"))?,
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
+fn add_notify(proj: &str, pl: &str, attack: &str, anim: &str, from: &str, start: &str, end: &str, params: &[&str]) -> Result<()> {
+    let (mut p, m) = open_move(proj, pl, attack, anim)?;
+    let fm = Fmcli::from_env();
+    let t0 = parse_time(&m, start)?;
+    let t1 = if end == "-" { t0 } else { parse_time(&m, end)? };
+    let mut nn = crate::donor_for(&m, &fm.cache, pl, from)?;
+    if t0 < -1e-4 || t0 > m.montage.length + 1e-4 {
+        bail!("start must be inside the montage (0 to {:.4}s)", m.montage.length);
+    }
+    nn.t = t0.max(0.0);
+    if nn.dur > 0.0 {
+        if t1 <= t0 {
+            bail!("{} is a window: end must be after start", nn.name);
+        }
+        nn.dur = (t1 - t0).min(m.montage.length - nn.t);
+    }
+    for kv in params {
+        let (k, v) = kv.split_once('=').with_context(|| format!("{kv}: <param>=<value>"))?;
+        crate::check_param(&nn, k)?;
+        nn.params.push((k.to_string(), v.to_string()));
+    }
+    crate::sound_rename(&mut nn);
+    println!("{}", crate::notify_line(&nn));
+    p.notifies.push(nn);
+    p.save()?;
+    println!("added as +{} (--time / --remove / --notify-set it with that id)", p.notifies.iter().filter(|n| n.montage == m.montage.path).count());
+    Ok(())
+}
+
+fn notify_set(proj: &str, pl: &str, attack: &str, anim: &str, id: &str, key: &str, value: &str) -> Result<()> {
+    let (mut p, m) = open_move(proj, pl, attack, anim)?;
+    let i = find_notify(&m, id)?;
+    let k = m.notifies[i].added.with_context(|| format!("{id} is not an added notify (--add-notify a copy of it)"))?;
+    crate::check_param(&p.notifies[k], key)?;
+    let n = &mut p.notifies[k];
+    n.params.retain(|(kk, _)| kk != key);
+    n.params.push((key.to_string(), value.to_string()));
+    crate::sound_rename(n);
+    println!("{}", crate::notify_line(n));
+    p.save()?;
+    Ok(())
+}
+
+fn choices(key: &str) -> Result<()> {
+    let fm = Fmcli::from_env();
+    for (k, vals) in project::db_choices(&fm.cache) {
+        if !key.is_empty() && k != key {
+            continue;
+        }
+        if key.is_empty() {
+            println!("{k}: {}", vals.iter().take(8).map(|v| v.0.as_str()).collect::<Vec<_>>().join(", ") + if vals.len() > 8 { ", ..." } else { "" });
+            continue;
+        }
+        for (v, n) in vals {
+            println!("{v:<28} {n:>5}x  {}", project::enum_hint(k, v).unwrap_or(""));
+        }
+    }
+    Ok(())
+}
+
+fn notify_classes(filter: &str) -> Result<()> {
+    let fm = Fmcli::from_env();
+    let cat = data::notify_catalog(&fm.cache);
+    let mut by: std::collections::BTreeMap<&str, Vec<&data::Donor>> = Default::default();
+    for d in &cat {
+        if d.name.to_lowercase().contains(&filter.to_lowercase()) {
+            by.entry(d.name.as_str()).or_default().push(d);
+        }
+    }
+    for (name, v) in &by {
+        let d = v[0];
+        println!("{name}  ({}, {} variant(s); e.g. {}:{})", if d.dur > 0.0 { "window" } else { "instant" }, v.len(), d.asset, d.idx);
+        for (k, val) in crate::param_leaves(&d.props) {
+            println!("    {k}={val}");
+        }
+    }
     Ok(())
 }
 

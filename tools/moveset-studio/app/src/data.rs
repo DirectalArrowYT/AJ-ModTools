@@ -288,6 +288,8 @@ pub struct Notify {
     pub v_raw: (f32, f32),
     /// the project removes this notify
     pub removed: bool,
+    /// added by the project: index in its notifies.txt
+    pub added: Option<usize>,
 }
 
 #[derive(Clone, Debug)]
@@ -364,6 +366,7 @@ fn read_notifies(props: &Value, objs: &BTreeMap<String, Value>, clip: &str) -> V
             v_dur: dur,
             v_raw: (t, dur),
             removed: false,
+            added: None,
             name: n.get("NotifyName").and_then(|v| v.as_str()).unwrap_or("?").to_string(),
             track: n.get("TrackIndex").map(|v| f(v) as i32).unwrap_or(0),
             props: p,
@@ -407,6 +410,64 @@ pub fn read_montage(path: &Path) -> Result<Montage> {
     m.notifies.sort_by(|a, b| a.t.total_cmp(&b.t).then(a.name.cmp(&b.name)));
     m.refresh_speeds();
     Ok(m)
+}
+
+/// a notify that can be copied into a montage: notify `idx` of anim asset `asset` (/Game path)
+#[derive(Clone, Debug)]
+pub struct Donor {
+    pub asset: String,
+    pub idx: usize,
+    pub name: String,
+    pub dur: f32,
+    pub props: Value,
+}
+
+/// every montage and clip notify in the fmcli cache (all imported fighters), one per name + properties
+pub fn notify_catalog(cache: &Path) -> Vec<Donor> {
+    let mut out: Vec<Donor> = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    let mut files = Vec::new();
+    for pl in std::fs::read_dir(cache).into_iter().flatten().flatten() {
+        for sub in ["am", "clip"] {
+            let mut stack = vec![pl.path().join(sub)];
+            while let Some(d) = stack.pop() {
+                for e in std::fs::read_dir(&d).into_iter().flatten().flatten() {
+                    let p = e.path();
+                    if p.is_dir() {
+                        stack.push(p);
+                    } else if p.extension().is_some_and(|x| x == "json") {
+                        files.push(p);
+                    }
+                }
+            }
+        }
+    }
+    files.sort();
+    for f in files {
+        let s = f.to_string_lossy();
+        let Some(rel) = s.split("/HeroGame/Content/").nth(1) else { continue };
+        let asset = format!("/Game/{}", rel.trim_end_matches(".json"));
+        let Ok(ex) = exports(&f) else { continue };
+        let Some(props) = ex
+            .iter()
+            .filter(|e| matches!(e.get("Type").and_then(|v| v.as_str()), Some("AnimMontage" | "AnimSequence")))
+            .last()
+            .and_then(|e| e.get("Properties"))
+        else {
+            continue;
+        };
+        let objs = props_of(&ex);
+        for n in read_notifies(props, &objs, "") {
+            if n.name.is_empty() || n.name == "?" {
+                continue;
+            }
+            let key = format!("{}|{}|{}", n.name, n.dur > 0.0, n.props);
+            if seen.insert(key) {
+                out.push(Donor { asset: asset.clone(), idx: n.idx.unwrap_or(0), name: n.name, dur: n.dur, props: n.props });
+            }
+        }
+    }
+    out
 }
 
 /// a clip's own notifies (effects, sounds, face changes), mapped into montage time through a segment

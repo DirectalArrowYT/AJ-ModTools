@@ -9,6 +9,19 @@ use anyhow::{bail, Result};
 use serde_json::Value;
 use std::path::PathBuf;
 
+thread_local! {
+    /// parity(): run the check without printing
+    static QUIET: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+macro_rules! say {
+    ($($t:tt)*) => {
+        if !QUIET.with(|q| q.get()) {
+            println!($($t)*);
+        }
+    };
+}
+
 const OBS: &str = include_str!("../../calib/obs/Pl02.json");
 
 fn f(v: &Value) -> f32 {
@@ -88,26 +101,26 @@ struct Acc {
 impl Acc {
     fn show(&self) {
         if self.react_n == 0 && self.whiff_n == 0 {
-            println!("  no recordings");
+            say!("  no recordings");
             return;
         }
-        println!("  hit frame          {}", self.e_frame.show("f"));
-        println!("  hits missed {}, extra {}; whiffs reproduced {}/{}", self.missing, self.extra, self.whiff_ok, self.whiff_n);
-        println!("  damage             {}", self.e_dmg.show(""));
-        println!("  hit stop (dummy)   {}", self.e_hsd.show("f"));
-        println!("  hit stop (attacker){}", self.e_hsa.show("f"));
-        println!("  reaction act       {}/{} match", self.react_ok, self.react_n);
-        println!("  reaction length    {}", self.e_rend.show("f"));
-        println!("  dummy along        {}", self.e_dpos.show(" cm"));
-        println!("  dummy height       {}", self.e_dz.show(" cm"));
-        println!("  attacker along     {}", self.e_apos.show(" cm"));
-        println!("  projectile spawn   {}", self.e_pspawn.show("f"));
-        println!("  projectile place   {}  (from the attacker, at spawn)", self.e_ppos.show(" cm"));
-        println!("  projectile life    {}", self.e_plife.show("f"));
-        println!("  projectiles missed {}, extra {}", self.p_missing, self.p_extra);
-        println!("  attacker free      {}", self.e_afree.show("f"));
-        println!("  dummy free         {}", self.e_dfree.show("f"));
-        println!("  advantage          {}  ({} runs)", self.e_adv.show("f"), self.adv_n);
+        say!("  hit frame          {}", self.e_frame.show("f"));
+        say!("  hits missed {}, extra {}; whiffs reproduced {}/{}", self.missing, self.extra, self.whiff_ok, self.whiff_n);
+        say!("  damage             {}", self.e_dmg.show(""));
+        say!("  hit stop (dummy)   {}", self.e_hsd.show("f"));
+        say!("  hit stop (attacker){}", self.e_hsa.show("f"));
+        say!("  reaction act       {}/{} match", self.react_ok, self.react_n);
+        say!("  reaction length    {}", self.e_rend.show("f"));
+        say!("  dummy along        {}", self.e_dpos.show(" cm"));
+        say!("  dummy height       {}", self.e_dz.show(" cm"));
+        say!("  attacker along     {}", self.e_apos.show(" cm"));
+        say!("  projectile spawn   {}", self.e_pspawn.show("f"));
+        say!("  projectile place   {}  (from the attacker, at spawn)", self.e_ppos.show(" cm"));
+        say!("  projectile life    {}", self.e_plife.show("f"));
+        say!("  projectiles missed {}, extra {}", self.p_missing, self.p_extra);
+        say!("  attacker free      {}", self.e_afree.show("f"));
+        say!("  dummy free         {}", self.e_dfree.show("f"));
+        say!("  advantage          {}  ({} runs)", self.e_adv.show("f"), self.adv_n);
     }
 }
 
@@ -132,6 +145,41 @@ impl Err {
 }
 
 pub fn run(pl: &str) -> Result<()> {
+    check(pl).map(|_| ())
+}
+
+/// how far to trust the training stage for `pl`, in one line: the sim against the AJBot recordings of that fighter
+/// (held-out numbers first), or why there are none. Runs every recording (seconds): call off the UI thread
+pub fn parity(pl: &str) -> String {
+    QUIET.with(|q| q.set(true));
+    let r = check(pl);
+    QUIET.with(|q| q.set(false));
+    let measured = serde_json::from_str::<Value>(OBS).ok().and_then(|o| o["fighter"].as_str().map(String::from)).unwrap_or_default();
+    match r {
+        Err(_) if pl != measured => format!(
+            "parity {pl}: no AJBot recordings of {pl} yet: hit stop, damage and scaling use {measured}'s measured rules; \
+             reactions, knockback and tracking are unmeasured (the dummy holds where it is hit)"
+        ),
+        Err(e) => format!("parity {pl}: the check failed: {e:#}"),
+        Ok((n, acc)) => {
+            let m = |e: &Err| if e.v.is_empty() { "-".to_string() } else { format!("{:.1}", e.v.iter().sum::<f32>() / e.v.len() as f32) };
+            let both = |f: &dyn Fn(&Acc) -> String| format!("{} / {}", f(&acc[1]), f(&acc[0]));
+            format!(
+                "parity {pl} vs {n} AJBot recordings (held out / fitted, mean error): hit frame {} f · reactions {} · \
+                 dummy position {} cm · attacker position {} cm · advantage {} f · projectile spawn {} f. \
+                 Not covered yet: walk, dash, jump, guard, projectile flight",
+                both(&|a| m(&a.e_frame)),
+                both(&|a| format!("{}/{}", a.react_ok, a.react_n)),
+                both(&|a| m(&a.e_dpos)),
+                both(&|a| m(&a.e_apos)),
+                both(&|a| m(&a.e_adv)),
+                both(&|a| m(&a.e_pspawn)),
+            )
+        }
+    }
+}
+
+fn check(pl: &str) -> Result<(usize, [Acc; 2])> {
     let obs: Value = serde_json::from_str(OBS)?;
     if obs["fighter"].as_str() != Some(pl) {
         bail!("calib/obs has recordings of {} only", obs["fighter"].as_str().unwrap_or("?"));
@@ -139,12 +187,12 @@ pub fn run(pl: &str) -> Result<()> {
     let rules = dummy::rules();
     let hp = dummy::hp(pl).unwrap_or(250.0);
     // the recordings ran on the unmodded game
-    let vanilla = Project { dir: PathBuf::new(), name: String::new(), edits: Vec::new(), timing: Vec::new(), adds: Vec::new(), vanilla: true, fx: Vec::new(), fx_copies: Vec::new() };
+    let vanilla = Project { dir: PathBuf::new(), name: String::new(), edits: Vec::new(), timing: Vec::new(), notifies: Vec::new(), adds: Vec::new(), vanilla: true, fx: Vec::new(), fx_copies: Vec::new() };
     let (fm, fi) = crate::cli::fighter(pl, Some(&vanilla))?;
     let quiet = |_: String| {};
     let mut acc = [Acc::default(), Acc::default()];
     let mut notes: Vec<String> = Vec::new();
-    println!("sim-check {pl}: {} recordings from {}", obs["obs"].as_array().map(|a| a.len()).unwrap_or(0), obs["build"].as_str().unwrap_or("?"));
+    say!("sim-check {pl}: {} recordings from {}", obs["obs"].as_array().map(|a| a.len()).unwrap_or(0), obs["build"].as_str().unwrap_or("?"));
     // the jump's input lag: frames from the press to JumpBegin, from Idle ('lag' runs). The advantage runs
     // read each fighter's first free frame as its first JumpBegin less this lag
     let first_jump = |fr: &[Value], key: &str, from: usize| (from..fr.len()).find(|&i| fr[i][key].as_str().is_some_and(|a| a.starts_with("Jump")));
@@ -158,7 +206,7 @@ pub fn run(pl: &str) -> Result<()> {
     lags.sort();
     let lag = lags.get(lags.len() / 2).copied();
     if !lags.is_empty() {
-        println!("  jump input lag {lags:?} frames (press to JumpBegin, from Idle): using {}", lag.unwrap_or(0));
+        say!("  jump input lag {lags:?} frames (press to JumpBegin, from Idle): using {}", lag.unwrap_or(0));
     }
     for o in obs["obs"].as_array().into_iter().flatten() {
         let label = o["label"].as_str().unwrap_or("");
@@ -166,7 +214,7 @@ pub fn run(pl: &str) -> Result<()> {
             continue;
         }
         let Some((attack, d, press, hold)) = scenario(label) else {
-            println!("  {label:16} not replayed (the sim's air dummy jumps on frame 1 only)");
+            say!("  {label:16} not replayed (the sim's air dummy jumps on frame 1 only)");
             continue;
         };
         let fr = o["frames"].as_array().cloned().unwrap_or_default();
@@ -317,7 +365,7 @@ pub fn run(pl: &str) -> Result<()> {
                 oi(gadv)
             );
         }
-        println!(
+        say!(
             "  {label:18} hits {}/{}  {}  dummy pos err {:.1} cm mean{}{}{fdtxt}",
             r.hits.len(),
             ohits.len(),
@@ -328,21 +376,22 @@ pub fn run(pl: &str) -> Result<()> {
         );
     }
     for (a, name) in acc.iter().zip(["in-sample (the rules were fitted on these)", "held out (labels ending ' ho': not used by the fit)"]) {
-        println!("error per mechanic, {name}:");
+        say!("error per mechanic, {name}:");
         a.show();
     }
-    println!("unmeasured:");
+    say!("unmeasured:");
     for u in rules["unmeasured"].as_array().into_iter().flatten() {
-        println!("  reactions to {}", u.as_str().unwrap_or(""));
+        say!("  reactions to {}", u.as_str().unwrap_or(""));
     }
     for u in rules["unidentified"].as_array().into_iter().flatten() {
-        println!("  a hit in {} (hit {}, {:.2} dmg) matches no DamageParam row of the move", u["label"].as_str().unwrap_or(""), f(&u["k"]) + 1.0, f(&u["dmg"]));
+        say!("  a hit in {} (hit {}, {:.2} dmg) matches no DamageParam row of the move", u["label"].as_str().unwrap_or(""), f(&u["k"]) + 1.0, f(&u["dmg"]));
     }
-    println!("  hurt capsule height ({} cm, our model); the push split between the two fighters", dummy::CAP_H);
-    println!("  reactions of every fighter but {pl}; reactions past a recording's next hit (cut)");
-    println!("  the dummy's anim per reaction (the game picks it natively; ours is by name)");
+    say!("  hurt capsule height ({} cm, our model); the push split between the two fighters", dummy::CAP_H);
+    say!("  reactions of every fighter but {pl}; reactions past a recording's next hit (cut)");
+    say!("  the dummy's anim per reaction (the game picks it natively; ours is by name)");
     for n in notes {
-        println!("note: {n}");
+        say!("note: {n}");
     }
-    Ok(())
+    let n = obs["obs"].as_array().map(|a| a.len()).unwrap_or(0);
+    Ok((n, acc))
 }

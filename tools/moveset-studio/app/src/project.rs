@@ -137,6 +137,8 @@ pub struct Project {
     pub name: String,
     pub edits: Vec<Edit>,
     pub timing: Vec<Timing>,
+    /// notifies added to montages (notifies.txt), copied from an existing one
+    pub notifies: Vec<NewNotify>,
     /// effect edits (effects.txt, see fxedit.rs)
     pub fx: Vec<crate::fxedit::FxEdit>,
     /// moves that play a copy of a system (effects.txt)
@@ -217,6 +219,119 @@ pub fn parse_timing(s: &str) -> Vec<Timing> {
     out
 }
 
+/// a notify added to a montage: a copy of notify `donor_idx` of the anim asset `donor` (a montage or a clip, any
+/// fighter's), at montage time `t` for `dur` seconds, with `params` set on its properties. `props` is the donor's
+/// properties as the app reads them (fmcli json), kept for display.
+#[derive(Clone, Debug, PartialEq)]
+pub struct NewNotify {
+    pub montage: String,
+    pub donor: String,
+    pub donor_idx: usize,
+    pub name: String,
+    pub t: f32,
+    pub dur: f32,
+    pub props: Value,
+    /// (property path as path_text writes it, e.g. `CancelParam[0].Command`, value)
+    pub params: Vec<(String, String)>,
+}
+
+impl NewNotify {
+    /// the donor's properties with `params` applied (fmcli json form: enums as `Type::Value`, objects as ObjectPath)
+    pub fn shown_props(&self) -> Value {
+        let mut v = self.props.clone();
+        for (k, val) in &self.params {
+            let path = parse_path(k);
+            // a new list entry (index one past the end) takes its type from the last one
+            let mut like = path.clone();
+            for (i, s) in path.iter().enumerate() {
+                if let Seg::Idx(n) = s {
+                    let len = get(&v, &path[..i]).and_then(|x| x.as_array()).map(|a| a.len()).unwrap_or(0);
+                    if *n == len && len > 0 {
+                        like[i] = Seg::Idx(len - 1);
+                    }
+                }
+            }
+            let old = get(&v, &path).or_else(|| get(&v, &like)).cloned();
+            let new = match &old {
+                Some(Value::Object(o)) if o.contains_key("ObjectPath") => {
+                    let name = val.rsplit('/').next().unwrap_or(val);
+                    let class = o.get("ObjectName").and_then(|x| x.as_str()).and_then(|x| x.split('\'').next()).unwrap_or("Object");
+                    serde_json::json!({ "ObjectName": format!("{class}'{name}'"), "ObjectPath": format!("{val}.0") })
+                }
+                Some(Value::Number(_)) => val.parse::<f64>().map(|x| serde_json::json!(x)).unwrap_or(Value::String(val.clone())),
+                Some(Value::Bool(_)) => Value::Bool(matches!(val.to_lowercase().as_str(), "true" | "1")),
+                Some(Value::String(s)) if s.contains("::") && !val.contains("::") => {
+                    Value::String(format!("{}::{val}", s.split("::").next().unwrap_or("")))
+                }
+                _ => Value::String(val.clone()),
+            };
+            set_path(&mut v, &path, new);
+        }
+        v
+    }
+}
+
+/// set `path` in `v`, appending a copy of the last entry when an index is one past a list's end
+fn set_path(v: &mut Value, path: &[Seg], new: Value) {
+    let Some((first, rest)) = path.split_first() else {
+        *v = new;
+        return;
+    };
+    let child = match first {
+        Seg::Key(k) => {
+            if !v.is_object() {
+                *v = Value::Object(Default::default());
+            }
+            v.as_object_mut().unwrap().entry(k.clone()).or_insert(Value::Null)
+        }
+        Seg::Idx(i) => {
+            let Some(a) = v.as_array_mut() else { return };
+            if *i == a.len() {
+                let last = a.last().cloned().unwrap_or(Value::Null);
+                a.push(last);
+            }
+            let Some(c) = a.get_mut(*i) else { return };
+            c
+        }
+    };
+    set_path(child, rest, new);
+}
+
+/// notifies.txt: `<montage>\t<donor>\t<donor idx>\t<name>\t<t>\t<dur>\t<donor props json>[\t<path>=<value>]...`
+pub fn notifies_text(v: &[NewNotify]) -> String {
+    let mut out = String::new();
+    for n in v {
+        out.push_str(&format!("{}\t{}\t{}\t{}\t{}\t{}\t{}", n.montage, n.donor, n.donor_idx, n.name, n.t, n.dur, serde_json::to_string(&n.props).unwrap_or("null".into())));
+        for (k, val) in &n.params {
+            out.push_str(&format!("\t{k}={val}"));
+        }
+        out.push('\n');
+    }
+    out
+}
+
+pub fn parse_notifies(s: &str) -> Vec<NewNotify> {
+    let mut out = Vec::new();
+    for l in s.lines().filter(|l| !l.trim().is_empty() && !l.starts_with('#')) {
+        let w: Vec<&str> = l.split('\t').collect();
+        if w.len() < 7 {
+            continue;
+        }
+        let (Ok(donor_idx), Ok(t), Ok(dur)) = (w[2].parse(), w[4].parse(), w[5].parse()) else { continue };
+        out.push(NewNotify {
+            montage: w[0].into(),
+            donor: w[1].into(),
+            donor_idx,
+            name: w[3].into(),
+            t,
+            dur,
+            props: serde_json::from_str(w[6]).unwrap_or(Value::Null),
+            params: w[7..].iter().filter_map(|p| p.split_once('=')).map(|(k, v)| (k.to_string(), v.to_string())).collect(),
+        });
+    }
+    out
+}
+
 impl Project {
     pub fn open_or_new(dir: &Path) -> Result<Project> {
         let pj = std::fs::read_to_string(dir.join("project.json")).ok().and_then(|s| serde_json::from_str::<Value>(&s).ok());
@@ -224,12 +339,15 @@ impl Project {
         let name = pj
             .and_then(|v| v["name"].as_str().map(String::from))
             .unwrap_or_else(|| dir.file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_else(|| "MyMoveset".into()));
-        let mut p = Project { dir: dir.to_path_buf(), name, edits: Vec::new(), timing: Vec::new(), adds: Vec::new(), vanilla, fx: Vec::new(), fx_copies: Vec::new() };
+        let mut p = Project { dir: dir.to_path_buf(), name, edits: Vec::new(), timing: Vec::new(), notifies: Vec::new(), adds: Vec::new(), vanilla, fx: Vec::new(), fx_copies: Vec::new() };
         if let Ok(t) = std::fs::read_to_string(dir.join("edits.txt")) {
             p.edits = parse_edits(&t);
         }
         if let Ok(t) = std::fs::read_to_string(dir.join("timing.txt")) {
             p.timing = parse_timing(&t);
+        }
+        if let Ok(t) = std::fs::read_to_string(dir.join("notifies.txt")) {
+            p.notifies = parse_notifies(&t);
         }
         if let Ok(t) = std::fs::read_to_string(dir.join("effects.txt")) {
             p.fx = crate::fxedit::parse_all(&t);
@@ -246,6 +364,9 @@ impl Project {
         std::fs::write(self.dir.join("project.json"), serde_json::to_string_pretty(&serde_json::json!({ "name": self.name, "base": if self.vanilla { "vanilla" } else { "mods" } }))?)?;
         std::fs::write(self.dir.join("edits.txt"), edits_text(&self.edits, None))?;
         std::fs::write(self.dir.join("timing.txt"), timing_text(&self.timing))?;
+        if !self.notifies.is_empty() || self.dir.join("notifies.txt").exists() {
+            std::fs::write(self.dir.join("notifies.txt"), notifies_text(&self.notifies))?;
+        }
         if !self.fx.is_empty() || !self.fx_copies.is_empty() || self.dir.join("effects.txt").exists() {
             std::fs::write(self.dir.join("effects.txt"), crate::fxedit::text(&self.fx, &self.fx_copies))?;
         }
@@ -270,7 +391,7 @@ impl Project {
     }
 
     pub fn change_count(&self) -> usize {
-        self.edits.len() + self.timing.len() + self.adds.len() + self.fx.len() + self.fx_copies.len()
+        self.edits.len() + self.timing.len() + self.notifies.len() + self.adds.len() + self.fx.len() + self.fx_copies.len()
     }
 
     /// record `a` and check it applies on the fighter's DB (`db`: the cached tree, before adds); undone on error
@@ -1046,7 +1167,7 @@ pub fn export(p: &Project, fm: &crate::import::Fmcli, log: &dyn Fn(String)) -> R
         report.push_str(&run(python().arg(tools.join("pakbuild/pakbuild.py")).arg("list").arg(&pak))?);
     }
     crate::modpaks::remove_own_containers(&outd, &p.name);
-    if !p.timing.is_empty() || !p.fx.is_empty() || !p.fx_copies.is_empty() {
+    if !p.timing.is_empty() || !p.notifies.is_empty() || !p.fx.is_empty() || !p.fx_copies.is_empty() {
         let mut z = crate::zen::ZenTools::find(&fm.exe, tools.as_deref())?;
         let cs = match &fm.paks {
             // a hand-made layer (vanilla paks plus a mod's, e.g. Alt AFO's): its packages are the base
@@ -1210,4 +1331,67 @@ pub fn fighters(fm: &crate::import::Fmcli) -> Vec<(String, String)> {
     let mut v: Vec<_> = m.into_iter().collect();
     v.sort_by_key(|(k, _)| k[2..].parse::<u32>().unwrap_or(u32::MAX));
     v
+}
+
+/// Enum-like DB fields: key -> its known values, most used first, with how often each is used. Gathered once from every
+/// cached fighter's DB (vanilla and mods). A key counts when its values are words (not numbers or booleans), there are
+/// 2-80 of them, and they repeat (keys that hold names -- 名, sounds, projectile names -- don't count). List entries count for the
+/// list's key (DamageKind).
+pub fn db_choices(cache: &Path) -> &'static BTreeMap<String, Vec<(String, usize)>> {
+    use std::collections::HashMap;
+    use std::sync::OnceLock;
+    static MEMO: OnceLock<BTreeMap<String, Vec<(String, usize)>>> = OnceLock::new();
+    MEMO.get_or_init(|| {
+        fn walk(v: &Value, key: &str, out: &mut HashMap<String, HashMap<String, usize>>) {
+            match v {
+                Value::Object(o) => o.iter().filter(|(k, _)| !k.starts_with("[コメント]")).for_each(|(k, x)| walk(x, k, out)),
+                Value::Array(a) => a.iter().for_each(|x| walk(x, key, out)),
+                Value::String(s) => {
+                    let t = s.trim();
+                    if t.is_empty() || t.parse::<f64>().is_ok() || t.eq_ignore_ascii_case("true") || t.eq_ignore_ascii_case("false") || t.len() > 60 || t.contains('/') {
+                        return;
+                    }
+                    *out.entry(key.to_string()).or_default().entry(s.clone()).or_default() += 1;
+                }
+                _ => {}
+            }
+        }
+        let mut all: HashMap<String, HashMap<String, usize>> = HashMap::new();
+        for d in std::fs::read_dir(cache).into_iter().flatten().flatten() {
+            let db = d.path().join("db");
+            if !d.file_name().to_string_lossy().starts_with("Pl") || !db.is_dir() {
+                continue;
+            }
+            for f in crate::import::find_files(&db, ".json") {
+                walk(&crate::data::read_db(&f), "", &mut all);
+            }
+        }
+        all.into_iter()
+            .filter(|(k, vals)| {
+                let total: usize = vals.values().sum();
+                !k.is_empty() && !k.contains('名') && !k.contains("パラメータ") && (2..=80).contains(&vals.len()) && total >= vals.len() * 3
+            })
+            .map(|(k, vals)| {
+                let mut v: Vec<(String, usize)> = vals.into_iter().collect();
+                v.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
+                (k, v)
+            })
+            .collect()
+    })
+}
+
+/// what a known enum value does, where we know it (key, value, meaning)
+/// what a known enum value does, where we know it (key, value, meaning): from the reaction anims the sim and the
+/// measured recordings use; others have no hint rather than a guess
+pub const ENUM_HINTS: &[(&str, &str, &str)] = &[
+    ("DamageType", "Weak", "flinch (dm000 front weak)"),
+    ("DamageType", "Strong", "knocked back (dm001); blown off if launched"),
+    ("DamageType", "StrongBound", "knocks down: blown down, bounces off the ground (dm022)"),
+    ("DamageType", "Straight", "blown straight back (dm020)"),
+    ("DamageType", "NoAction", "no hit reaction"),
+    ("DamageType", "Grab", "a grab"),
+];
+
+pub fn enum_hint(key: &str, val: &str) -> Option<&'static str> {
+    ENUM_HINTS.iter().find(|(k, v, _)| *k == key && *v == val).map(|x| x.2)
 }

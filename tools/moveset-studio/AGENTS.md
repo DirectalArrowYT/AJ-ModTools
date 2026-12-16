@@ -53,6 +53,13 @@ $MS --show Pl02 Melee 1 $P                 # that move: notifies with #index and
 $MS --set  $P Character/Player/Pl02/Attack/Melee/AttackParam.json 'Melee_Ground_1.コリジョン[0].半径' 60
 $MS --time $P Pl02 Melee 1 '#1' f5 f10     # notify #1 (ANS_AttackMelee) open frames 5-10; seconds work too
 $MS --remove $P Pl02 Melee 1 at001_Attack1_1:3   # drop a clip's effect from this move only (--restore undoes)
+$MS --notify-classes Cancel                # notify classes you can add (from every cached fighter), with params
+$MS --add-notify $P Pl02 Melee 0 ANS_AttackCancelFlag f5 f15 'CancelParam[0].Command=Dash' \
+     'CancelParam[0].CancelPattern=HitCancel' 'CancelParam[1].Command=Unique1'   # new cancel window (+1)
+$MS --add-notify $P Pl02 Melee 0 AN_PlayEffect_Niagara f6 - NiagaraTemplate=/Game/Effect/Pl02/Effect/NS_x  # instant
+$MS --add-notify $P Pl02 Melee 0 at000_Attack1_0:1 f10 - SoundName=SeBattle_Footstep   # copy a clip's notify
+$MS --add-notify $P Pl02 Melee 0 '#1' f13 -    # copy this move's notify #1; then --time/--remove/--notify-set '+N'
+$MS --notify-set $P Pl02 Melee 0 +1 'CancelParam[0].CancelPattern' NotBlockedCancel
 $MS --changes $P                           # everything the project changes
 $MS --export $P                            # -> $P/out/zzz_<Name>loose_P.pak (DB) and zzz_<Name>_P.utoc/.ucas/.pak (montages)
 $MS --revert $P all                        # or: <file> <path>   or: time <montage> <notify#>   or: add <N>
@@ -97,6 +104,20 @@ $MS --sim-check Pl02                            # replay the AJBot recordings (c
   advantages. `--sim-check` replays the `adv ...` recordings and prints attacker free, dummy free and advantage
   errors (DESIGN.md 9d phase 4).
 
+- **Play** tab (GUI, third timeline tab): the training stage played live, pad first (gilrs) or keyboard. Pad: X
+  Attack, Y Quirk 1, B Quirk 2, RB/RT Guard, stick up = Up, stick/d-pad left-right walk; keyboard J/K/L, Shift, W,
+  A/D. Up + a button and Guard + a button give the move list's moves (Up + Quirk 1 = ExUnique1, Guard + Quirk 2 =
+  PlusUltra1, ...). Each move runs the same Lua sim in real time (60 fps) vs the dummy; presses of the move's button
+  feed its combo, another move's press inside an open AttackCancelFlag window that names it (and whose pattern the
+  hits allow) cancels into it, and any press after the move starts the next. Panel edits apply on the next move.
+  A parity line on the tab (`$MS --parity <PlNN>`) gives the sim's error against that fighter's AJBot recordings
+  (held out / fitted), or says there are none.
+  Unmeasured: walk speed; the dummy resets each move (standing at the gap the last move left); no jump, dash or
+  guard. Tests: `MS_AUTOSHOT_PLAY="J@10-12,WJ@40-42"` (keys J K L W S(hift) A D, session frames),
+  `MS_AUTOSHOT_PLAY_END=<frame>` (shot then; prints each move started and each press's cancel windows).
+- Enum-like DB values (DamageType, DamageKind, ヒットエフェクト種類, ...) are dropdowns of every value the cached
+  fighters' DBs use (most used first, with a hint where the reaction is known), plus a field to type any other value.
+  `$MS --choices [<key>]` lists them.
 - Inputs: `--air`, `--no-press` (pressed once) or `--press 1,12,20` (pressed on those frames; default: mashed every
   frame), `--hold N` (button held N frames), `--hit` / `--block` (what the script's hit checks answer when there is
   no `--dummy`), `--rising`, `--dist cm` (opponent straight ahead, static; default 200), `--frames N` (cap, default 600).
@@ -146,6 +167,19 @@ $MS --sim-check Pl02                            # replay the AJBot recordings (c
   are the grabbed opponent's reactions; others (e.g. `AttackGuardCancel`) the game resolves natively, no preview.
 - Export checks every DB change against vanilla, reads the pak back, converts the montage container back and
   compares every value. A non-zero exit code means it failed; the message says why.
+
+### Added notifies (`notifies.txt`)
+
+- A new notify is a copy of a donor: a class name picks the simplest one of that class (this fighter's first),
+  `#N` this move's notify, `<anim>:N` any montage or clip's notify. Params are the donor's values with yours on top
+  (`A.B[0].C=v`; enums take the short name; an index one past the end adds a list entry). A sound's NotifyName
+  follows its SoundName. Struct/vector values need a field path (`Offset.X=10`).
+- GUI: the timeline's **+ Notify** menu adds at the playhead (cancel window, hit window, effect, sound, other
+  classes). Added notifies show in green "added by this project" with **Duplicate**/**Remove**, drag-retime like any
+  notify, and a value editor (enum combos, "+ entry", back to the donor's values). Ctrl+D duplicates the selected
+  notify. The training stage and the right panel's "Cancels into" read added cancel windows.
+- Export appends an export + Notifies entry to the montage (class/template/asset imports copied over) and reads the
+  container back. Tests: `MS_AUTOSHOT_ADD="<class>|..."`, `MS_AUTOSHOT_NOTIFY=+N` selects added notify N.
 
 ### Effects
 

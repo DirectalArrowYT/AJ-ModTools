@@ -339,6 +339,10 @@ pub fn export(p: &Project, fm: &crate::import::Fmcli, z: &ZenTools, cache: &Path
     for t in &p.timing {
         by.entry(t.montage.as_str()).or_default().entry(t.clip.as_str()).or_default().push(t);
     }
+    // montages with added notifies
+    for n in &p.notifies {
+        by.entry(n.montage.as_str()).or_default().entry("").or_default();
+    }
     // moves that play an effect copy: their montage (or clip copy) is repointed below
     for c in &p.fx_copies {
         by.entry(c.montage.as_str()).or_default().entry(c.clip.as_str()).or_default();
@@ -364,6 +368,20 @@ pub fn export(p: &Project, fm: &crate::import::Fmcli, z: &ZenTools, cache: &Path
         for (clip, edits) in assets {
             if clip.is_empty() {
                 apply(&mut mj, edits).with_context(|| short.to_string())?;
+                for nn in p.notifies.iter().filter(|n| n.montage == *m) {
+                    let ds = nn.donor.rsplit('/').next().unwrap_or(&nn.donor);
+                    let dj = tojson(z, &legacy(z, cache, cs, &nn.donor)?, &work.join(format!("{ds}.donor.json")))?;
+                    insert_notify(&mut mj, &dj, nn).with_context(|| format!("{short}: add {} (copy of {ds} #{})", nn.name, nn.donor_idx))?;
+                    let pr: Vec<String> = nn.params.iter().map(|(k, v)| format!("{k}={v}")).collect();
+                    report.push_str(&format!(
+                        "{short}  + {} {:.4}+{:.4} (copy of {ds} #{}){}\n",
+                        nn.name,
+                        nn.t,
+                        nn.dur,
+                        nn.donor_idx,
+                        if pr.is_empty() { String::new() } else { format!(" {}", pr.join(" ")) }
+                    ));
+                }
                 for c in copies_in(m, clip) {
                     repoint(&mut mj, &c.from, &c.path).with_context(|| format!("{short}: plays {}", c.from))?;
                     report.push_str(&format!("{short}: plays {} instead of {}\n", c.path, c.from));
@@ -477,5 +495,274 @@ fn link_or_copy(src: &Path, dst: &Path) -> Result<()> {
         return Ok(());
     }
     std::fs::copy(src, dst).with_context(|| format!("copy {}", src.display()))?;
+    Ok(())
+}
+
+/// the donor's import `i` (< 0) in `j`: found by class, name and outer, else appended with its outers
+fn import_into(j: &mut Value, donor: &Value, i: i64) -> Result<i64> {
+    if i >= 0 {
+        return Ok(0);
+    }
+    let di = donor["Imports"].get((-i - 1) as usize).cloned().with_context(|| format!("donor import {i} missing"))?;
+    let outer = import_into(j, donor, di["OuterIndex"].as_i64().unwrap_or(0))?;
+    let imports = j["Imports"].as_array_mut().context("no Imports")?;
+    let same = |x: &Value| x["ClassPackage"] == di["ClassPackage"] && x["ClassName"] == di["ClassName"] && x["ObjectName"] == di["ObjectName"] && x["OuterIndex"].as_i64() == Some(outer);
+    if let Some(p) = imports.iter().position(same) {
+        return Ok(-(p as i64) - 1);
+    }
+    let mut n = di.clone();
+    n["OuterIndex"] = serde_json::json!(outer);
+    imports.push(n);
+    let at = -(imports.len() as i64);
+    for k in ["ClassPackage", "ClassName", "ObjectName"] {
+        if let Some(s) = di[k].as_str() {
+            add_name(j, s);
+        }
+    }
+    Ok(at)
+}
+
+/// a /Game object import (package + object of `class` from `class_package`) in `j`
+fn object_import(j: &mut Value, pkg: &str, class_package: &str, class: &str) -> Result<i64> {
+    let name = pkg.rsplit('/').next().unwrap_or(pkg);
+    let imports = j["Imports"].as_array().context("no Imports")?;
+    let find = |imports: &Vec<Value>, cp: &str, c: &str, o: &str, outer: i64| {
+        imports.iter().position(|x| x["ClassPackage"] == cp && x["ClassName"] == c && x["ObjectName"] == o && x["OuterIndex"].as_i64() == Some(outer))
+    };
+    let tmpl = imports.iter().find(|x| x["ClassName"] == "Package").cloned().context("no package import to copy")?;
+    let pi = match find(imports, "/Script/CoreUObject", "Package", pkg, 0) {
+        Some(p) => -(p as i64) - 1,
+        None => {
+            let mut n = tmpl.clone();
+            n["ObjectName"] = Value::String(pkg.into());
+            n["OuterIndex"] = serde_json::json!(0);
+            n["ClassPackage"] = Value::String("/Script/CoreUObject".into());
+            n["ClassName"] = Value::String("Package".into());
+            j["Imports"].as_array_mut().unwrap().push(n);
+            add_name(j, pkg);
+            -(j["Imports"].as_array().unwrap().len() as i64)
+        }
+    };
+    let imports = j["Imports"].as_array().unwrap();
+    if let Some(p) = find(imports, class_package, class, name, pi) {
+        return Ok(-(p as i64) - 1);
+    }
+    let mut n = tmpl;
+    n["ObjectName"] = Value::String(name.into());
+    n["OuterIndex"] = serde_json::json!(pi);
+    n["ClassPackage"] = Value::String(class_package.into());
+    n["ClassName"] = Value::String(class.into());
+    j["Imports"].as_array_mut().unwrap().push(n);
+    for s in [name, class_package, class] {
+        add_name(j, s);
+    }
+    Ok(-(j["Imports"].as_array().unwrap().len() as i64))
+}
+
+/// every string in `v` that the donor's NameMap has goes into `j`'s; object references (ObjectPropertyData) are
+/// remapped: imports through `import_into`, exports to `self_export` (the montage)
+fn carry(j: &mut Value, donor: &Value, names: &std::collections::HashSet<String>, v: &mut Value, montage_export: i64) -> Result<()> {
+    match v {
+        Value::Object(o) => {
+            let is_obj = o.get("$type").and_then(|t| t.as_str()).is_some_and(|t| t.starts_with("UAssetAPI.PropertyTypes.Objects.ObjectPropertyData"));
+            if is_obj {
+                if let Some(i) = o.get("Value").and_then(|x| x.as_i64()) {
+                    let n = if i < 0 { import_into(j, donor, i)? } else if i > 0 { montage_export } else { 0 };
+                    o.insert("Value".into(), serde_json::json!(n));
+                }
+            }
+            for (_, x) in o.iter_mut() {
+                carry(j, donor, names, x, montage_export)?;
+            }
+        }
+        Value::Array(a) => {
+            for x in a {
+                carry(j, donor, names, x, montage_export)?;
+            }
+        }
+        Value::String(s) => {
+            if names.contains(s.as_str()) {
+                add_name(j, s);
+            }
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+/// the property at `path` (`A[0].B` style) in a UAssetAPI property list
+fn prop_path<'a>(mut list: &'a mut Value, path: &[crate::project::Seg]) -> Result<&'a mut Value> {
+    use crate::project::Seg;
+    let mut it = path.iter().peekable();
+    let mut cur: Option<&'a mut Value> = None;
+    while let Some(s) = it.next() {
+        let p = match s {
+            Seg::Key(k) => prop_mut(list, k).with_context(|| format!("the copied notify does not set {k} (copy one that does)"))?,
+            Seg::Idx(_) => bail!("index without a property"),
+        };
+        let mut p = p;
+        while let Some(Seg::Idx(i)) = it.peek() {
+            let i = *i;
+            it.next();
+            let a = p["Value"].as_array_mut().context("not a list")?;
+            if i == a.len() && i > 0 {
+                let last = a[i - 1].clone();
+                a.push(last);
+            }
+            p = a.get_mut(i).with_context(|| format!("no entry [{i}]"))?;
+        }
+        if it.peek().is_none() {
+            cur = Some(p);
+            break;
+        }
+        list = &mut p["Value"];
+    }
+    cur.context("empty path")
+}
+
+/// set one notify parameter on a UAssetAPI property (by its type)
+fn set_param(j: &mut Value, data: &mut Value, path: &str, val: &str) -> Result<()> {
+    let segs = crate::project::parse_path(path);
+    let p = prop_path(data, &segs).with_context(|| path.to_string())?;
+    let ty = p["$type"].as_str().unwrap_or("").to_string();
+    let short = ty.split(',').next().unwrap_or("").rsplit('.').next().unwrap_or("").to_string();
+    match short.as_str() {
+        "FloatPropertyData" | "DoublePropertyData" => p["Value"] = fl(val.parse::<f64>().with_context(|| format!("{path}: not a number"))?),
+        "IntPropertyData" | "Int8PropertyData" | "Int16PropertyData" | "Int64PropertyData" | "UInt32PropertyData" => {
+            p["Value"] = serde_json::json!(val.parse::<i64>().with_context(|| format!("{path}: not a whole number"))?)
+        }
+        "BoolPropertyData" => p["Value"] = Value::Bool(matches!(val.to_lowercase().as_str(), "true" | "1" | "yes")),
+        "EnumPropertyData" => {
+            let e = p["EnumType"].as_str().unwrap_or("").to_string();
+            let v = if val.contains("::") { val.to_string() } else { format!("{e}::{val}") };
+            add_name(j, &v);
+            p["Value"] = Value::String(v);
+        }
+        "BytePropertyData" => {
+            let e = p["EnumType"].as_str().unwrap_or("").to_string();
+            let v = if val.contains("::") { val.to_string() } else { format!("{e}::{val}") };
+            add_name(j, &v);
+            p["EnumValue"] = Value::String(v);
+        }
+        "NamePropertyData" | "StrPropertyData" => {
+            add_name(j, val);
+            p["Value"] = Value::String(val.into());
+        }
+        "ObjectPropertyData" => {
+            // a /Game asset of the same class as the one the donor names
+            let cur = p["Value"].as_i64().unwrap_or(0);
+            let ci = j["Imports"].get((-cur - 1).max(0) as usize).cloned().filter(|_| cur < 0).with_context(|| format!("{path}: the copied notify names no asset here"))?;
+            let pkg = val.split('.').next().unwrap_or(val);
+            if !pkg.starts_with("/Game/") {
+                bail!("{path}: give a /Game/... path");
+            }
+            p["Value"] = serde_json::json!(object_import(j, pkg, ci["ClassPackage"].as_str().unwrap_or(""), ci["ClassName"].as_str().unwrap_or(""))?);
+        }
+        "VectorPropertyData" | "StructPropertyData" => bail!("{path}: set its fields (e.g. {path}.X)"),
+        _ => bail!("{path}: {short} values can't be set yet"),
+    }
+    Ok(())
+}
+
+/// append notify `nn` to the montage `j`: a copy of the donor asset's notify object (its class and template imported
+/// when the montage lacks them) and a Notifies entry linked at nn.t
+fn insert_notify(j: &mut Value, donor: &Value, nn: &crate::project::NewNotify) -> Result<()> {
+    let names: std::collections::HashSet<String> = donor["NameMap"].as_array().into_iter().flatten().filter_map(|v| v.as_str().map(String::from)).collect();
+    // donor entry and its notify object
+    let mut dj = donor.clone();
+    let dd = montage_props(&mut dj)?;
+    let dentry = prop(dd, "Notifies")
+        .and_then(|p| p["Value"].as_array())
+        .and_then(|a| a.get(nn.donor_idx))
+        .cloned()
+        .with_context(|| format!("{}: no notify #{}", nn.donor, nn.donor_idx))?;
+    let r = |k: &str| prop(&dentry["Value"], k).and_then(|p| p["Value"].as_i64()).unwrap_or(0);
+    let (state, ei) = if r("NotifyStateClass") > 0 { (true, r("NotifyStateClass")) } else { (false, r("Notify")) };
+    if ei <= 0 {
+        bail!("{} #{}: the notify has no object to copy", nn.donor, nn.donor_idx);
+    }
+    let dexp = donor["Exports"].get((ei - 1) as usize).cloned().context("donor notify object missing")?;
+    let mexp = j["Exports"]
+        .as_array()
+        .context("no Exports")?
+        .iter()
+        .position(|e| prop(&e["Data"], "Notifies").is_some() || prop(&e["Data"], "SlotAnimTracks").is_some())
+        .context("no montage export")? as i64
+        + 1;
+    // the copy of the object
+    let mut e = dexp.clone();
+    let class = import_into(j, donor, dexp["ClassIndex"].as_i64().unwrap_or(0))?;
+    let tmpl = import_into(j, donor, dexp["TemplateIndex"].as_i64().unwrap_or(0))?;
+    let cname = j["Imports"][(-class - 1) as usize]["ObjectName"].as_str().unwrap_or("Notify").to_string();
+    let taken: Vec<String> = j["Exports"].as_array().unwrap().iter().filter_map(|x| x["ObjectName"].as_str().map(String::from)).collect();
+    let oname = (0..).map(|n| format!("{cname}_{n}")).find(|n| !taken.contains(n)).unwrap();
+    add_name(j, &oname);
+    e["ObjectName"] = Value::String(oname);
+    e["OuterIndex"] = serde_json::json!(mexp);
+    e["ClassIndex"] = serde_json::json!(class);
+    e["TemplateIndex"] = serde_json::json!(tmpl);
+    e["SuperIndex"] = serde_json::json!(0);
+    let mut data = e["Data"].take();
+    carry(j, donor, &names, &mut data, mexp)?;
+    for (k, v) in &nn.params {
+        set_param(j, &mut data, k, v).with_context(|| format!("{}: {k}={v}", nn.name))?;
+    }
+    e["Data"] = data;
+    let mut dep = |k: &str, j: &mut Value, e: &mut Value| -> Result<()> {
+        let mut out = Vec::new();
+        for d in dexp[k].as_array().into_iter().flatten().filter_map(|x| x.as_i64()) {
+            out.push(if d < 0 { import_into(j, donor, d)? } else { mexp });
+        }
+        e[k] = serde_json::json!(out);
+        Ok(())
+    };
+    for k in ["SerializationBeforeSerializationDependencies", "CreateBeforeSerializationDependencies", "SerializationBeforeCreateDependencies", "CreateBeforeCreateDependencies"] {
+        dep(k, j, &mut e)?;
+    }
+    let ex = j["Exports"].as_array_mut().unwrap();
+    ex.push(e);
+    let new = ex.len() as i64;
+    if let Some(l) = ex[(mexp - 1) as usize]["CreateBeforeSerializationDependencies"].as_array_mut() {
+        l.push(serde_json::json!(new));
+    }
+    if let Some(d) = j["DependsMap"].as_array_mut() {
+        d.push(serde_json::json!([]));
+    }
+    if let Some(g) = j["Generations"].get_mut(0) {
+        g["ExportCount"] = serde_json::json!(new);
+    }
+    // the Notifies entry: one of the montage's own of the same kind (instant / state) as the template, so the links
+    // point at this montage
+    let d = montage_props(j)?;
+    let segs = segments(d);
+    let list = prop_mut(d, "Notifies").and_then(|p| p["Value"].as_array_mut()).context("montage has no Notifies")?;
+    let is_state = |n: &Value| prop(&n["Value"], "NotifyStateClass").and_then(|p| p["Value"].as_i64()).unwrap_or(0) > 0;
+    let mut entry = list.iter().find(|n| is_state(n) == state).or(list.first()).cloned().unwrap_or(dentry.clone());
+    {
+        let p = &mut entry["Value"];
+        set(p, "NotifyName", Value::String(nn.name.clone()));
+        set(p, "Notify", serde_json::json!(if state { 0 } else { new }));
+        set(p, "NotifyStateClass", serde_json::json!(if state { new } else { 0 }));
+        for k in ["NotifyTriggerChance", "TrackIndex", "MontageTickType"] {
+            if let (Some(v), Some(_)) = (prop(&dentry["Value"], k).cloned(), prop(p, k)) {
+                if let Some(x) = prop_mut(p, k) {
+                    *x = v;
+                }
+            }
+        }
+        let dur = if state { nn.dur.max(1.0 / 240.0) as f64 } else { 0.0 };
+        set(p, "LinkedMontage", serde_json::json!(mexp));
+        link(p, &segs, nn.t as f64);
+        set(p, "Duration", fl(dur));
+        if let Some(el) = prop_mut(p, "EndLink") {
+            if state {
+                set(&mut el["Value"], "LinkedMontage", serde_json::json!(mexp));
+                link(&mut el["Value"], &segs, nn.t as f64 + dur);
+            }
+        }
+    }
+    add_name(j, &nn.name);
+    let d = montage_props(j)?;
+    prop_mut(d, "Notifies").and_then(|p| p["Value"].as_array_mut()).unwrap().push(entry);
     Ok(())
 }
