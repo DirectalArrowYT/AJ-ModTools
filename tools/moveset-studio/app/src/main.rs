@@ -661,7 +661,7 @@ fn quick_values(
             let r = if edited { ui.colored_label(Color32::from_rgb(255, 200, 60), lane) } else { ui.label(lane) };
             r.on_hover_text(format!("{tip}\n{}", n.name));
             if n.removed {
-                ui.label(egui::RichText::new("removed").weak());
+                ui.label(egui::RichText::new(if n.cut { "outside the trim" } else { "removed" }).weak());
                 ui.label("");
                 ui.label("");
                 ui.end_row();
@@ -1325,6 +1325,8 @@ impl App {
         if nn.dur > 0.0 {
             nn.dur = nn.dur.min(len - nn.t).max(1.0 / 60.0);
         }
+        // stored in untrimmed montage seconds
+        nn.t += mv.montage.trim_from();
         self.project.notifies.push(nn);
         let k = self.project.notifies.len() - 1;
         self.apply_timing();
@@ -1356,12 +1358,13 @@ impl App {
     fn retime(&mut self, i: usize, t: f32, dur: f32) {
         let Some(mv) = self.mv.as_ref() else { return };
         if let Some(k) = mv.notifies.get(i).and_then(|n| n.added) {
-            let len = mv.montage.length;
+            let (len, off) = (mv.montage.length, mv.montage.trim_from());
             if let Some(a) = self.project.notifies.get_mut(k) {
-                a.t = t.clamp(0.0, len);
+                let t = t.clamp(0.0, len);
                 if a.dur > 0.0 {
-                    a.dur = dur.clamp(1.0 / 240.0, (len - a.t).max(1.0 / 240.0));
+                    a.dur = dur.clamp(1.0 / 240.0, (len - t).max(1.0 / 240.0));
                 }
+                a.t = t + off;
             }
             self.apply_timing();
             self.dirty = true;
@@ -1371,6 +1374,54 @@ impl App {
         self.project.set_timing(e);
         self.apply_timing();
         self.dirty = true;
+    }
+
+    /// trim the open move: its start (Some(true)) or end (Some(false)) at the playhead, or play it whole again (None)
+    fn trim_here(&mut self, start: Option<bool>) {
+        let Some(mv) = self.mv.as_ref() else { return };
+        let path = mv.montage.path.clone();
+        let (from, to) = mv.montage.trim.unwrap_or((0.0, mv.montage.length));
+        let at = mv.montage.snap(self.t) + from;
+        let new = match start {
+            Some(true) => Some((at, to)),
+            Some(false) => Some((from, at)),
+            None => None,
+        };
+        if let Some((a, b)) = new {
+            if b - a < 1.0 / data::FPS {
+                self.status = "trim: leave at least one frame (move the playhead)".into();
+                return;
+            }
+        }
+        // whole again: a trim back at the full montage is no trim
+        let full = mv.montage.untrimmed_length();
+        let new = new.filter(|(a, b)| *a > 1e-4 || *b < full - 1e-4);
+        if let Err(e) = self.project.set_trim(&path, new) {
+            self.status = format!("trim: {e:#}");
+            return;
+        }
+        // keep the playhead on the same pose
+        self.t = match start {
+            Some(true) => 0.0,
+            Some(false) => self.t,
+            None => self.t + from,
+        };
+        self.apply_timing();
+        self.sim_dirty = true;
+        if let Some(mv) = self.mv.as_ref() {
+            let mo = &mv.montage;
+            let cut = mv.notifies.iter().filter(|n| n.cut).count();
+            self.status = match mo.trim {
+                Some((a, b)) => format!(
+                    "trimmed to {a:.3}s-{b:.3}s of {:.3}s: {:.0} frames{}",
+                    mo.untrimmed_length(),
+                    mo.frame(mo.length) - 1.0,
+                    if cut > 0 { format!(", {cut} notify(s) outside it don't play") } else { String::new() }
+                ),
+                None => format!("whole move: {:.0} frames", mo.frame(mo.length) - 1.0),
+            };
+            self.t = self.t.clamp(0.0, mo.length);
+        }
     }
 
     /// remove notify `i` from the open move (or bring it back)
@@ -1660,7 +1711,9 @@ impl App {
                 if let Some(n) = m.notifies.get(i) {
                     ui.strong(&n.name);
                     let src = if n.clip.is_empty() { "montage".to_string() } else { format!("clip {}", n.clip) };
-                    if n.removed {
+                    if n.cut {
+                        ui.colored_label(Color32::from_rgb(230, 120, 90), "outside the trim: doesn't play (Trim > Play whole move to reach it)");
+                    } else if n.removed {
                         ui.colored_label(Color32::from_rgb(230, 120, 90), "removed by this project");
                     }
                     ui.label(format!(
@@ -1717,7 +1770,8 @@ impl App {
                     }
                     if n.idx.is_some() {
                         ui.horizontal(|ui| {
-                            if n.removed {
+                            if n.cut {
+                            } else if n.removed {
                                 if ui.button("Restore").clicked() {
                                     remove_set = Some((i, false));
                                 }
@@ -2123,6 +2177,9 @@ impl App {
             ui.menu_button("+ Notify", |ui| {
                 ui.label(egui::RichText::new("adds at the playhead; drag it, then set its values on the right").small().weak());
                 let cat = catalog(&self.fm.cache);
+                if cat.is_empty() {
+                    ui.label(egui::RichText::new("no notifies to copy yet: they come from the fighters' cached montages (open a fighter first)").small());
+                }
                 for (name, what) in ADD_FIRST {
                     if let Some(d) = plainest(cat, name, &self.pl) {
                         if ui.button(format!("{what}  ({name})")).clicked() {
@@ -2146,6 +2203,31 @@ impl App {
                     });
                 });
             });
+            let trimmed = mo.trim;
+            let mut trim: Option<Option<bool>> = None;
+            let trim_label = if trimmed.is_some() { "Trim (on)" } else { "Trim" };
+            ui.menu_button(trim_label, |ui| {
+                ui.label(egui::RichText::new("cut the move's animation; notifies outside the cut don't play").small().weak());
+                if ui.button("Start at playhead").clicked() {
+                    trim = Some(Some(true));
+                    ui.close();
+                }
+                if ui.button("End at playhead").clicked() {
+                    trim = Some(Some(false));
+                    ui.close();
+                }
+                if let Some((a, b)) = trimmed {
+                    ui.separator();
+                    ui.label(egui::RichText::new(format!("plays {a:.3}s to {b:.3}s of the montage")).small());
+                    if ui.button("Play whole move").clicked() {
+                        trim = Some(None);
+                        ui.close();
+                    }
+                }
+            });
+            if let Some(t) = trim {
+                self.trim_here(t);
+            }
             if let (Some(d), Some(m)) = (pick, self.mv.as_ref()) {
                 let nn = project::NewNotify {
                     montage: m.montage.path.clone(),
@@ -2305,7 +2387,9 @@ impl App {
             }
             if let Some((i, _)) = hover {
                 let n = &m.notifies[i];
-                let tip = if n.removed {
+                let tip = if n.cut {
+                    "\noutside the trim: doesn't play"
+                } else if n.removed {
                     "\nremoved by this project: select it and press Restore"
                 } else {
                     "\ndrag to move, drag an edge to resize (Alt: no frame snap), Delete removes it"
@@ -3429,15 +3513,27 @@ pub fn simple_lane(name: &str) -> Option<(u8, &'static str)> {
     })
 }
 
-/// the project's timing edits on a loaded move: retimes and removals, montage and clip notifies
-fn apply_timing(p: &project::Project, m: &mut Move) {
+/// the project's timing edits on a loaded move: retimes and removals, montage and clip notifies, then its trim
+pub(crate) fn apply_timing(p: &project::Project, m: &mut Move) {
+    apply_timing_trim(p, m, true)
+}
+
+/// apply_timing; `trim` false leaves the montage untrimmed (times as the game's asset has them)
+pub(crate) fn apply_timing_trim(p: &project::Project, m: &mut Move, trim: bool) {
+    m.montage.untrim();
+    for (c, s) in m.clips.iter_mut().zip(&m.montage.segments) {
+        c.seg = s.clone();
+    }
     let segs = m.montage.segments.clone();
     let path = m.montage.path.clone();
     for list in [&mut m.notifies, &mut m.montage.notifies] {
         for n in list.iter_mut() {
+            n.v_t = n.o_t;
+            n.v_dur = n.o_dur;
             n.t = n.v_t;
             n.dur = n.v_dur;
             n.removed = false;
+            n.cut = false;
             let Some(idx) = n.idx else { continue };
             let seg = n.seg.and_then(|s| segs.get(s));
             let clip = seg.map(|s| s.clip_path.as_str()).unwrap_or("");
@@ -3476,7 +3572,31 @@ fn apply_timing(p: &project::Project, m: &mut Move) {
                 v_raw: (a.t, a.dur),
                 removed: false,
                 added: Some(k),
+                o_t: a.t,
+                o_dur: a.dur,
+                pre: (a.t, a.dur),
+                cut: false,
             });
+        }
+    }
+    for list in [&mut m.notifies, &mut m.montage.notifies] {
+        for n in list.iter_mut() {
+            n.pre = (n.t, n.dur);
+        }
+    }
+    if let Some((from, to)) = p.trim_of(&path).filter(|_| trim) {
+        let to = to.min(m.montage.length);
+        if to > from {
+            m.montage.trim_to(from, to);
+            let len = m.montage.length;
+            for list in [&mut m.notifies, &mut m.montage.notifies] {
+                for n in list.iter_mut() {
+                    n.trim(from, len);
+                }
+            }
+            for (c, s) in m.clips.iter_mut().zip(&m.montage.segments) {
+                c.seg = s.clone();
+            }
         }
     }
     m.montage.refresh_speeds();
@@ -3564,11 +3684,12 @@ pub(crate) fn run_sim_live(fm: &Fmcli, f: &Fighter, p: &project::Project, attack
     sim::run(&setup, &mut loader)
 }
 
-/// a notify's current timing as its asset stores it (clip seconds for clip notifies)
+/// a notify's current timing as its asset stores it (clip seconds for clip notifies; untrimmed montage seconds)
 fn cur_raw(m: &Move, n: &data::Notify) -> (f32, f32) {
-    match n.seg.and_then(|s| m.montage.segments.get(s)) {
-        Some(s) => (s.clip_time(n.t), n.dur * s.rate.abs()),
-        None => (n.t, n.dur),
+    let (t, dur) = n.pre;
+    match n.seg.and_then(|s| m.montage.untrimmed_segments().get(s)) {
+        Some(s) => (s.clip_time(t), dur * s.rate.abs()),
+        None => (t, dur),
     }
 }
 
@@ -3586,8 +3707,7 @@ fn timing_for(m: &Move, i: usize, to: Option<(f32, f32)>) -> Option<project::Tim
             let t = t.clamp(lo, hi);
             let dur = if n.v_dur > 0.0 || n.dur > 0.0 { dur.clamp(1.0 / 240.0, (hi - t).max(1.0 / 240.0)) } else { 0.0 };
             let mut moved = n.clone();
-            moved.t = t;
-            moved.dur = dur;
+            moved.pre = (t + m.montage.trim_from(), dur);
             cur_raw(m, &moved)
         }
         None => cur_raw(m, n),
@@ -3607,7 +3727,7 @@ fn timing_for(m: &Move, i: usize, to: Option<(f32, f32)>) -> Option<project::Tim
         name: n.name.clone(),
         old: n.v_raw,
         new,
-        removed: n.removed,
+        removed: n.removed && !n.cut,
     })
 }
 
@@ -3676,10 +3796,24 @@ fn color_field(ui: &mut egui::Ui, salt: impl std::hash::Hash, rgb: &mut [f32], h
     ch
 }
 
-/// the notify catalog (data::notify_catalog), read once per run
+/// the notify catalog (data::notify_catalog), read once per run; read again (at most every 2 s) while it's empty, as it
+/// is before any fighter's montages are cached
 pub fn catalog(cache: &std::path::Path) -> &'static [data::Donor] {
     static C: std::sync::OnceLock<Vec<data::Donor>> = std::sync::OnceLock::new();
-    C.get_or_init(|| data::notify_catalog(cache))
+    static LAST: std::sync::Mutex<Option<std::time::Instant>> = std::sync::Mutex::new(None);
+    if let Some(c) = C.get() {
+        return c;
+    }
+    let mut last = LAST.lock().unwrap();
+    if last.is_some_and(|t| t.elapsed().as_secs_f32() < 2.0) {
+        return &[];
+    }
+    *last = Some(std::time::Instant::now());
+    let v = data::notify_catalog(cache);
+    if v.is_empty() {
+        return &[];
+    }
+    C.get_or_init(|| v)
 }
 
 /// a new notify for move `m`, copied from `from`: an id of this move (#N, <clip>:N, +N), a class name (a cached
@@ -3725,10 +3859,17 @@ pub fn donor_for(m: &Move, cache: &std::path::Path, pl: &str, from: &str) -> any
     // this fighter's first, then the plainest (fewest properties: one CancelParam entry, say)
     let mut hits: Vec<&data::Donor> = cat.iter().filter(|d| d.name.to_lowercase() == want).collect();
     hits.sort_by_key(|d| (!d.asset.contains(&format!("/{pl}/")), d.props.to_string().len()));
-    let d = hits
-        .first()
+    if let Some(d) = hits.first() {
+        return Ok(mk(d.asset.clone(), d.idx, &d.name, 0.0, d.dur, &d.props));
+    }
+    // not in the cache's catalog: a montage notify of that class in this move
+    let n = m
+        .notifies
+        .iter()
+        .filter(|n| n.added.is_none() && n.clip.is_empty() && n.name.to_lowercase() == want)
+        .min_by_key(|n| n.props.to_string().len())
         .with_context(|| format!("no notify {from} in this move or the cache (--notify-classes lists them)"))?;
-    Ok(mk(d.asset.clone(), d.idx, &d.name, 0.0, d.dur, &d.props))
+    Ok(mk(m.montage.path.clone(), n.idx.context("no index")?, &n.name, 0.0, n.dur, &n.props))
 }
 
 /// a notify's parameters as (path, value) leaves: `CancelParam[0].Command`, `LocationOffset.X`, `NiagaraTemplate`

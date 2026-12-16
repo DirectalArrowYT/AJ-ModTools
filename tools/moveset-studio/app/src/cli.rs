@@ -33,6 +33,11 @@ moveset-studio --time <project> <PlNN> <Attack> <anim> <id> <start> <end>
                                                   retime a notify; <id> as --show prints it (#N montage notify,
                                                   <clip>:N clip notify); times in seconds, or fN for game frame N
                                                   (one-based, 60 fps after ANS_AnimSpeed, as the timeline shows)
+moveset-studio --trim <project> <PlNN> <Attack> <anim> <from> <to> | off
+                                                  cut the move's animation down to <from>..<to> (times as --time,
+                                                  on the untrimmed move; - for its start / end); notifies outside
+                                                  don't play, the rest shift with it; off plays it whole again.
+                                                  --show/--time/--add-notify then use the trimmed move's times
 moveset-studio --remove <project> <PlNN> <Attack> <anim> <id>
 moveset-studio --restore <project> <PlNN> <Attack> <anim> <id>
                                                   drop a notify from this move, or bring it back
@@ -123,6 +128,7 @@ pub fn run(args: &[String]) -> Option<i32> {
         "--show" if a.len() >= 3 => show(a[0], a[1], a[2], a.get(3).copied()),
         "--set" if a.len() == 4 => set(a[0], a[1], a[2], a[3]),
         "--time" if a.len() == 7 => time(a[0], a[1], a[2], a[3], a[4], a[5], a[6]),
+        "--trim" if a.len() >= 5 => trim(a[0], a[1], a[2], a[3], &a[4..]),
         "--remove" if a.len() == 5 => remove(a[0], a[1], a[2], a[3], a[4], true),
         "--restore" if a.len() == 5 => remove(a[0], a[1], a[2], a[3], a[4], false),
         "--revert" if a.len() >= 2 => revert(a[0], &a[1..]),
@@ -371,6 +377,12 @@ fn show(pl: &str, attack: &str, anim: &str, proj: Option<&str>) -> Result<()> {
     let mo = &m.montage;
     println!("{} anim {ni}: {}  montage {}", a.name, ma.key, mo.path);
     println!("length {:.4}s, {:.0} game frames", mo.length, mo.frame(mo.length) - 1.0);
+    if let Some((from, to)) = mo.trim {
+        println!(
+            "trimmed: plays {from:.4}s to {to:.4}s of the {:.4}s montage (times below are the trimmed move's; --trim ... off undoes)",
+            mo.untrimmed_length()
+        );
+    }
     for (name, t, next) in &mo.sections {
         println!("section {name} at {t:.4}s (f{:.1}) -> {next}", mo.frame(*t));
     }
@@ -382,7 +394,9 @@ fn show(pl: &str, attack: &str, anim: &str, proj: Option<&str>) -> Result<()> {
         } else {
             format!("f{:.1}", mo.frame(n.t))
         };
-        let edited = if n.removed {
+        let edited = if n.cut {
+            "   CUT (outside the trim)".to_string()
+        } else if n.removed {
             "   REMOVED".to_string()
         } else if (n.t - n.v_t).abs() > 1e-6 || (n.dur - n.v_dur).abs() > 1e-6 {
             format!("   (vanilla {:.4}+{:.4}s)", n.v_t, n.v_dur)
@@ -477,6 +491,39 @@ fn open_move(proj: &str, pl: &str, attack: &str, anim: &str) -> Result<(Project,
     Ok((p, m))
 }
 
+/// --trim: the move plays only <from>..<to> of its montage (times on the untrimmed move), or all of it again (off)
+fn trim(proj: &str, pl: &str, attack: &str, anim: &str, range: &[&str]) -> Result<()> {
+    let p = Project::open_or_new(Path::new(proj))?;
+    let (fm, f) = fighter(pl, Some(&p))?;
+    let ai = attack_index(&f, attack)?;
+    let ni: usize = anim.parse().context("<anim> is the index --list prints")?;
+    let mut m = load_move(&fm, &f, ai, ni, &log)?;
+    crate::apply_timing_trim(&p, &mut m, false);
+    let mo = &m.montage;
+    let short = import::slug(&mo.path);
+    if range == ["off"] {
+        p.set_trim(&mo.path, None)?;
+        println!("{short}: plays whole again ({:.4}s, {:.0} frames)", mo.length, mo.frame(mo.length) - 1.0);
+        return Ok(());
+    }
+    let [from, to] = range else { bail!("--trim <project> <PlNN> <Attack> <anim> <from> <to> | off") };
+    let tm = |s: &str, dflt: f32| -> Result<f32> { if s == "-" { Ok(dflt) } else { parse_time(&m, s) } };
+    let (t0, t1) = (tm(from, 0.0)?, tm(to, mo.length)?);
+    if t0 < -1e-4 || t1 > mo.length + 1e-4 || t1 - t0 < 1.0 / 60.0 {
+        bail!("trim inside the montage (0 to {:.4}s, f1 to f{:.0}), end after start", mo.length, mo.frame(mo.length));
+    }
+    let (t0, t1) = (t0.max(0.0), t1.min(mo.length));
+    p.set_trim(&mo.path, Some((t0, t1)))?;
+    let was = format!("{short}: plays {t0:.4}s to {t1:.4}s (f{:.1} to f{:.1}) of {:.4}s", mo.frame(t0), mo.frame(t1), mo.length);
+    crate::apply_timing(&p, &mut m);
+    let cut: Vec<String> = m.notifies.iter().filter(|n| n.cut).map(|n| format!("{} {}", notify_id(n), n.name)).collect();
+    println!("{was}; now {:.4}s, {:.0} frames", m.montage.length, m.montage.frame(m.montage.length) - 1.0);
+    if !cut.is_empty() {
+        println!("outside the trim, so they don't play: {}", cut.join(", "));
+    }
+    Ok(())
+}
+
 fn remove(proj: &str, pl: &str, attack: &str, anim: &str, id: &str, removed: bool) -> Result<()> {
     let (mut p, m) = open_move(proj, pl, attack, anim)?;
     let i = find_notify(&m, id)?;
@@ -534,6 +581,9 @@ fn time(proj: &str, pl: &str, attack: &str, anim: &str, id: &str, start: &str, e
     let (mut p, m) = open_move(proj, pl, attack, anim)?;
     let i = find_notify(&m, id)?;
     let n = &m.notifies[i];
+    if n.cut {
+        bail!("{id} is outside this move's trim; change the trim (--trim) to reach it");
+    }
     if n.removed {
         bail!("{id} is removed in this project; --restore it first");
     }
@@ -568,7 +618,7 @@ fn time(proj: &str, pl: &str, attack: &str, anim: &str, id: &str, start: &str, e
         0.0
     };
     if let Some(k) = n.added {
-        p.notifies[k].t = t0;
+        p.notifies[k].t = t0 + m.montage.trim_from();
         p.notifies[k].dur = dur;
         p.save()?;
         println!("{} {} {}: -> {t0:.4}+{dur:.4}s (f{:.1}-f{:.1})", import::slug(&m.montage.path), notify_id(n), n.name, m.montage.frame(t0), m.montage.frame(t0 + dur));
@@ -667,6 +717,8 @@ fn add_notify(proj: &str, pl: &str, attack: &str, anim: &str, from: &str, start:
         }
         nn.dur = (t1 - t0).min(m.montage.length - nn.t);
     }
+    // stored in untrimmed montage seconds
+    nn.t += m.montage.trim_from();
     for kv in params {
         let (k, v) = kv.split_once('=').with_context(|| format!("{kv}: <param>=<value>"))?;
         crate::check_param(&nn, k)?;

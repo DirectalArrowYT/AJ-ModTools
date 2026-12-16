@@ -60,6 +60,8 @@ $MS --show Pl02 Melee 1 $P                 # that move: notifies with #index and
 $MS --set  $P Character/Player/Pl02/Attack/Melee/AttackParam.json 'Melee_Ground_1.コリジョン[0].半径' 60
 $MS --time $P Pl02 Melee 1 '#1' f5 f10     # notify #1 (ANS_AttackMelee) open frames 5-10; seconds work too
 $MS --remove $P Pl02 Melee 1 at001_Attack1_1:3   # drop a clip's effect from this move only (--restore undoes)
+$MS --trim $P Pl02 Melee 2 f6 f47          # cut the anim to f6-f47 of the untrimmed move (- for start/end; off undoes);
+                                           # --show/--time then use the trimmed move's frames
 $MS --notify-classes Cancel                # notify classes you can add (from every cached fighter), with params
 $MS --add-notify $P Pl02 Melee 0 ANS_AttackCancelFlag f5 f15 'CancelParam[0].Command=Dash' \
      'CancelParam[0].CancelPattern=HitCancel' 'CancelParam[1].Command=Unique1'   # new cancel window (+1)
