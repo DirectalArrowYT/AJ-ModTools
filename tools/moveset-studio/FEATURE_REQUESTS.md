@@ -79,6 +79,16 @@ When an entry is done, move it to **Done** with the commit hash.
 
 ## Done
 
+- [x] Air moves vs the air dummy never hit (Deluxe clone port, 2026-12-16) (branch studio-airsim)
+  Wanted: `--sim Pl174 Melee --air --dummy air` to land Melee_Air_1 (s4: R_hand r50 + COG r50), as it does in game.
+  Missing: 0 hits. The tracking itself stopped near the dummy, but the sim moved an air attacker along the facing
+  line only, at its 300 cm start height, while the air dummy jumps from the ground: the rush after tracking
+  (GetLastSpeedH, then the 1200 cm/s step-in) carried it over the dummy, the capsules never met in height, and the
+  hit frames opened 350 cm past it (the HIT column marks the open hit window, not an overlap).
+  Done: an air move's forward speed is aimed at the dummy's centre (height included) until the step's
+  AN_DisabledHoming, so the capsule contact stops the rush and the hit lands (空中格闘1, 45). Unmeasured: the
+  homing model is a guess (direction only, no turn rate), noted in the sim's output. --sim-check is unchanged.
+
 - [x] Deluxe clone port gaps (Deluxe clone port, 2026-12-16) (branch studio-clone)
   Wanted: port a Deluxe clone (Pl174, a clone of Pl20) on AllMight with `MS_LAYER` = vanilla + zzz_Deluxe_P + the
   clone's mod paks. Nine gaps, most blocking first:

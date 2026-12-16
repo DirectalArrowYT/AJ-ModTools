@@ -384,6 +384,8 @@ struct St {
     live_in: Option<LiveIn>,
     /// tracking speed of the current step (SetAttackSpeedHByDistance)
     track_v: Option<f32>,
+    /// the step's AN_DisabledHoming has fired: an air move stops homing on the dummy
+    homing_off: bool,
     finish: Option<String>,
     events: Vec<String>,
     stubs_now: Vec<String>,
@@ -758,6 +760,7 @@ fn install(api: &Api, setup: &Setup) -> mlua::Result<()> {
         s.attack_count += 1;
         s.track_v = None;
         s.inertia = None;
+        s.homing_off = false;
         let row = s.row();
         s.events.push(format!("step {i} -> {row}"));
         Ok(LV::Nil)
@@ -1155,6 +1158,7 @@ pub fn run(setup: &Setup<'_>, loader: &mut Loader) -> Result<Run> {
         prj_t: 0.0,
         prj_id: 0,
         inertia: None,
+        homing_off: false,
         prj_live: Vec::new(),
     }));
     if setup.opts.dummy.is_some() && setup.hitboxes.is_none() {
@@ -1431,6 +1435,17 @@ pub fn run(setup: &Setup<'_>, loader: &mut Loader) -> Result<Run> {
             }
         }
         let mut d = FWD * vh * DT + Vec3::Z * vz * DT;
+        // an air move homes on the target until its AN_DisabledHoming: its forward speed is aimed at the
+        // dummy's centre in height too, so a rush at another height meets the dummy instead of passing over it
+        if let (false, false, false, Some(dm)) = (s.opts.ground, s.on_ground, s.homing_off, s.dummy.as_ref()) {
+            let to = dm.pos - s.pos;
+            let (dx, dz) = (to.dot(FWD), to.z);
+            if vh > 0.0 && dx > 0.0 && dz.abs() > 1.0 {
+                let l = (dx * dx + dz * dz).sqrt();
+                d = FWD * (vh * DT * dx / l) + Vec3::Z * (vz * DT + vh * DT * dz / l);
+                s.note("an air move's forward speed is aimed at the dummy (centre to centre) until its AN_DisabledHoming (unmeasured)");
+            }
+        }
         let (mt0, (mt1, ov_ended)) = (s.mt, s.next_mt());
         if let Some(m) = s.montage() {
             if let (Some((i0, p0)), Some((i1, p1))) = (m.root_at(mt0), m.root_at(mt1.min(m.montage.length))) {
@@ -1522,6 +1537,7 @@ pub fn run(setup: &Setup<'_>, loader: &mut Loader) -> Result<Run> {
                     "AN_TurnAnimEnd" => s.turn_end = true,
                     "AN_AnimEnd" => s.finished = true,
                     "AN_SetAirialState" => s.on_ground = false,
+                    "AN_DisabledHoming" => s.homing_off = true,
                     "AN_ReserveProjectileGenerate" => fire_prj.push(fr as f32 + at),
                     _ => {}
                 }
