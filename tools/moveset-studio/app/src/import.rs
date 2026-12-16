@@ -169,7 +169,10 @@ pub fn import_fighter(fm: &Fmcli, pl: &str, force: bool, log: &dyn Fn(String)) -
     // a Deluxe clone may ship little or no DB of its own (the game falls back to its base's files, see clone_db)
     if let Err(e) = r {
         if crate::roster::clone_base_of(fm, pl).is_none() {
-            return Err(e);
+            return Err(match crate::roster::clone_fallback_off(fm, pl, "attack DB") {
+                Some(w) => e.context(w),
+                None => e,
+            });
         }
         std::fs::create_dir_all(fm.dir(pl).join("db"))?;
         // marks the export as done, so it isn't retried on every load

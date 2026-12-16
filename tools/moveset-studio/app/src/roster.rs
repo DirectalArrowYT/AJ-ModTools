@@ -136,6 +136,26 @@ pub fn clone_base_of(fm: &Fmcli, pl: &str) -> Option<String> {
     clone_base(crate::modpaks::mods_dir(fm).as_deref(), pl).or_else(|| clone_base(paks_dir(&fm.exe).as_deref(), pl))
 }
 
+/// when `pl` has no attack DB/Lua of its own and no clones.txt was found beside the layer or the game's Paks: the line
+/// saying clone fallback is off (a layer without HeroGame/DeluxeEdition/clones.txt silently loses it otherwise)
+pub fn clone_fallback_off(fm: &Fmcli, pl: &str, what: &str) -> Option<String> {
+    let dirs: Vec<PathBuf> = [crate::modpaks::mods_dir(fm), paks_dir(&fm.exe)]
+        .into_iter()
+        .flatten()
+        .map(|p| match p.ancestors().find(|a| a.ends_with("HeroGame")) {
+            Some(h) => h.join("DeluxeEdition"),
+            None => p.join("HeroGame/DeluxeEdition"),
+        })
+        .collect();
+    if dirs.iter().any(|d| d.join("clones.txt").is_file()) {
+        return None;
+    }
+    let mut at: Vec<String> = dirs.iter().map(|d| format!("{}/", d.display())).collect();
+    at.dedup();
+    let at = if at.is_empty() { "(no layer or game Paks folder)".to_string() } else { at.join(" or ") };
+    Some(format!("{pl} has no {what} of its own and no clones.txt was found at {at}: clone fallback is off"))
+}
+
 /// Selectable fighters, `(PlNN, name)`, cached in <cache>/_game/roster.tsv. `fallback` names fill the gaps.
 pub fn roster(fm: &Fmcli, paks: Option<&Path>, fallback: &BTreeMap<String, String>, force: bool) -> Result<Vec<(String, String)>> {
     let cache = fm.dir(GAME).join("roster.tsv");

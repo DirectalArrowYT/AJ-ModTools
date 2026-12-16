@@ -79,6 +79,14 @@ When an entry is done, move it to **Done** with the commit hash.
 
 ## Done
 
+- [x] Say when clone fallback is off (Deluxe clone port, 2026-12-16) (branch studio-airsim)
+  Wanted: a Deluxe clone (Pl174) read from an MS_LAYER that had no HeroGame/DeluxeEdition/clones.txt.
+  Missing: every clone fallback dropped silently (--list lost anim entries, move names and inputs; --sim said
+  "Initial not in the cache"), which looked like a pak-duplicate bug.
+  Done: a fighter with no Initial script or attack DB of its own, and no clones.txt beside the layer or the game's
+  Paks, prints "<Pl> has no <what> of its own and no clones.txt was found at <dirs>: clone fallback is off"
+  (also on a failed attack DB export).
+
 - [x] Air moves vs the air dummy never hit (Deluxe clone port, 2026-12-16) (branch studio-airsim)
   Wanted: `--sim Pl174 Melee --air --dummy air` to land Melee_Air_1 (s4: R_hand r50 + COG r50), as it does in game.
   Missing: 0 hits. The tracking itself stopped near the dummy, but the sim moved an air attacker along the facing

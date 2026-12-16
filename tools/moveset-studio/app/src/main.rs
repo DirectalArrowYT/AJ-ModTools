@@ -841,6 +841,23 @@ fn load_fighter(fm: &Fmcli, pl: &str, force: bool, base: Option<&Project>, log: 
         }
     }
     let clone_base = roster::clone_base_of(fm, pl).filter(|b| b != pl);
+    if clone_base.is_none() {
+        // a fighter's own Initial script (its battle settings) and attack DB: a Deluxe clone ships neither and
+        // borrows its base's, which needs clones.txt
+        let tail = format!("Player/{pl}/Initial.lua");
+        let no_init = !script_roots.iter().any(|r| import::find_files(r, "Initial.lua").any(|f| f.to_string_lossy().ends_with(&tail)));
+        let db = root.join("db");
+        let no_db = db.join("none.txt").is_file() || !import::find_files(&db, "AttackParam.json").any(|_| true);
+        let what = match (no_db, no_init) {
+            (true, true) => Some("attack DB or Initial script"),
+            (true, false) => Some("attack DB"),
+            (false, true) => Some("Initial script"),
+            _ => None,
+        };
+        if let Some(w) = what.and_then(|w| roster::clone_fallback_off(fm, pl, w)) {
+            log(w);
+        }
+    }
     // a Deluxe clone runs its base's Lua for every script it doesn't ship (ajclone falls back by file name)
     if let Some(cb) = clone_base.clone() {
         log(format!("{pl}: {cb}'s Lua (Deluxe clone base)"));
