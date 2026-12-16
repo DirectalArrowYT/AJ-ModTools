@@ -391,7 +391,35 @@ impl Project {
     }
 
     pub fn change_count(&self) -> usize {
-        self.edits.len() + self.timing.len() + self.notifies.len() + self.adds.len() + self.fx.len() + self.fx_copies.len()
+        self.edits.len() + self.timing.len() + self.notifies.len() + self.adds.len() + self.fx.len() + self.fx_copies.len() + self.lua_files(None).len() + self.montage_ops().len()
+    }
+
+    /// montages.txt (new montages from a clip, anim table rows), see zen::MontageOp
+    pub fn montage_ops(&self) -> Vec<crate::zen::MontageOp> {
+        std::fs::read_to_string(self.dir.join("montages.txt")).map(|t| crate::zen::parse_montage_ops(&t)).unwrap_or_default()
+    }
+
+    pub fn put_montage_op(&self, op: crate::zen::MontageOp) -> Result<()> {
+        let mut ops = self.montage_ops();
+        crate::zen::put_montage_op(&mut ops, op);
+        std::fs::create_dir_all(&self.dir)?;
+        std::fs::write(self.dir.join("montages.txt"), crate::zen::montage_ops_text(&ops))?;
+        Ok(())
+    }
+
+    /// the project's Lua: `<project>/lua/HeroGame/Content/Script/...`, read before the game's and the mods' copies
+    /// by the move list and the sim, and packed into the loose pak on export
+    pub fn lua_dir(&self) -> PathBuf {
+        self.dir.join("lua")
+    }
+
+    /// the project's Lua files (all, or one fighter's: those under Script/Character/Player/<pl>/)
+    pub fn lua_files(&self, pl: Option<&str>) -> Vec<PathBuf> {
+        if self.dir.as_os_str().is_empty() {
+            return Vec::new();
+        }
+        let mine = pl.map(|pl| format!("/Script/Character/Player/{pl}/"));
+        crate::import::find_files(&self.lua_dir(), ".lua").filter(|f| mine.as_ref().is_none_or(|m| f.to_string_lossy().replace('\\', "/").contains(m.as_str()))).collect()
     }
 
     /// record `a` and check it applies on the fighter's DB (`db`: the cached tree, before adds); undone on error
@@ -1068,13 +1096,22 @@ pub fn export(p: &Project, fm: &crate::import::Fmcli, log: &dyn Fn(String)) -> R
             let _ = std::fs::remove_file(f.path());
         }
     }
-    if !p.edits.is_empty() || !p.adds.is_empty() {
+    let luas = p.lua_files(None);
+    if !p.edits.is_empty() || !p.adds.is_empty() || !luas.is_empty() {
         let tools = tools.as_deref().context("AJ-ModTools tools folder not found (set MS_TOOLS)")?;
         let build = p.dir.join("build");
         let _ = std::fs::remove_dir_all(&build);
         std::fs::create_dir_all(&build)?;
-        let mut fighters: Vec<&str> =
-            p.edits.iter().filter_map(|e| fighter_of(&e.file)).chain(p.adds.iter().filter_map(|a| fighter_of(a.target()))).collect();
+        let lua_rels: Vec<String> = luas.iter().filter_map(|f| f.strip_prefix(p.lua_dir()).ok()).map(|r| r.to_string_lossy().replace('\\', "/")).collect();
+        let lua_pl = |r: &String| r.split("/Script/Character/Player/").nth(1).and_then(|t| t.split('/').next()).map(String::from);
+        let lua_fighters: Vec<String> = lua_rels.iter().filter_map(lua_pl).collect();
+        let mut fighters: Vec<&str> = p
+            .edits
+            .iter()
+            .filter_map(|e| fighter_of(&e.file))
+            .chain(p.adds.iter().filter_map(|a| fighter_of(a.target())))
+            .chain(lua_fighters.iter().map(|s| s.as_str()))
+            .collect();
         fighters.sort();
         fighters.dedup();
         if p.edits.iter().any(|e| fighter_of(&e.file).is_none()) || p.adds.iter().any(|a| fighter_of(a.target()).is_none()) {
@@ -1089,7 +1126,8 @@ pub fn export(p: &Project, fm: &crate::import::Fmcli, log: &dyn Fn(String)) -> R
                 above = above.max(m.order());
                 mod_names.push(m.name.clone());
             }
-            let db = staged_db(Some(p), pl, &root.join("db"))?;
+            let _ = &root;
+            let db = staged_db(Some(p), pl, &crate::modpaks::fighter_db(fm, pl, !p.vanilla, &prefix, log))?;
             if p.edits.iter().any(|e| fighter_of(&e.file) == Some(*pl)) {
                 log(format!("dbedit {pl}"));
                 let ef = outd.join(format!("edits_{pl}.txt"));
@@ -1122,6 +1160,13 @@ pub fn export(p: &Project, fm: &crate::import::Fmcli, log: &dyn Fn(String)) -> R
                 report.push_str(&format!("+ {}\n", a.describe()));
             }
         }
+        // the project's Lua, at its game path
+        for (f, r) in luas.iter().zip(&lua_rels) {
+            let to = build.join(r);
+            std::fs::create_dir_all(to.parent().unwrap())?;
+            std::fs::copy(f, &to)?;
+            report.push_str(&format!("+ Lua {}\n", r.rsplit('/').next().unwrap_or(r)));
+        }
         let pak = if mod_names.is_empty() {
             outd.join(format!("{prefix}_P.pak"))
         } else {
@@ -1142,8 +1187,24 @@ pub fn export(p: &Project, fm: &crate::import::Fmcli, log: &dyn Fn(String)) -> R
             Add::Drop { file, path } if path.is_empty() => Some(file.as_str()),
             _ => None,
         }).collect();
-        if p.adds.iter().any(|a| matches!(a, Add::File { .. })) || !dropped.is_empty() {
-            let (mut dbl, from) = crate::modpaks::dblist(fm, &prefix)?;
+        // DB files the dblist doesn't list: new files, and a Deluxe clone's own copy of a file it borrowed from its
+        // base (ajclone only falls back when the clone's file isn't listed, so the edited copy needs its line)
+        let (mut dbl, from) = crate::modpaks::dblist(fm, &prefix)?;
+        let listed: std::collections::HashSet<String> =
+            String::from_utf8_lossy(&std::fs::read(&dbl)?).lines().map(|l| l.trim().replace('\\', "/").to_lowercase()).collect();
+        let unlisted: Vec<String> = crate::import::find_files(&db_dir(&build), ".json")
+            .filter_map(|f| f.strip_prefix(db_dir(&build)).ok().map(|r| r.to_string_lossy().replace('\\', "/")))
+            .filter(|r| !listed.contains(&r.to_lowercase()))
+            .collect();
+        let borrowed: Vec<&String> = unlisted.iter().filter(|r| !p.adds.iter().any(|a| matches!(a, Add::File { new, .. } if new == *r))).collect();
+        if !borrowed.is_empty() {
+            report.push_str(&format!(
+                "\nDB/dblist.txt: {} file(s) the game doesn't list yet get a line (a clone's own copy of its base's file): {}\n",
+                borrowed.len(),
+                borrowed.iter().map(|r| r.as_str()).collect::<Vec<_>>().join(", ")
+            ));
+        }
+        if !unlisted.is_empty() || !dropped.is_empty() {
             if !dropped.is_empty() {
                 // removed files: their lines leave the dblist the pak carries, so the game no longer loads them
                 let raw = std::fs::read(&dbl)?;
@@ -1167,7 +1228,7 @@ pub fn export(p: &Project, fm: &crate::import::Fmcli, log: &dyn Fn(String)) -> R
         report.push_str(&run(python().arg(tools.join("pakbuild/pakbuild.py")).arg("list").arg(&pak))?);
     }
     crate::modpaks::remove_own_containers(&outd, &p.name);
-    if !p.timing.is_empty() || !p.notifies.is_empty() || !p.fx.is_empty() || !p.fx_copies.is_empty() {
+    if !p.timing.is_empty() || !p.notifies.is_empty() || !p.fx.is_empty() || !p.fx_copies.is_empty() || !p.montage_ops().is_empty() {
         let mut z = crate::zen::ZenTools::find(&fm.exe, tools.as_deref())?;
         let cs = match &fm.paks {
             // a hand-made layer (vanilla paks plus a mod's, e.g. Alt AFO's): its packages are the base
@@ -1178,7 +1239,12 @@ pub fn export(p: &Project, fm: &crate::import::Fmcli, log: &dyn Fn(String)) -> R
             _ if p.vanilla => Vec::new(),
             _ => crate::modpaks::containers(fm, Some(&p.name), log),
         };
-        let (_, r) = crate::zen::export(p, fm, &z, &fm.cache, &cs, &name, log)?;
+        // a hand-made layer's own mod containers: the container must load after the ones holding what it edits
+        let floor = match &fm.paks {
+            Some(layer) if fm.layer().as_deref() != Some("paks-installed") => crate::modpaks::layer_containers(fm, &z, layer, Some(&p.name), log),
+            _ => Vec::new(),
+        };
+        let (_, r) = crate::zen::export(p, fm, &z, &fm.cache, &cs, &floor, &name, log)?;
         report.push_str(&r);
     }
     report.push_str("\nInstall: copy everything in out/ named zzz_* into the game's Paks/~mods folder.\n");
@@ -1394,4 +1460,125 @@ pub const ENUM_HINTS: &[(&str, &str, &str)] = &[
 
 pub fn enum_hint(key: &str, val: &str) -> Option<&'static str> {
     ENUM_HINTS.iter().find(|(k, v, _)| *k == key && *v == val).map(|x| x.2)
+}
+
+/// Add combo step N+1 to `ActionAttack<attack>.lua`: a copy of the last `ActionAttack<attack>_<kind>_N` function,
+/// called from step N when the attack button is pressed again (`if NextAttack then ... end`, the way the game's own
+/// steps chain). `row` sets every `InitializeActionAttack(..)` of the new step (default: one past the file's highest,
+/// in order of appearance); `anim` replaces the first string `TrackingProcess` names. Returns the text and a report.
+pub fn lua_new_step(text: &str, attack: &str, kind: &str, row: Option<u32>, anim: Option<&str>) -> Result<(String, String)> {
+    let crlf = text.contains("\r\n");
+    let t = text.replace("\r\n", "\n");
+    let prefix = format!("ActionAttack{attack}_{kind}_");
+    let decl = format!("function {prefix}");
+    let lines: Vec<&str> = t.split('\n').collect();
+    let mut last: Option<(u32, usize)> = None;
+    for (i, l) in lines.iter().enumerate() {
+        let Some(rest) = l.trim_start().strip_prefix(&decl) else { continue };
+        let n: String = rest.chars().take_while(|c| c.is_ascii_digit()).collect();
+        if let Ok(n) = n.parse::<u32>() {
+            if rest[n.to_string().len()..].trim_start().starts_with('(') && last.is_none_or(|(m, _)| n > m) {
+                last = Some((n, i));
+            }
+        }
+    }
+    let (n, start) = last.with_context(|| format!("no {decl}N() in the Lua: it has no {kind} steps to copy"))?;
+    let mut end = (start + 1..lines.len()).find(|&i| lines[i].trim_end() == "end").with_context(|| format!("{prefix}{n}: no closing `end` at the start of a line"))?;
+    let new_name = format!("{prefix}{}", n + 1);
+    let mut report = Vec::new();
+    // step N must watch for the next press inside its wait loop, as the game's steps do
+    let mut owned: Vec<String> = lines.iter().map(|s| s.to_string()).collect();
+    if !owned[start..=end].iter().any(|l| l.contains("NextAttack =")) {
+        let until = (start..=end).rev().find(|&i| owned[i].trim_start().starts_with("until "));
+        let sleep = until.and_then(|u| (start..u).rev().find(|&i| owned[i].contains("Sleep(")));
+        match (until, sleep) {
+            (Some(u), Some(sl)) => {
+                if !owned[u].contains("NextAttack") {
+                    owned[u] = format!("{} or NextAttack", owned[u].trim_end());
+                }
+                let ind: String = owned[sl].chars().take_while(|c| c.is_whitespace()).collect();
+                owned.insert(sl + 1, format!("{ind}NextAttack = Attack.CheckAnimChangeCustomizeCommand(\"Push\")"));
+                end += 1;
+                report.push(format!("{prefix}{n}: its wait loop now checks for the next press (NextAttack), like the game's steps"));
+            }
+            _ => report.push(format!("{prefix}{n} has no repeat ... Sleep ... until loop to check NextAttack in: add the check by hand, or the new step never starts")),
+        }
+    }
+    let lines: Vec<&str> = owned.iter().map(|s| s.as_str()).collect();
+    // rows: the new step's InitializeActionAttack arguments
+    let init = |l: &str| -> Option<(usize, usize, u32)> {
+        let i = l.find("InitializeActionAttack(")? + "InitializeActionAttack(".len();
+        let j = i + l[i..].find(')')?;
+        Some((i, j, l[i..j].trim().parse().ok()?))
+    };
+    let top = lines.iter().filter_map(|l| init(l)).map(|x| x.2).max().unwrap_or(0);
+    let mut next_row = top + 1;
+    let mut rows = Vec::new();
+    let mut anim_done = anim.is_none();
+    let mut block: Vec<String> = Vec::new();
+    for l in &lines[start..=end] {
+        let mut l = l.replacen(&format!("{prefix}{n}("), &format!("{new_name}("), 1);
+        if let Some((i, j, _)) = init(&l) {
+            let r = row.unwrap_or_else(|| {
+                next_row += 1;
+                next_row - 1
+            });
+            rows.push(r);
+            l = format!("{}{r}{}", &l[..i], &l[j..]);
+        }
+        if let (false, Some(a)) = (anim_done, anim) {
+            if let Some(k) = l.find("TrackingProcess(\"") {
+                let s = k + "TrackingProcess(\"".len();
+                if let Some(e) = l[s..].find('"') {
+                    report.push(format!("anim {} -> {a}", &l[s..s + e]));
+                    l = format!("{}{a}{}", &l[..s], &l[s + e..]);
+                    anim_done = true;
+                }
+            }
+        }
+        block.push(l);
+    }
+    if !anim_done {
+        report.push(format!("--anim: {new_name} has no TrackingProcess(\"...\") to set; set its anim by hand"));
+    } else if anim.is_none() {
+        report.push(format!("{new_name} plays the same anim as step {n}: give --anim, or edit its TrackingProcess line"));
+    }
+    report.push(format!("the press is taken while step {n}'s montage has an ANS_ShiftChangeAnimation window open: --add-notify one if it has none"));
+    rows.dedup();
+    report.insert(0, format!("{new_name}: a copy of {prefix}{n}, called from it on the next press; DB row(s) {}", rows.iter().map(|r| r.to_string()).collect::<Vec<_>>().join(", ")));
+    if rows.iter().any(|&r| r > top) {
+        report.push("add the new DB row(s) with --add-row / --add-item (AttackParam, DamageParam...) if the move has none at that index".into());
+    }
+    let mut out: Vec<String> = lines[..end].iter().map(|s| s.to_string()).collect();
+    out.push(format!("\n  if NextAttack then\n    {new_name}()\n  end"));
+    out.push(lines[end].to_string());
+    out.push(String::new());
+    out.push(format!("-- step {} (Moveset Studio --lua-step)", n + 1));
+    out.extend(block);
+    out.extend(lines[end + 1..].iter().map(|s| s.to_string()));
+    let mut s = out.join("\n");
+    if crlf {
+        s = s.replace('\n', "\r\n");
+    }
+    Ok((s, report.join("\n")))
+}
+
+#[cfg(test)]
+mod lua_step_tests {
+    #[test]
+    fn new_step() {
+        let src = "function ActionAttackMelee_Ground_0()\n  Attack.InitializeActionAttack(0)\n  TrackingProcess(\"E::at001\")\n  repeat\n    NextAttack = Attack.CheckAnimChangeCustomizeCommand(\"Push\")\n  until animation.IsFinished() or NextAttack\n  if NextAttack then\n    ActionAttackMelee_Ground_1()\n  end\nend\n\nfunction ActionAttackMelee_Ground_1()\n  Attack.InitializeActionAttack(1)\n  TrackingProcess(\"E::at002\")\n  repeat\n    NextAttack = Attack.CheckAnimChangeCustomizeCommand(\"Push\")\n  until animation.IsFinished() or NextAttack\nend\n\nfunction CheckReturnToNormal()\nend\n";
+        let (out, rep) = super::lua_new_step(src, "Melee", "Ground", None, Some("E::at009")).unwrap();
+        assert!(out.contains("function ActionAttackMelee_Ground_2()\n  Attack.InitializeActionAttack(2)\n  TrackingProcess(\"E::at009\")"), "{out}");
+        let one = out.find("function ActionAttackMelee_Ground_1()").unwrap();
+        let two = out.find("function ActionAttackMelee_Ground_2()").unwrap();
+        assert!(out[one..two].contains("if NextAttack then\n    ActionAttackMelee_Ground_2()\n  end\nend"), "{out}");
+        assert!(out.contains("function CheckReturnToNormal()"));
+        assert!(rep.contains("row(s) 2"), "{rep}");
+        // a step whose loop doesn't watch for the next press gets the check
+        let src = "function ActionAttackMelee_Ground_3()\r\n  Attack.InitializeActionAttack(6)\r\n  repeat\r\n    Sleep(1)\r\n  until animation.IsFinished()\r\nend\r\n";
+        let (out, _) = super::lua_new_step(src, "Melee", "Ground", Some(9), None).unwrap();
+        assert!(out.contains("    Sleep(1)\r\n    NextAttack = Attack.CheckAnimChangeCustomizeCommand(\"Push\")\r\n  until animation.IsFinished() or NextAttack\r\n\r\n  if NextAttack then\r\n    ActionAttackMelee_Ground_4()"), "{out}");
+        assert!(out.contains("function ActionAttackMelee_Ground_4()\r\n  Attack.InitializeActionAttack(9)"), "{out}");
+    }
 }

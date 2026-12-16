@@ -5,7 +5,7 @@
 use anyhow::{Context, Result};
 use serde_json::Value;
 use std::collections::BTreeMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 pub const FPS: f32 = 60.0;
 
@@ -427,9 +427,18 @@ pub fn notify_catalog(cache: &Path) -> Vec<Donor> {
     let mut out: Vec<Donor> = Vec::new();
     let mut seen = std::collections::HashSet::new();
     let mut files = Vec::new();
-    for pl in std::fs::read_dir(cache).into_iter().flatten().flatten() {
+    // fighters cached from the game's Paks (<cache>/<pl>) and from layers (<cache>/layer-<name>/<pl>, MS_LAYER)
+    let mut pls: Vec<PathBuf> = Vec::new();
+    for e in std::fs::read_dir(cache).into_iter().flatten().flatten() {
+        if e.file_name().to_string_lossy().starts_with("layer-") {
+            pls.extend(std::fs::read_dir(e.path()).into_iter().flatten().flatten().map(|e| e.path()));
+        } else {
+            pls.push(e.path());
+        }
+    }
+    for pl in pls {
         for sub in ["am", "clip"] {
-            let mut stack = vec![pl.path().join(sub)];
+            let mut stack = vec![pl.join(sub)];
             while let Some(d) = stack.pop() {
                 for e in std::fs::read_dir(&d).into_iter().flatten().flatten() {
                     let p = e.path();

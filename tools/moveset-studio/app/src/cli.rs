@@ -12,7 +12,18 @@ use std::path::{Path, PathBuf};
 pub const USAGE: &str = "\
 moveset-studio                                    open the app
 moveset-studio --roster [--force]                 the selectable fighters (game command lists, Deluxe clones)
-moveset-studio --list <PlNN>                      attacks and the anims each plays (index, anim key, DB step)
+moveset-studio --list <PlNN> [<project>]          attacks and the anims each plays (index, anim key, DB step);
+                                                  with <project>, its adds and Lua (<project>/lua/) applied
+moveset-studio --lua <project> <PlNN> <Attack>    copy the move's ActionAttack<Attack>.lua (the copy the game runs:
+                                                  mods, a Deluxe clone's base) into <project>/lua/ to edit by hand;
+                                                  --list/--sim/--show with the project read it, --export packs it
+moveset-studio --lua-step <project> <PlNN> <Attack> ground|air [--row N] [--anim <AnimId>]
+moveset-studio --new-montage <project> <new AM name or /Game path> <from montage /Game path> [<clip>] [--len <seconds>]
+moveset-studio --anim-row <project> <PlNN or anim table /Game path> <key> <montage>
+                                                  a new combo step: copies the last <Attack>_Ground_N/_Air_N function
+                                                  as N+1, chains it from N on the next press (NextAttack), and sets
+                                                  its InitializeActionAttack row (--row, default one past the file's
+                                                  highest) and TrackingProcess anim (--anim, e.g. EPl20...::at004_x)
 moveset-studio --show <PlNN> <Attack> <anim> [<project>]
                                                   a move's notifies (with index) and its hitbox/damage values
                                                   as `<file> <path> = <value>`; with <project>, its edits applied
@@ -104,7 +115,11 @@ pub fn run(args: &[String]) -> Option<i32> {
         }
         "--roster" => roster(a.first() == Some(&"--force")),
         "--bones" if a.len() >= 3 => bones(a[0], a[1], a[2], a.get(3).copied().unwrap_or("")),
-        "--list" => list(a.first().copied().unwrap_or("Pl02")),
+        "--list" => list(a.first().copied().unwrap_or("Pl02"), a.get(1).copied()),
+        "--lua" if a.len() == 3 => lua_copy(a[0], a[1], a[2]).map(|(f, new)| println!("{} {}", if new { "copied to" } else { "already in the project:" }, f.display())),
+        "--lua-step" if a.len() >= 4 => lua_step(a[0], a[1], a[2], a[3], &a[4..]),
+        "--new-montage" if a.len() >= 3 => new_montage(a[0], a[1], a[2], &a[3..]),
+        "--anim-row" if a.len() == 4 => anim_row(a[0], a[1], a[2], a[3]),
         "--show" if a.len() >= 3 => show(a[0], a[1], a[2], a.get(3).copied()),
         "--set" if a.len() == 4 => set(a[0], a[1], a[2], a[3]),
         "--time" if a.len() == 7 => time(a[0], a[1], a[2], a[3], a[4], a[5], a[6]),
@@ -288,8 +303,9 @@ fn roster(force: bool) -> Result<()> {
     Ok(())
 }
 
-fn list(pl: &str) -> Result<()> {
-    let (_, f) = fighter(pl, None)?;
+fn list(pl: &str, proj: Option<&str>) -> Result<()> {
+    let p = proj.map(|d| Project::open_or_new(Path::new(d))).transpose()?;
+    let (_, f) = fighter(pl, p.as_ref())?;
     for a in &f.attacks {
         let (title, input) = crate::roster::attack_title(&a.name, &f.moves);
         let input = if input.is_empty() { String::new() } else { format!("  input {input}") };
@@ -486,8 +502,8 @@ fn remove(proj: &str, pl: &str, attack: &str, anim: &str, id: &str, removed: boo
 /// cache, or with the installed mods laid over it unless the project's base is vanilla
 fn vanilla_db(fm: &Fmcli, file: &str, p: &Project) -> Result<Value> {
     let pl = project::fighter_of(file).context("only fighter DB files (Character/Player/PlNN/...) for now")?;
-    let (root, _) = crate::modpaks::fighter_root(fm, pl, !p.vanilla, &crate::modpaks::export_prefix(&p.name), &log);
-    let db = project::staged_db(Some(p), pl, &root.join("db"))?;
+    let db = crate::modpaks::fighter_db(fm, pl, !p.vanilla, &crate::modpaks::export_prefix(&p.name), &log);
+    let db = project::staged_db(Some(p), pl, &db)?;
     let name = Path::new(file).file_name().and_then(|f| f.to_str()).unwrap_or(file);
     let hit: Option<PathBuf> = import::find_files(&db, name).find(|p| p.to_string_lossy().replace('\\', "/").ends_with(&format!("DB/{file}")));
     let hit = hit.with_context(|| format!("{file} not in the cache; run --list {pl} first"))?;
@@ -723,8 +739,7 @@ fn db_rel(f: &str) -> String {
 
 /// the fighter's cached DB tree (mods laid over it unless the project's base is vanilla), before the project's adds
 fn fighter_db(fm: &Fmcli, p: &Project, pl: &str) -> PathBuf {
-    let (root, _) = crate::modpaks::fighter_root(fm, pl, !p.vanilla, &crate::modpaks::export_prefix(&p.name), &log);
-    root.join("db")
+    crate::modpaks::fighter_db(fm, pl, !p.vanilla, &crate::modpaks::export_prefix(&p.name), &log)
 }
 
 fn add(proj: &str, a: project::Add) -> Result<()> {
@@ -1167,5 +1182,106 @@ fn base(proj: &str, which: &str) -> Result<()> {
     if !p.edits.is_empty() {
         println!("note: the project's {} edits keep the old values they were made against; export stops on any that no longer match", p.edits.len());
     }
+    Ok(())
+}
+
+/// the move's Lua as the game runs it (the fighter's own, a mod's, or a Deluxe clone's base's), copied into the
+/// project under the fighter's own path. Returns the project file and whether it was copied now.
+fn lua_copy(proj: &str, pl: &str, attack: &str) -> Result<(PathBuf, bool)> {
+    let p = Project::open_or_new(Path::new(proj))?;
+    let rel = |who: &str| format!("{}/Script/Character/Player/{who}/Battle/Action/Attack/ActionAttack{attack}.lua", import::C);
+    let dst = p.lua_dir().join(rel(pl));
+    if dst.is_file() {
+        return Ok((dst, false));
+    }
+    let (_, f) = fighter(pl, Some(&p))?;
+    let whos: Vec<&str> = std::iter::once(pl).chain(f.clone_base.as_deref()).collect();
+    let src = f
+        .script_roots
+        .iter()
+        .flat_map(|r| whos.iter().map(move |w| r.join(rel(w))))
+        .find(|c| c.is_file())
+        .with_context(|| format!("no ActionAttack{attack}.lua for {pl}; --list {pl} shows the moves"))?;
+    std::fs::create_dir_all(dst.parent().unwrap())?;
+    std::fs::copy(&src, &dst)?;
+    Ok((dst, true))
+}
+
+fn lua_step(proj: &str, pl: &str, attack: &str, kind: &str, rest: &[&str]) -> Result<()> {
+    let kind = match kind.to_ascii_lowercase().as_str() {
+        "ground" => "Ground",
+        "air" => "Air",
+        k => bail!("{k}: ground or air"),
+    };
+    let (mut row, mut anim) = (None, None);
+    let mut it = rest.iter();
+    while let Some(&k) = it.next() {
+        let v = it.next().copied().with_context(|| format!("{k} needs a value"))?;
+        match k {
+            "--row" => row = Some(v.parse::<u32>()?),
+            "--anim" => anim = Some(v),
+            _ => bail!("unknown --lua-step option {k}"),
+        }
+    }
+    let (f, _) = lua_copy(proj, pl, attack)?;
+    let raw = std::fs::read(&f)?;
+    let text = String::from_utf8(raw).context("the Lua isn't UTF-8")?;
+    let (out, report) = project::lua_new_step(&text, attack, kind, row, anim)?;
+    std::fs::write(&f, out)?;
+    println!("{report}");
+    println!("in {}", f.display());
+    Ok(())
+}
+
+/// /Game/.../Animation/AM_x + "at050_Foo" -> /Game/.../Animation/at/at050_Foo (the game keeps clips in a folder named
+/// after their two-letter prefix)
+fn clip_path(from: &str, clip: &str) -> String {
+    if clip.starts_with("/Game/") {
+        return clip.to_string();
+    }
+    let dir = from.rsplit_once('/').map(|d| d.0).unwrap_or("/Game");
+    format!("{dir}/{}/{clip}", clip.get(..2).unwrap_or(""))
+}
+
+fn new_montage(proj: &str, name: &str, from: &str, rest: &[&str]) -> Result<()> {
+    if !from.starts_with("/Game/") {
+        bail!("{from}: give the montage to copy as a /Game/... path (--list shows them)");
+    }
+    let dir = from.rsplit_once('/').map(|d| d.0).unwrap_or("/Game");
+    let path = if name.starts_with("/Game/") { name.to_string() } else { format!("{dir}/{name}") };
+    let (mut clip, mut len) = (String::new(), None);
+    let mut it = rest.iter();
+    while let Some(&k) = it.next() {
+        match k {
+            "--len" => len = Some(it.next().with_context(|| "--len needs seconds")?.parse::<f64>()?),
+            "-" => {}
+            c if clip.is_empty() => clip = clip_path(from, c),
+            k => bail!("unknown --new-montage option {k}"),
+        }
+    }
+    let p = Project::open_or_new(Path::new(proj))?;
+    let op = crate::zen::MontageOp::New { path: path.clone(), from: from.into(), clip: clip.clone(), len };
+    p.put_montage_op(op)?;
+    println!("montages.txt: new {path} (copy of {from}{})", if clip.is_empty() { String::new() } else { format!(", playing {clip}") });
+    println!("point an anim table key at it with --anim-row; it is written on --export");
+    Ok(())
+}
+
+fn anim_row(proj: &str, table: &str, key: &str, montage: &str) -> Result<()> {
+    let table = if table.starts_with("/Game/") { table.to_string() } else { format!("/Game/Character/Common/AnimTable/DA_AnimTable_{table}") };
+    let p = Project::open_or_new(Path::new(proj))?;
+    let montage = if montage.starts_with("/Game/") {
+        montage.to_string()
+    } else {
+        p.montage_ops()
+            .into_iter()
+            .find_map(|o| match o {
+                crate::zen::MontageOp::New { path, .. } if path.rsplit('/').next() == Some(montage) => Some(path),
+                _ => None,
+            })
+            .with_context(|| format!("{montage}: not a new montage of this project; give a /Game/... path"))?
+    };
+    p.put_montage_op(crate::zen::MontageOp::Row { table: table.clone(), key: key.into(), montage: montage.clone() })?;
+    println!("montages.txt: {table} {key} -> {montage}");
     Ok(())
 }

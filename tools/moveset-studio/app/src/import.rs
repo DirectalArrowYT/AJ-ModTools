@@ -165,7 +165,16 @@ pub fn slug(p: &str) -> String {
 /// Everything the move list needs, plus the main costume mesh. Slow the first time (a few fmcli runs).
 pub fn import_fighter(fm: &Fmcli, pl: &str, force: bool, log: &dyn Fn(String)) -> Result<()> {
     log(format!("{pl}: attack DB"));
-    fm.export(pl, "raw", &format!("{C}/DB/Character/Player/{pl}/Attack/**"), "db", force)?;
+    let r = fm.export(pl, "raw", &format!("{C}/DB/Character/Player/{pl}/Attack/**"), "db", force);
+    // a Deluxe clone may ship little or no DB of its own (the game falls back to its base's files, see clone_db)
+    if let Err(e) = r {
+        if crate::roster::clone_base_of(fm, pl).is_none() {
+            return Err(e);
+        }
+        std::fs::create_dir_all(fm.dir(pl).join("db"))?;
+        // marks the export as done, so it isn't retried on every load
+        std::fs::write(fm.dir(pl).join("db/none.txt"), format!("{e:#}\n"))?;
+    }
     // projectile files (`弾名` in ActionAttackParam); the marker keeps older caches from re-running it each time
     let prj_mark = fm.dir(pl).join("db/projectiles.txt");
     if force || !prj_mark.exists() {
@@ -275,8 +284,7 @@ pub fn model_owner(fm: &Fmcli, pl: &str, force: bool, log: &dyn Fn(String)) -> S
     if find_files(&own, ".uemodel").next().is_some() {
         return pl.to_string();
     }
-    let paks = crate::roster::paks_dir(&fm.exe);
-    if let Some(base) = crate::roster::clone_base(paks.as_deref(), pl).filter(|b| b != pl) {
+    if let Some(base) = crate::roster::clone_base_of(fm, pl).filter(|b| b != pl) {
         log(format!("{pl}: using {base}'s model (Deluxe clone)"));
         if let Err(e) = ensure_mesh(fm, &base, force, log) {
             log(format!("{base}: {e:#}"));
@@ -556,4 +564,34 @@ pub fn mod_fighters(fm: &Fmcli) -> BTreeMap<String, Vec<String>> {
     let _ = std::fs::create_dir_all(fm.dir(""));
     let _ = std::fs::write(&cache_f, new);
     out
+}
+
+/// A Deluxe clone's DB as the game ends up with it: `db` (the clone's own files) plus every base fighter file the
+/// clone doesn't ship, under the clone's path (ajclone loads the base's file in its place, clones/README.md).
+/// Built in `<cache>/<pl>/clone-db/` on every call; `db` itself when nothing is missing. An edit to a borrowed file
+/// exports it as the clone's own file, with its DB/dblist.txt line.
+pub fn clone_db(fm: &Fmcli, pl: &str, db: &Path, base: &str, base_db: &Path) -> Result<PathBuf> {
+    let (mine, theirs) = (format!("/Player/{pl}/"), format!("/Player/{base}/"));
+    let rel = |f: &Path, root: &Path| f.strip_prefix(root).map(|r| r.to_string_lossy().replace('\\', "/")).ok();
+    let own: std::collections::HashSet<String> = find_files(db, ".json").filter_map(|f| rel(&f, db)).map(|r| r.to_lowercase()).collect();
+    let missing: Vec<(PathBuf, String)> = find_files(base_db, ".json")
+        .filter_map(|f| Some((f.clone(), rel(&f, base_db)?.replacen(&theirs, &mine, 1))))
+        .filter(|(_, r)| r.contains(&mine) && !own.contains(&r.to_lowercase()))
+        .collect();
+    if missing.is_empty() {
+        return Ok(db.to_path_buf());
+    }
+    let out = fm.dir(pl).join("clone-db");
+    let _ = std::fs::remove_dir_all(&out);
+    for f in find_files(db, "") {
+        let to = out.join(f.strip_prefix(db)?);
+        std::fs::create_dir_all(to.parent().unwrap())?;
+        std::fs::copy(&f, &to)?;
+    }
+    for (f, r) in &missing {
+        let to = out.join(r);
+        std::fs::create_dir_all(to.parent().unwrap())?;
+        std::fs::copy(f, &to)?;
+    }
+    Ok(out)
 }
