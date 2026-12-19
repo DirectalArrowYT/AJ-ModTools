@@ -907,6 +907,9 @@ Z軸のスケール更新無視フラグ	Ignore Z Axis Scale Update Flag
 [コメント] 旋回率は『 0  ~  1	[Comment] Turn rate is 『0 ~ 1
 [コメント] 旋回率は『 0 ~ 1	[Comment] Turn rate is 『0 ~ 1
 [コメント] 旋回率は『 0 ~1	[Comment] Turn rate is 『0 ~1
+[コメント] 旋回率は『 0 ～ 1.0 』まで！！	[Comment] Turn rate goes from 0 to 1.0!!
+[コメント] 旋回率は『 0 ～1.0 』まで！！	[Comment] Turn rate goes from 0 to 1.0!!
+[コメント] 旋回率は『 0　～　1.0 』まで！！	[Comment] Turn rate goes from 0 to 1.0!!
 [コメント] 格闘	[Comment] Melee
 [コメント] 浮遊ガード不能1	[Comment] Floating Unguardable 1
 [コメント] 浮遊個性2(最終段)	[Comment] Floating Quirk 2 (Final Stage)
@@ -3469,7 +3472,7 @@ yaw角度変化	yaw Angle Change
 削除待ち時間	Delete Wait Time
 前	Front
 前のパラメータへ遷移する時間	Time To Transition To Previous Parameter
-前の攻撃がドッジされてても追従する	Track Even If Previous Attack Was Dodged
+前の攻撃がドッジされてても追従する	Track even if the previous attack was dodged
 前ステップ移動	Forward Step Movement
 前哨戦	Preliminary Battle
 前回攻撃ヒット	Previous Attack Hit
@@ -4882,6 +4885,7 @@ yaw角度変化	yaw Angle Change
 最低維持時間	Min Maintain Time
 最低距離	Min Distance
 最低距離レート	Min Distance Rate
+最低追従時間	Minimum tracking time
 最低追従時間時間	Min Tracking Time
 最低追従速度レート	Min Tracking Speed Rate
 最低通過高度	Min Passing Altitude
@@ -6354,7 +6358,7 @@ yaw角度変化	yaw Angle Change
 追従レート	Tracking Rate
 追従レート(縦)	Tracking Rate (Vertical)
 追従旋回減衰率	Tracking Turn Decay Rate
-追従時オフセット	Tracking Offset
+追従時オフセット	Tracking offset
 追従時オフセットを追従待ち後に設定するか	Set Tracking Offset After Tracking Wait
 追従時ジャンプ	Jump During Tracking
 追従最低時間	Tracking Min Time
@@ -6374,7 +6378,7 @@ yaw角度変化	yaw Angle Change
 追従終了時の落下速度	Fall Speed At Tracking End
 追従終了減速時間	Tracking End Decel Time
 追従終了距離	Tracking End Distance
-追従終了距離をZ値を無視したものを使用する	Use Tracking End Distance Ignoring Z Value
+追従終了距離をZ値を無視したものを使用する	Stop distance ignores height (Z)
 追従触手	Tracking Tentacle
 追従開始	Tracking Start
 追従開始時に待ち時間を作るか	Add Wait Time At Tracking Start

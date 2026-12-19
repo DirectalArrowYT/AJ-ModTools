@@ -60,6 +60,18 @@ fn ranges(j: &Value, uasset_len: usize) -> Vec<(usize, usize)> {
         .collect()
 }
 
+/// `find_all`, except the 4-byte slots at `skip` (literal indexes) may differ
+fn find_all_masked(hay: &[u8], needle: &[u8], skip: &[usize]) -> Vec<usize> {
+    if skip.is_empty() {
+        return find_all(hay, needle);
+    }
+    let ok = |at: usize| (0..needle.len()).all(|i| skip.contains(&(i / 4)) || hay[at + i] == needle[i]);
+    if needle.is_empty() || hay.len() < needle.len() {
+        return Vec::new();
+    }
+    (0..=hay.len() - needle.len()).filter(|&a| ok(a)).collect()
+}
+
 fn find_all(hay: &[u8], pat: &[u8]) -> Vec<usize> {
     if pat.is_empty() || hay.len() < pat.len() {
         return Vec::new();
@@ -119,7 +131,155 @@ fn edit_json(j: &mut Value, ids: &[String], sys: &crate::niagara::System, edits:
                 }
                 n += 1;
             }
+            Target::Tint => {
+                for (_, curve, _) in fxedit::color_curves(sys) {
+                    let Some(k) = ids.iter().position(|x| *x == curve) else { continue };
+                    let Some(lut) = zen::prop_mut(&mut j["Exports"][k]["Data"], "ShaderLUT") else { continue };
+                    let Some(vals) = lut["Value"].as_array_mut() else { continue };
+                    for px in vals.chunks_mut(4) {
+                        if px.len() < 3 {
+                            continue;
+                        }
+                        let rgb = [0, 1, 2].map(|i| zen::num(&px[i]["Value"]) as f32);
+                        let c = fxedit::recolor(rgb, &e.value);
+                        for i in 0..3 {
+                            px[i]["Value"] = zen::fl(c[i] as f64);
+                        }
+                    }
+                    n += 1;
+                }
+            }
             _ => {}
+        }
+    }
+    Ok(n)
+}
+
+/// a Cascade system's tint (the only edit Cascade takes): every vector distribution under a colour module
+/// (ParticleModuleColor*, ColorOverLife; not the colour scales) recoloured in the UAssetAPI json. The game bakes its
+/// lookup tables from these objects when the system loads (FRawDistributionVector::Initialize), and the cooked
+/// modules carry no table of their own. Returns how many distributions changed.
+fn edit_cascade(j: &mut Value, edits: &[&FxEdit]) -> Result<usize> {
+    let mut n = 0;
+    let class_of = |j: &Value, e: &Value| -> String {
+        let c = e["ClassIndex"].as_i64().unwrap_or(0);
+        if c < 0 { j["Imports"][(-c - 1) as usize]["ObjectName"].as_str().unwrap_or("").to_string() } else { String::new() }
+    };
+    for e in edits {
+        match &e.target {
+            Target::Tint => {}
+            t => bail!("Cascade systems take only a tint here ({t:?} can't be written)"),
+        }
+        let count = j["Exports"].as_array().map(|a| a.len()).unwrap_or(0);
+        // the colour modules' baked lookup tables (a cooked game effect keeps only these; the engine plays a table
+        // whenever there is one): flat colour triples, two per entry for a random / extreme range; the range
+        // fields next to the table follow it
+        for k in 0..count {
+            let cls = class_of(j, &j["Exports"][k]);
+            if !cls.starts_with("ParticleModuleColor") || cls.contains("Scale") {
+                continue;
+            }
+            let data = &mut j["Exports"][k]["Data"];
+            let mut changed = false;
+            for key in ["ColorOverLife", "StartColor"] {
+                let Some(raw) = zen::prop_mut(data, key) else { continue };
+                let raw = &mut raw["Value"];
+                let Some(vals) = zen::prop_mut(raw, "Table").and_then(|t| zen::prop_mut(&mut t["Value"], "Values")).and_then(|v| v["Value"].as_array_mut()) else {
+                    continue;
+                };
+                if vals.len() < 3 || vals.len() % 3 != 0 {
+                    continue;
+                }
+                let (mut lo, mut hi) = ([f32::MAX; 3], [f32::MIN; 3]);
+                for tri in vals.chunks_mut(3) {
+                    let c = fxedit::recolor([0, 1, 2].map(|i| zen::num(&tri[i]["Value"]) as f32), &e.value);
+                    for i in 0..3 {
+                        tri[i]["Value"] = zen::fl(c[i] as f64);
+                        lo[i] = lo[i].min(c[i]);
+                        hi[i] = hi[i].max(c[i]);
+                    }
+                }
+                changed = true;
+                // only the range fields the export has (a missing one is its default and stays so)
+                for (name, v) in [("MinValueVec", lo), ("MaxValueVec", hi)] {
+                    if let Some(x) = zen::prop_mut(raw, name).and_then(|p| p["Value"].get_mut(0)).map(|x| &mut x["Value"]) {
+                        if x.get("X").is_some() {
+                            for (a, c) in ["X", "Y", "Z"].iter().zip(v) {
+                                x[*a] = zen::fl(c as f64);
+                            }
+                        }
+                    }
+                }
+                for (name, v) in [("MinValue", lo.iter().cloned().fold(f32::MAX, f32::min)), ("MaxValue", hi.iter().cloned().fold(f32::MIN, f32::max))] {
+                    if let Some(p) = zen::prop_mut(raw, name) {
+                        p["Value"] = zen::fl(v as f64);
+                    }
+                }
+            }
+            if changed {
+                n += 1;
+            }
+        }
+        for k in 0..count {
+            let ex = &j["Exports"][k];
+            let cls = class_of(j, ex);
+            if !cls.starts_with("DistributionVector") {
+                continue;
+            }
+            let outer = ex["OuterIndex"].as_i64().unwrap_or(0);
+            let ocls = if outer > 0 { class_of(j, &j["Exports"][(outer - 1) as usize]) } else { String::new() };
+            if !ocls.starts_with("ParticleModuleColor") || ocls.contains("Scale") {
+                continue;
+            }
+            let rec = |v: &mut Value, f: &dyn Fn([f32; 3]) -> [f32; 3]| -> bool {
+                // a Vector struct property: Value[0].Value {X, Y, Z}
+                let Some(x) = v["Value"].get_mut(0).map(|x| &mut x["Value"]) else { return false };
+                if x.get("X").is_none() {
+                    return false;
+                }
+                let c = f(["X", "Y", "Z"].map(|a| zen::num(&x[a]) as f32));
+                for (a, c) in ["X", "Y", "Z"].iter().zip(c) {
+                    x[*a] = zen::fl(c as f64);
+                }
+                true
+            };
+            let get = |v: &Value| -> Option<[f32; 3]> {
+                let x = v["Value"].get(0).map(|x| &x["Value"])?;
+                x.get("X")?;
+                Some(["X", "Y", "Z"].map(|a| zen::num(&x[a]) as f32))
+            };
+            let f = |c: [f32; 3]| fxedit::recolor(c, &e.value);
+            let data = &mut j["Exports"][k]["Data"];
+            let mut changed = false;
+            for key in ["Constant", "Min", "Max"] {
+                if let Some(p) = zen::prop_mut(data, key) {
+                    changed |= rec(p, &f);
+                }
+            }
+            if let Some(curve) = zen::prop_mut(data, "ConstantCurve") {
+                if let Some(points) = zen::prop_mut(&mut curve["Value"], "Points").and_then(|p| p["Value"].as_array_mut()) {
+                    for pt in points.iter_mut() {
+                        let list = &mut pt["Value"];
+                        let Some(out) = zen::prop(list, "OutVal").and_then(get) else { continue };
+                        let new = f(out);
+                        // tangents follow the key: the change at out + tangent, less the change at out
+                        for tk in ["ArriveTangent", "LeaveTangent"] {
+                            if let Some(tp) = zen::prop_mut(list, tk) {
+                                if let Some(t) = get(tp) {
+                                    let moved = f([out[0] + t[0], out[1] + t[1], out[2] + t[2]]);
+                                    rec(tp, &|_| [moved[0] - new[0], moved[1] - new[1], moved[2] - new[2]]);
+                                }
+                            }
+                        }
+                        if let Some(op) = zen::prop_mut(list, "OutVal") {
+                            changed |= rec(op, &|_| new);
+                        }
+                    }
+                }
+            }
+            if changed {
+                n += 1;
+            }
         }
     }
     Ok(n)
@@ -138,31 +298,79 @@ fn transplant(orig: &mut [u8], orig_r: &[(usize, usize)], plain: &[u8], plain_r:
         if p == e {
             continue;
         }
-        let mut runs: Vec<(usize, usize)> = Vec::new();
-        for d in 0..ps {
-            if p[d] != e[d] {
-                match runs.last_mut() {
-                    Some(r) if d - r.1 <= 8 => r.1 = d + 1,
-                    _ => runs.push((d, d + 1)),
-                }
-            }
-        }
         let (oo, os) = orig_r[k];
-        for (r0, r1) in runs {
-            let a = r0.saturating_sub(32);
-            let pat = &p[a..r1];
-            let occ_p = find_all(p, pat);
-            let occ_x = find_all(&orig[oo..oo + os], pat);
-            let which = occ_p.iter().position(|&i| i == a).context("anchor")?;
-            if occ_p.len() != occ_x.len() {
-                bail!("{}: the edited bytes at {r0} can't be placed in the cooked export ({} matches there, {} in the re-save)", ids[k], occ_x.len(), occ_p.len());
+        // runs of changed bytes merged across small gaps (one run per value and its neighbours); when a run spans a
+        // property tag the re-save writes differently from the cooked export, again with runs split per float
+        let x = &orig[oo..oo + os];
+        let placed = place(x, p, e, 8).or_else(|_| place(x, p, e, 3)).or_else(|err| {
+            // the same layout: as long as the cooked export and the re-save differ only in a few stray bytes (the
+            // json round trip moves the last bit of some doubles, as a Cascade curve's are), the run goes where it is
+            // in the re-save
+            let stray = if os == ps { x.iter().zip(p).filter(|(a, b)| a != b).count() } else { usize::MAX };
+            if stray <= (ps / 200).max(8) {
+                Ok(same_layout_runs(p, e).into_iter().map(|(r0, r1)| (r0, r0, r1)).collect())
+            } else {
+                Err(err)
             }
-            let at = oo + occ_x[which] + (r0 - a);
-            orig[at..at + (r1 - r0)].copy_from_slice(&e[r0..r1]);
+        });
+        let placed = placed.map_err(|err| anyhow::anyhow!("{}: {err}", ids[k]))?;
+        for (at, r0, r1) in placed {
+            orig[oo + at..oo + at + (r1 - r0)].copy_from_slice(&e[r0..r1]);
             n += r1 - r0;
         }
     }
     Ok(n)
+}
+
+/// the runs of bytes that differ between `p` and `e`, split per float
+fn same_layout_runs(p: &[u8], e: &[u8]) -> Vec<(usize, usize)> {
+    let mut runs: Vec<(usize, usize)> = Vec::new();
+    for d in 0..p.len().min(e.len()) {
+        if p[d] != e[d] {
+            match runs.last_mut() {
+                Some(r) if d - r.1 <= 3 => r.1 = d + 1,
+                _ => runs.push((d, d + 1)),
+            }
+        }
+    }
+    runs
+}
+
+/// where each run of bytes that differs between `p` and `e` goes in `x` (offset in x, run start, run end): anchored
+/// on the bytes before the run plus its old bytes, with less context when the bytes before differ between the
+/// cooked export and the re-save (a small export's property header), as long as the pattern occurs as often in
+/// both (the k-th for the k-th)
+fn place(x: &[u8], p: &[u8], e: &[u8], gap: usize) -> Result<Vec<(usize, usize, usize)>> {
+    let mut runs: Vec<(usize, usize)> = Vec::new();
+    for d in 0..p.len() {
+        if p[d] != e[d] {
+            match runs.last_mut() {
+                Some(r) if d - r.1 <= gap => r.1 = d + 1,
+                _ => runs.push((d, d + 1)),
+            }
+        }
+    }
+    let mut out = Vec::new();
+    for (r0, r1) in runs {
+        let mut placed = None;
+        let mut seen = (0, 0);
+        for ctx in [32usize, 16, 8, 4, 0] {
+            let a = r0.saturating_sub(ctx);
+            let pat = &p[a..r1];
+            let occ_p = find_all(p, pat);
+            let occ_x = find_all(x, pat);
+            seen = (occ_x.len(), occ_p.len());
+            if occ_x.is_empty() || occ_p.len() != occ_x.len() {
+                continue;
+            }
+            let which = occ_p.iter().position(|&i| i == a).context("anchor")?;
+            placed = Some(occ_x[which] + (r0 - a));
+            break;
+        }
+        let at = placed.with_context(|| format!("the edited bytes at {r0} can't be placed in the cooked export ({} matches there, {} in the re-save)", seen.0, seen.1))?;
+        out.push((at, r0, r1));
+    }
+    Ok(out)
 }
 
 /// an FString as a cooked header stores it (length with the NUL, bytes, NUL): matches a whole name, not a prefix
@@ -200,7 +408,9 @@ fn rename(ua: &mut [u8], pairs: &[(String, String)]) -> Result<Vec<usize>> {
 fn system(fm: &Fmcli, z: &ZenTools, cache: &Path, cs: &[Container], work: &Path, content: &Path, path: &str, from: &str, mis: &[(String, String)], edits: &[&FxEdit], log: &dyn Fn(String)) -> Result<Written> {
     let short = crate::import::slug(path);
     log(format!("effect {short}{}", if from == path { String::new() } else { " (copy)".into() }));
-    let sys = crate::niagara::load_system(&crate::import::effect_json(fm, from)?, from)?;
+    let ej = crate::import::effect_json(fm, from)?;
+    // Cascade (ParticleSystem): only a tint, on its colour distributions; no scripts
+    let sys = if crate::cascade::is_cascade(&ej) { None } else { Some(crate::niagara::load_system(&ej, from)?) };
     let base = zen::legacy(z, cache, cs, from)?;
     let mut ua = std::fs::read(&base)?;
     let mut x = std::fs::read(uexp(&base))?;
@@ -211,7 +421,16 @@ fn system(fm: &Fmcli, z: &ZenTools, cache: &Path, cs: &[Container], work: &Path,
     let mut report = String::new();
     // tagged properties: diff two UAssetAPI saves
     let mut je = j.clone();
-    let tagged = edit_json(&mut je, &ids, &sys, edits)?;
+    let tagged = match &sys {
+        Some(sys) => edit_json(&mut je, &ids, sys, edits)?,
+        None => {
+            let n = edit_cascade(&mut je, edits)?;
+            if n == 0 && !edits.is_empty() {
+                bail!("{short}: no colour module values to tint (its colours are all at their defaults)");
+            }
+            n
+        }
+    };
     if tagged > 0 {
         let (pp, ep) = (work.join(format!("{short}.plain.uasset")), work.join(format!("{short}.edited.uasset")));
         fromjson(z, &j, &work.join(format!("{short}.plain.json")), &pp)?;
@@ -222,14 +441,33 @@ fn system(fm: &Fmcli, z: &ZenTools, cache: &Path, cs: &[Container], work: &Path,
         let n = transplant(&mut x, &orig_r, &pb, &ranges(&pj, pl), &eb, &ranges(&ej, el), &ids)?;
         report += &format!("{short}: {tagged} property edits, {n} bytes\n");
     }
-    // script literals: the literal table's bytes in the script export
+    // script literals: the literal table's bytes in the script export; a tint adds the colour literals it changes
+    let mut lit_edits: Vec<FxEdit> = edits.iter().filter(|e| matches!(e.target, Target::Literal { .. })).map(|e| (*e).clone()).collect();
+    if let (Some(sys), Some(t)) = (&sys, edits.iter().find(|e| e.target == Target::Tint)) {
+        let own = lit_edits.clone();
+        let tl = fxedit::tint_literals(sys, &t.value, &|sc, i| {
+            own.iter().find_map(|o| match &o.target {
+                Target::Literal { script, index } if script == sc && *index == i => o.value.first().copied(),
+                _ => None,
+            })
+        });
+        for (script, index, _, v) in tl {
+            lit_edits.retain(|o| !matches!(&o.target, Target::Literal { script: s2, index: i2 } if *s2 == script && *i2 == index));
+            lit_edits.push(FxEdit { system: t.system.clone(), target: Target::Literal { script, index }, value: vec![v] });
+        }
+    }
     let mut lits = 0;
-    for e in edits {
+    for e in &lit_edits {
         let Target::Literal { script, index } = &e.target else { continue };
-        let s = fxedit::scripts(&sys).into_iter().find(|s| &fxedit::script_id(&sys, s) == script).with_context(|| format!("no script {script}"))?;
+        let Some(sys) = &sys else { bail!("{short}: a Cascade system has no script literals") };
+        let s = fxedit::scripts(sys).into_iter().find(|s| &fxedit::script_id(sys, s) == script).with_context(|| format!("no script {script}"))?;
         let k = ids.iter().position(|i| i == script).with_context(|| format!("script export {script} not in the package"))?;
         let (oo, os) = orig_r[k];
-        let occ = find_all(&x0[oo..oo + os], &s.literals);
+        // the parsed table can come from a layer that already carries an earlier export's values (an installed mod's
+        // copy of this effect) while the base bytes are the cooked original: the slots this script's edits set are
+        // the ones allowed to differ
+        let edited: Vec<usize> = lit_edits.iter().filter_map(|o| match &o.target { Target::Literal { script: s2, index: i2 } if s2 == script => Some(*i2), _ => None }).collect();
+        let occ = find_all_masked(&x0[oo..oo + os], &s.literals, &edited);
         if occ.is_empty() || s.literals.len() < 8 {
             bail!("{script}: its literal table isn't in the cooked export as one block");
         }
@@ -310,6 +548,7 @@ fn material_instance(z: &ZenTools, cache: &Path, cs: &[Container], work: &Path, 
 /// containers (a system or instance a mod carries is patched from the mod's copy).
 /// A copy's material instance edits go into a copy of the instance that only the copy plays; other systems' go into
 /// the instance itself (every effect that uses it changes).
+#[allow(clippy::too_many_arguments)]
 pub fn write(fx: &[FxEdit], copies: &[FxCopy], fm: &Fmcli, z: &ZenTools, cache: &Path, cs: &[Container], work: &Path, content: &Path, log: &dyn Fn(String)) -> Result<Vec<Written>> {
     let mut by_sys: BTreeMap<&str, Vec<&FxEdit>> = BTreeMap::new();
     // instance path as written -> (source instance, edits)
@@ -349,6 +588,91 @@ pub fn write(fx: &[FxEdit], copies: &[FxCopy], fm: &Fmcli, z: &ZenTools, cache: 
     Ok(out)
 }
 
+/// a package the reads can't find (not a failure of the tools): fmcli matched nothing, or retoc extracted nothing
+fn not_found(e: &anyhow::Error) -> bool {
+    let t = format!("{e:#}");
+    ["no packages match", "no json (not in the paks?)", "retoc did not extract", "is not in the game's own files"].iter().any(|k| t.contains(k))
+}
+
+/// the edits and copies whose packages can be read; edits on a package the files Studio reads don't hold (picked
+/// with another Paks folder or mod set) go into `skipped`, one line per package, and are left out of the export
+#[allow(clippy::too_many_arguments)]
+pub fn resolvable(fx: &[FxEdit], copies: &[FxCopy], fm: &Fmcli, z: &ZenTools, cache: &Path, cs: &[Container], skipped: &mut Vec<String>, log: &dyn Fn(String)) -> (Vec<FxEdit>, Vec<FxCopy>) {
+    let mut gone: BTreeMap<String, String> = BTreeMap::new();
+    // systems (an edit's or a copy's), by the package they are read from
+    let systems: std::collections::BTreeSet<&str> = fx.iter().map(|e| e.system.as_str()).chain(copies.iter().map(|c| c.path.as_str())).collect();
+    for sys in systems {
+        let from = fxedit::source(copies, sys);
+        if let Err(e) = crate::import::effect_json(fm, from) {
+            if not_found(&e) {
+                gone.insert(sys.to_string(), format!("{from}: not in the files Studio reads"));
+            }
+        }
+    }
+    let mut keep: Vec<FxEdit> = fx.iter().filter(|e| !gone.contains_key(&e.system)).cloned().collect();
+    // material instances edited in place (a copy's are made from the copy's system, checked above)
+    let mut mi_gone: BTreeMap<String, String> = BTreeMap::new();
+    for e in &keep {
+        let Target::Mi { mi, .. } = &e.target else { continue };
+        if copies.iter().any(|c| c.path == e.system) || mi_gone.contains_key(mi) {
+            continue;
+        }
+        if let Err(err) = zen::legacy(z, cache, cs, mi) {
+            if not_found(&err) {
+                mi_gone.insert(mi.clone(), format!("{mi}: not in the files Studio reads"));
+            }
+        }
+    }
+    keep.retain(|e| !matches!(&e.target, Target::Mi { mi, .. } if mi_gone.contains_key(mi) && !copies.iter().any(|c| c.path == e.system)));
+    for (sys, why) in &gone {
+        let n = fx.iter().filter(|e| &e.system == sys).count();
+        let copy = if copies.iter().any(|c| &c.path == sys) { " (a copy)" } else { "" };
+        skipped.push(format!("{sys}{copy}: {n} edit(s) skipped; {why}"));
+    }
+    for (mi, why) in &mi_gone {
+        let n = fx.iter().filter(|e| matches!(&e.target, Target::Mi { mi: m, .. } if m == mi)).count();
+        skipped.push(format!("{mi}: {n} edit(s) skipped; {why}"));
+    }
+    for s in skipped.iter() {
+        log(format!("effect edits skipped: {s}"));
+    }
+    let copies = copies.iter().filter(|c| !gone.contains_key(&c.path)).cloned().collect();
+    (keep, copies)
+}
+
+/// effect edits and copies the files Studio reads can't resolve (a removed or renamed mod, another Paks layer):
+/// the same checks export makes (`resolvable`), set up the way export sets them up
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Unresolved {
+    /// `FxEdit::line()` of each edit export would skip
+    pub edits: std::collections::BTreeSet<String>,
+    /// `FxCopy::path` of each copy export would skip
+    pub copies: std::collections::BTreeSet<String>,
+    /// why, one line per system or material instance
+    pub why: Vec<String>,
+}
+
+pub fn unresolved(p: &crate::project::Project, fm: &Fmcli, log: &dyn Fn(String)) -> Result<Unresolved> {
+    let mut u = Unresolved::default();
+    if p.fx.is_empty() && p.fx_copies.is_empty() {
+        return Ok(u);
+    }
+    let mut z = ZenTools::find(&fm.exe, crate::project::tools_dir().as_deref())?;
+    let cs = match &fm.paks {
+        Some(layer) if fm.layer().as_deref() != Some("paks-installed") => {
+            z.paks = layer.clone();
+            Vec::new()
+        }
+        _ if p.vanilla => Vec::new(),
+        _ => crate::modpaks::containers(fm, Some(&p.name), log),
+    };
+    let (keep, copies) = resolvable(&p.fx, &p.fx_copies, fm, &z, &fm.cache, &cs, &mut u.why, &|_| {});
+    let kept: std::collections::BTreeSet<String> = keep.iter().map(|e| e.line()).collect();
+    u.edits = p.fx.iter().map(|e| e.line()).filter(|l| !kept.contains(l)).collect();
+    u.copies = p.fx_copies.iter().filter(|c| !copies.iter().any(|k| k.path == c.path)).map(|c| c.path.clone()).collect();
+    Ok(u)
+}
+
 /// after the container is read back: every system's bytes as written
 pub fn check(written: &[Written], back: &Path) -> Result<String> {
     let mut r = String::new();
@@ -369,4 +693,20 @@ pub fn check(written: &[Written], back: &Path) -> Result<String> {
         r += &format!("{}: read back {}\n", crate::import::slug(&w.pkg), if w.bytes.is_some() { "byte for byte" } else { "present" });
     }
     Ok(r)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn masked_find_allows_edited_slots() {
+        let table: Vec<u8> = (0u8..24).collect(); // six literal slots
+        let mut hay = vec![0xAAu8; 10];
+        hay.extend(&table);
+        hay[10 + 16..10 + 20].copy_from_slice(&[9, 9, 9, 9]); // slot 4 holds another value in the cooked bytes
+        assert!(find_all_masked(&hay, &table, &[]).is_empty());
+        assert_eq!(find_all_masked(&hay, &table, &[4]), vec![10]);
+        assert!(find_all_masked(&hay, &table, &[3]).is_empty()); // a slot not edited still has to match
+    }
 }

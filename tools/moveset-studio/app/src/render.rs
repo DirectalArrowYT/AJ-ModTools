@@ -5,9 +5,165 @@ use glam::{Mat4, Vec3, Vec4};
 use std::f32::consts::PI;
 use wgpu::util::DeviceExt;
 
-/// the viewport renders into sRGB (shaders write linear, blending happens in linear) and egui reads the same texture
-/// through a plain Rgba8Unorm view, so it gets display values
-const COLOR: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
+/// the scene renders into float HDR as the game does (r.SceneColorFormat=4, PF_FloatRGBA): shaders write linear
+/// scene colour, blending happens unclamped. The finish pass (exposure, vignette, UE's tonemapper LUT) writes display
+/// values into OUT, which egui reads through a plain Rgba8Unorm view.
+const COLOR: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
+const OUT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
+
+const POST_SHADER: &str = r#"
+struct P { exposure: f32, vignette: f32, aspect: f32, mode: f32, bloom: f32, _a: f32, _b: f32, _c: f32 };
+@group(0) @binding(0) var scene: texture_2d<f32>;
+@group(0) @binding(1) var bloom_t: texture_2d<f32>;
+@group(0) @binding(2) var lut: texture_3d<f32>;
+@group(0) @binding(3) var smp: sampler;
+@group(0) @binding(4) var<uniform> p: P;
+struct VO { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
+@vertex fn vs(@builtin(vertex_index) i: u32) -> VO {
+    var o: VO;
+    let uv = vec2<f32>(f32((i << 1u) & 2u), f32(i & 2u));
+    o.pos = vec4<f32>(uv * vec2<f32>(2.0, -2.0) + vec2<f32>(-1.0, 1.0), 0.0, 1.0);
+    o.uv = uv;
+    return o;
+}
+fn srgb(l: vec3<f32>) -> vec3<f32> {
+    let x = clamp(l, vec3<f32>(0.0), vec3<f32>(1.0));
+    return select(pow(x, vec3<f32>(1.0 / 2.4)) * 1.055 - 0.055, x * 12.92, x < vec3<f32>(0.00313067));
+}
+@fragment fn fs(i: VO) -> @location(0) vec4<f32> {
+    let c = textureSampleLevel(scene, smp, i.uv, 0.0).rgb;
+    if (p.mode < 0.5) {
+        // finish off: the scene colour shown as it was before HDR (clamped, sRGB)
+        return vec4<f32>(srgb(c), 1.0);
+    }
+    let b = textureSampleLevel(bloom_t, smp, i.uv, 0.0).rgb * p.bloom;
+    // PostProcessCommon.ush VignetteSpace + ComputeVignetteMask (cosine-fourth)
+    let pos = i.uv * vec2<f32>(2.0, -2.0) + vec2<f32>(-1.0, 1.0);
+    let v = pos * vec2<f32>(1.0, p.aspect) * (sqrt(2.0) / sqrt(1.0 + p.aspect * p.aspect)) * p.vignette;
+    let t2 = dot(v, v);
+    let mask = 1.0 / ((t2 + 1.0) * (t2 + 1.0));
+    let lin = max((c + b) * (p.exposure * mask), vec3<f32>(0.0));
+    // PostProcessTonemap.usf ColorLookupTable: LinToLog(lin + LogToLin(0)), 32^3 LUT
+    let zero = exp2((0.0 - 444.0 / 1023.0) * 14.0) * 0.18;
+    let enc = clamp(log2(lin + zero) / 14.0 - log2(0.18) / 14.0 + 444.0 / 1023.0, vec3<f32>(0.0), vec3<f32>(1.0));
+    let uvw = enc * (31.0 / 32.0) + 0.5 / 32.0;
+    return vec4<f32>(textureSampleLevel(lut, smp, uvw, 0.0).rgb, 1.0);
+}
+"#;
+
+/// the scene depth as UE device Z (reversed, infinite, NEAR / view depth) for materials that read
+/// SceneTextures.SceneDepthTexture (depth fade): rebuilt each frame from the opaque pass (floor, fighter)
+const ZCONV_SHADER: &str = r#"
+struct Z { inv: mat4x4<f32>, r3: vec4<f32>, near: vec4<f32> };
+@group(0) @binding(0) var dep: texture_depth_2d;
+@group(0) @binding(1) var<uniform> z: Z;
+@vertex fn vs(@builtin(vertex_index) i: u32) -> @builtin(position) vec4<f32> {
+    let uv = vec2<f32>(f32((i << 1u) & 2u), f32(i & 2u));
+    return vec4<f32>(uv * vec2<f32>(2.0, -2.0) + vec2<f32>(-1.0, 1.0), 0.0, 1.0);
+}
+@fragment fn fs(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
+    let d = textureLoad(dep, vec2<i32>(pos.xy), 0);
+    if (d >= 1.0) { return vec4<f32>(0.0); } // nothing drawn: far (device Z 0)
+    let size = vec2<f32>(textureDimensions(dep));
+    let ndc = vec2<f32>(pos.x / size.x * 2.0 - 1.0, 1.0 - pos.y / size.y * 2.0);
+    var w = z.inv * vec4<f32>(ndc, d, 1.0);
+    w = w / w.w;
+    return vec4<f32>(z.near.x / max(dot(z.r3, w), 0.001), 0.0, 0.0, 0.0);
+}
+"#;
+/// the scene depth texture's format: filterable (materials sample it with their own, filtering samplers)
+const FXDEPTH: wgpu::TextureFormat = wgpu::TextureFormat::R16Float;
+
+#[repr(C)]
+#[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
+struct ZconvU {
+    inv: [[f32; 4]; 4],
+    r3: [f32; 4],
+    near: [f32; 4],
+}
+
+/// a stage's own finish, read from its BP_PostProcessVolumeActor (PostProcessComponent_Common): bloom intensity,
+/// bloom size scale, colour-grading LUT and its intensity. The viewport defaults to the training map
+/// (bloom 7 / 7, no LUT).
+pub struct StageFinish {
+    pub name: &'static str,
+    pub bloom: (f32, f32),
+    pub lut: Option<(&'static str, f32)>,
+}
+
+pub const STAGE_FINISHES: &[StageFinish] = &[
+    // the gym the match API's calibration runs use: BloomSizeScale 4 over the blueprint's intensity 4
+    StageFinish { name: "St809", bloom: (4.0, 4.0), lut: Some(("/Game/Stage/Common/Textures/LUT/LUT_st_809_time10", 0.35)) },
+];
+
+/// finish-pass settings: what UE's post-process settings resolve to in game
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Finish {
+    /// false: show the scene colour clamped, as before the HDR finish
+    pub on: bool,
+    /// exposure scale: 2^AutoExposureBias with auto exposure off (bias 1 by default: r.DefaultFeature.AutoExposure.Bias)
+    pub exposure: f32,
+    /// VignetteIntensity (UE 0.4; AJ's stage blueprint 0.6)
+    pub vignette: f32,
+    /// UE Gaussian bloom with these settings (None: off)
+    pub bloom: Option<crate::bloom::Settings>,
+}
+
+impl Default for Finish {
+    fn default() -> Finish {
+        // MS_BLOOM="intensity,size scale": another stage's bloom (St809: 4,4; the training map 7,7; "0": off)
+        let bloom = match std::env::var("MS_BLOOM").ok().map(|v| v.split(',').filter_map(|x| x.trim().parse::<f32>().ok()).collect::<Vec<_>>()) {
+            Some(v) if v.len() == 2 => Some(crate::bloom::Settings { intensity: v[0], size_scale: v[1], ..crate::bloom::Settings::aj_training() }),
+            Some(v) if v.first() == Some(&0.0) => None,
+            _ => Some(crate::bloom::Settings::aj_training()),
+        };
+        Finish { on: std::env::var_os("MS_NO_FINISH").is_none(), exposure: 2.0, vignette: 0.6, bloom }
+    }
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
+struct PostU {
+    exposure: f32,
+    vignette: f32,
+    aspect: f32,
+    mode: f32,
+    bloom: f32,
+    _pad: [f32; 3],
+}
+
+struct Post {
+    pipeline: wgpu::RenderPipeline,
+    bgl: wgpu::BindGroupLayout,
+    sampler: wgpu::Sampler,
+    lut: wgpu::TextureView,
+    black: wgpu::TextureView,
+    ubuf: wgpu::Buffer,
+    bloom: crate::bloom::Gpu,
+    /// the tonemap LUT texture, baked again when `lut_dirty`
+    lut_tex: wgpu::Texture,
+    lut_dirty: bool,
+    /// a stage's colour-grading LUT baked in (None: the training map, which has none)
+    stage_lut: Option<crate::tonemap::StageLut>,
+    zconv: wgpu::RenderPipeline,
+    zconv_bgl: wgpu::BindGroupLayout,
+    zconv_ubuf: wgpu::Buffer,
+}
+
+/// the render targets for one viewport size
+struct Target {
+    /// the finished frame (display values; egui and read_pixels read it)
+    out: wgpu::Texture,
+    out_view: wgpu::TextureView,
+    scene_view: wgpu::TextureView,
+    depth_view: wgpu::TextureView,
+    /// the scene depth as UE device Z, for depth fade
+    fxdepth_view: wgpu::TextureView,
+    zconv_bind: wgpu::BindGroup,
+    post_bind: wgpu::BindGroup,
+    bloom: crate::bloom::Chain,
+    size: [u32; 2],
+}
 const DEPTH: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 
 const SHADER: &str = r#"
@@ -84,20 +240,21 @@ struct TO { @builtin(position) clip: vec4<f32>, @location(0) n: vec3<f32>, @loca
 
 // effect mesh particles (approximate until materials are translated): the main texture's brightness is the
 // opacity, the particle colour (HDR) is the emission, rolled off with 1 - exp(-c); premultiplied alpha blend
-struct FO { @builtin(position) clip: vec4<f32>, @location(0) uv: vec2<f32>, @location(1) color: vec4<f32> };
+// sub-UV (flipbook) particles: frame A and B cells (s0), cell size and blend (s1)
+struct FO { @builtin(position) clip: vec4<f32>, @location(0) uv: vec4<f32>, @location(1) color: vec4<f32>, @location(2) blend: f32 };
 
 @vertex fn vs_fx(@location(0) p: vec3<f32>, @location(1) n: vec3<f32>, @location(2) uv: vec2<f32>,
                  @location(3) m0: vec4<f32>, @location(4) m1: vec4<f32>, @location(5) m2: vec4<f32>, @location(6) m3: vec4<f32>,
-                 @location(7) c: vec4<f32>) -> FO {
+                 @location(7) c: vec4<f32>, @location(9) s0: vec4<f32>, @location(10) s1: vec4<f32>) -> FO {
     let m = mat4x4<f32>(m0, m1, m2, m3);
     var o: FO;
     o.clip = u.view_proj * (m * vec4<f32>(p, 1.0));
-    o.uv = uv; o.color = c;
+    o.uv = vec4<f32>(uv * s1.xy + s0.xy, uv * s1.xy + s0.zw); o.color = c; o.blend = s1.z;
     return o;
 }
 
 @fragment fn fs_fx(i: FO) -> @location(0) vec4<f32> {
-    let t = textureSample(t_diffuse, s_diffuse, i.uv);
+    let t = mix(textureSample(t_diffuse, s_diffuse, i.uv.xy), textureSample(t_diffuse, s_diffuse, i.uv.zw), i.blend);
     let lum = max(t.r, max(t.g, t.b));
     let op = clamp(clamp(i.color.a, 0.0, 1.0) * lum * t.a, 0.0, 1.0);
     let e = vec3<f32>(1.0) - exp(-max(i.color.rgb, vec3<f32>(0.0)));
@@ -115,6 +272,137 @@ pub struct FxDraw {
     pub tex: String,
     pub dyn_mask: u32,
     pub inst: FxInstance,
+    /// a camera-facing quad: its model matrix is built from the camera at render time
+    pub sprite: Option<Sprite>,
+    /// the stand-in blends additively (the material is additive)
+    pub additive: bool,
+    /// the emitter it belongs to and how that emitter sorts its particles
+    pub sort: FxSort,
+}
+
+/// how an emitter orders its translucent particles (Niagara renderer SortMode, Cascade Required SortMode); UE sorts
+/// each emitter's particles on its own, at draw time from the view
+#[derive(Clone, Copy, Debug, PartialEq, Default)]
+pub enum SortMode {
+    /// simulation order (both engines' default)
+    #[default]
+    None,
+    /// far to near along the view direction (ENiagaraSortMode::ViewDepth, PSORTMODE_ViewProjDepth)
+    ViewDepth,
+    /// far to near by distance from the eye (ViewDistance, PSORTMODE_DistanceToView)
+    ViewDistance,
+    /// PSORTMODE_Age_OldestFirst (RelativeTime, high first)
+    OldestFirst,
+    /// PSORTMODE_Age_NewestFirst
+    NewestFirst,
+}
+
+impl SortMode {
+    /// from a Niagara renderer's SortMode or a Cascade Required module's SortMode string (None for custom sorts)
+    pub fn parse(s: &str) -> SortMode {
+        match s.rsplit("::").next().unwrap_or(s) {
+            "ViewDepth" | "PSORTMODE_ViewProjDepth" => SortMode::ViewDepth,
+            "ViewDistance" | "PSORTMODE_DistanceToView" => SortMode::ViewDistance,
+            "PSORTMODE_Age_OldestFirst" => SortMode::OldestFirst,
+            "PSORTMODE_Age_NewestFirst" => SortMode::NewestFirst,
+            _ => SortMode::None,
+        }
+    }
+}
+
+/// which emitter a draw belongs to (unique per emitter and renderer in a frame), its sort mode and particle age
+#[derive(Clone, Copy, Debug, Default)]
+pub struct FxSort {
+    pub group: u32,
+    pub mode: SortMode,
+    /// RelativeTime / normalized age, for the age sorts
+    pub age: f32,
+}
+
+/// the draws in drawing order: each run of one emitter's draws sorted by its mode (stable, so a particle's sections
+/// and equal keys keep their order); `depth_row` is the projection's w row (view depth = row . (p, 1))
+pub fn sort_fx(fx: &[FxDraw], depth_row: Vec4, eye: Vec3) -> Vec<&FxDraw> {
+    let mut out: Vec<&FxDraw> = fx.iter().collect();
+    let pos = |d: &FxDraw| d.sprite.map(|s| s.center).unwrap_or_else(|| Vec3::new(d.inst.model[3][0], d.inst.model[3][1], d.inst.model[3][2]));
+    let mut i = 0;
+    while i < out.len() {
+        let g = out[i].sort;
+        let mut j = i + 1;
+        while j < out.len() && out[j].sort.group == g.group && out[j].sort.mode == g.mode {
+            j += 1;
+        }
+        let key = |d: &FxDraw| -> f32 {
+            match g.mode {
+                SortMode::ViewDepth => -depth_row.dot(pos(d).extend(1.0)),
+                SortMode::ViewDistance => -(pos(d) - eye).length(),
+                SortMode::OldestFirst => -d.sort.age,
+                SortMode::NewestFirst => d.sort.age,
+                SortMode::None => 0.0,
+            }
+        };
+        if g.mode != SortMode::None {
+            out[i..j].sort_by(|a, b| key(a).total_cmp(&key(b)));
+        }
+        i = j;
+    }
+    out
+}
+
+/// the unit quad sprites draw with (x right, y up, uv (0,0) top left)
+pub const SPRITE_MESH: &str = "\u{1}sprite";
+
+/// how a sprite quad is oriented (Cascade ScreenAlignment / axis lock, Niagara sprite alignment)
+#[derive(Clone, Copy, Debug)]
+pub enum Facing {
+    /// the camera's right and up (PSA_Square, PSA_Rectangle)
+    Camera,
+    /// towards the camera position, world Z up (PSA_FacingCameraPosition)
+    CameraPosition,
+    /// up along this direction, turned to the camera (PSA_Velocity)
+    Velocity(Vec3),
+    /// fixed axes (an axis lock to a plane)
+    Plane { right: Vec3, up: Vec3 },
+    /// right along this axis, turned to the camera (EPAL_ROTATE_*)
+    Axis(Vec3),
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct Sprite {
+    pub center: Vec3,
+    /// full width and height
+    pub size: [f32; 2],
+    /// radians, about the facing normal
+    pub rot: f32,
+    pub facing: Facing,
+}
+
+impl Sprite {
+    /// model matrix for the unit quad, given the camera's world right, up and position
+    fn model(&self, right: Vec3, up: Vec3, eye: Vec3) -> Mat4 {
+        let to_cam = (eye - self.center).normalize_or_zero();
+        let spin = |r: Vec3, u: Vec3| {
+            let (s, c) = self.rot.sin_cos();
+            (r * c - u * s, u * c + r * s)
+        };
+        let (r, u) = match self.facing {
+            Facing::Camera => spin(right, up),
+            Facing::CameraPosition => {
+                let r = Vec3::Z.cross(to_cam).normalize_or(right);
+                spin(r, to_cam.cross(r).normalize_or(up))
+            }
+            Facing::Velocity(v) => {
+                let u = v.normalize_or(up);
+                (u.cross(to_cam).normalize_or(right), u)
+            }
+            Facing::Plane { right, up } => spin(right, up),
+            Facing::Axis(a) => {
+                let r = a.normalize_or(right);
+                spin(r, to_cam.cross(r).normalize_or(up))
+            }
+        };
+        let n = r.cross(u).normalize_or(to_cam);
+        Mat4::from_cols((r * self.size[0]).extend(0.0), (u * self.size[1]).extend(0.0), n.extend(0.0), self.center.extend(1.0))
+    }
 }
 
 #[repr(C)]
@@ -123,6 +411,17 @@ pub struct FxInstance {
     pub model: [[f32; 4]; 4],
     pub color: [f32; 4],
     pub dyn0: [f32; 4],
+    /// sub-UV: frame A uv offset (xy), frame B (zw)
+    pub sub: [f32; 4],
+    /// sub-UV cell size (xy), blend A->B (z)
+    pub sub2: [f32; 4],
+}
+
+impl FxInstance {
+    /// a mesh particle with its mesh's own UVs
+    pub fn mesh(model: [[f32; 4]; 4], color: [f32; 4], dyn0: [f32; 4]) -> FxInstance {
+        FxInstance { model, color, dyn0, sub: [0.0; 4], sub2: [1.0, 1.0, 0.0, 0.0] }
+    }
 }
 
 /// a material's pipeline and its resources; bind group 0 per dynamic-parameter mask (cb2 differs)
@@ -136,6 +435,10 @@ struct FxMatGpu {
     groups: std::collections::HashMap<u32, wgpu::BindGroup>,
     vf_keep: Vec<wgpu::Buffer>,
     vf_rows: usize,
+    /// slot of the NiagaraMeshVF buffer (Niagara materials); Cascade materials read none
+    vf_slot: Option<u32>,
+    /// the register that reads the scene depth (bound to the viewport's own)
+    scene_depth: Option<u32>,
     view_rows: usize,
     vsu: wgpu::Buffer,
     vsu_bind: wgpu::BindGroup,
@@ -176,7 +479,18 @@ struct Part {
     bind: wgpu::BindGroup,
 }
 
+/// the training dummy's character mesh (its own fighter), skinned each frame in world space like the attacker's
+struct VictimMesh {
+    vb: wgpu::Buffer,
+    ib: wgpu::Buffer,
+    n: u32,
+    verts: usize,
+    uv: Option<wgpu::Buffer>,
+    parts: Vec<Part>,
+}
+
 pub struct Viewport {
+    victim: Option<VictimMesh>,
     solid: wgpu::RenderPipeline,
     tex: wgpu::RenderPipeline,
     tbgl: wgpu::BindGroupLayout,
@@ -193,13 +507,151 @@ pub struct Viewport {
     mesh: Option<(wgpu::Buffer, wgpu::Buffer, u32, usize)>,
     inst_buf: Option<(wgpu::Buffer, usize)>,
     fx: wgpu::RenderPipeline,
+    /// the stand-in for additive materials
+    fx_add: wgpu::RenderPipeline,
     fx_meshes: std::collections::HashMap<String, (wgpu::Buffer, wgpu::Buffer, wgpu::Buffer)>,
     fx_tex: std::collections::HashMap<String, wgpu::BindGroup>,
     fx_white: Option<wgpu::BindGroup>,
     fx_buf: Option<(wgpu::Buffer, usize)>,
     fx_mats: std::collections::HashMap<String, Result<FxMatGpu, String>>,
-    target: Option<(wgpu::Texture, wgpu::TextureView, wgpu::TextureView, [u32; 2])>,
+    target: Option<Target>,
+    post: Post,
+    pub finish: Finish,
     pub tex_id: Option<egui::TextureId>,
+}
+
+fn post(device: &wgpu::Device) -> Post {
+    let module = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("finish"), source: wgpu::ShaderSource::Wgsl(POST_SHADER.into()) });
+    let tex = |binding, dim| wgpu::BindGroupLayoutEntry {
+        binding,
+        visibility: wgpu::ShaderStages::FRAGMENT,
+        ty: wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Float { filterable: true }, view_dimension: dim, multisampled: false },
+        count: None,
+    };
+    let bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+        label: Some("finish"),
+        entries: &[
+            tex(0, wgpu::TextureViewDimension::D2),
+            tex(1, wgpu::TextureViewDimension::D2),
+            tex(2, wgpu::TextureViewDimension::D3),
+            wgpu::BindGroupLayoutEntry { binding: 3, visibility: wgpu::ShaderStages::FRAGMENT, ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering), count: None },
+            wgpu::BindGroupLayoutEntry {
+                binding: 4,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Uniform, has_dynamic_offset: false, min_binding_size: None },
+                count: None,
+            },
+        ],
+    });
+    let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: None, bind_group_layouts: &[Some(&bgl)], immediate_size: 0 });
+    let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some("finish"),
+        layout: Some(&layout),
+        vertex: wgpu::VertexState { module: &module, entry_point: Some("vs"), buffers: &[], compilation_options: Default::default() },
+        fragment: Some(wgpu::FragmentState {
+            module: &module,
+            entry_point: Some("fs"),
+            // the LUT already holds sRGB-encoded values: write them through the plain view
+            targets: &[Some(wgpu::ColorTargetState { format: wgpu::TextureFormat::Rgba8Unorm, blend: None, write_mask: wgpu::ColorWrites::ALL })],
+            compilation_options: Default::default(),
+        }),
+        primitive: Default::default(),
+        depth_stencil: None,
+        multisample: Default::default(),
+        multiview_mask: None,
+        cache: None,
+    });
+    let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+        mag_filter: wgpu::FilterMode::Linear,
+        min_filter: wgpu::FilterMode::Linear,
+        address_mode_u: wgpu::AddressMode::ClampToEdge,
+        address_mode_v: wgpu::AddressMode::ClampToEdge,
+        address_mode_w: wgpu::AddressMode::ClampToEdge,
+        ..Default::default()
+    });
+    let n = crate::tonemap::LUT_SIZE;
+    let lut = device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("tonemap lut"),
+        size: wgpu::Extent3d { width: n, height: n, depth_or_array_layers: n },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D3,
+        format: wgpu::TextureFormat::Rgb10a2Unorm,
+        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+        view_formats: &[],
+    });
+    let black = device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("no bloom"),
+        size: wgpu::Extent3d { width: 1, height: 1, depth_or_array_layers: 1 },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: COLOR,
+        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+        view_formats: &[],
+    });
+    let ubuf = device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("finish"),
+        size: std::mem::size_of::<PostU>() as u64,
+        usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+        mapped_at_creation: false,
+    });
+    let zmod = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("scene depth"), source: wgpu::ShaderSource::Wgsl(ZCONV_SHADER.into()) });
+    let zconv_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+        label: Some("scene depth"),
+        entries: &[
+            wgpu::BindGroupLayoutEntry {
+                binding: 0,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Depth, view_dimension: wgpu::TextureViewDimension::D2, multisampled: false },
+                count: None,
+            },
+            wgpu::BindGroupLayoutEntry {
+                binding: 1,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Uniform, has_dynamic_offset: false, min_binding_size: None },
+                count: None,
+            },
+        ],
+    });
+    let zlayout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: None, bind_group_layouts: &[Some(&zconv_bgl)], immediate_size: 0 });
+    let zconv = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some("scene depth"),
+        layout: Some(&zlayout),
+        vertex: wgpu::VertexState { module: &zmod, entry_point: Some("vs"), buffers: &[], compilation_options: Default::default() },
+        fragment: Some(wgpu::FragmentState {
+            module: &zmod,
+            entry_point: Some("fs"),
+            targets: &[Some(wgpu::ColorTargetState { format: FXDEPTH, blend: None, write_mask: wgpu::ColorWrites::ALL })],
+            compilation_options: Default::default(),
+        }),
+        primitive: Default::default(),
+        depth_stencil: None,
+        multisample: Default::default(),
+        multiview_mask: None,
+        cache: None,
+    });
+    let zconv_ubuf = device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("scene depth"),
+        size: std::mem::size_of::<ZconvU>() as u64,
+        usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+        mapped_at_creation: false,
+    });
+    Post {
+        pipeline,
+        bgl,
+        sampler,
+        lut: lut.create_view(&Default::default()),
+        black: black.create_view(&Default::default()),
+        ubuf,
+        bloom: crate::bloom::Gpu::new(device, COLOR),
+        lut_tex: lut,
+        lut_dirty: true,
+        stage_lut: None,
+        zconv,
+        zconv_bgl,
+        zconv_ubuf,
+    }
 }
 
 fn uni(device: &wgpu::Device, bgl: &wgpu::BindGroupLayout) -> Uni {
@@ -249,10 +701,32 @@ const UV: wgpu::VertexBufferLayout<'static> = wgpu::VertexBufferLayout {
     step_mode: wgpu::VertexStepMode::Vertex,
     attributes: &wgpu::vertex_attr_array![2 => Float32x2],
 };
+/// effect meshes: UV0 and the vertex colour (unorm bytes, no sRGB decode: UE reads FColor vertex colours raw)
+const FXUV: wgpu::VertexBufferLayout<'static> = wgpu::VertexBufferLayout {
+    array_stride: 12,
+    step_mode: wgpu::VertexStepMode::Vertex,
+    attributes: &wgpu::vertex_attr_array![2 => Float32x2, 11 => Unorm8x4],
+};
+/// one effect mesh vertex's UV + colour as FXUV lays it out
+#[repr(C)]
+#[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
+struct FxUv {
+    uv: [f32; 2],
+    color: [u8; 4],
+}
+/// the per-vertex UV + colour buffer contents: missing UVs read 0, missing colours white
+fn fx_uv_colors(n: usize, uvs: &[[f32; 2]], colors: &[[u8; 4]]) -> Vec<FxUv> {
+    (0..n)
+        .map(|i| FxUv {
+            uv: if uvs.len() == n { uvs[i] } else { [0.0; 2] },
+            color: if colors.len() == n { colors[i] } else { [255; 4] },
+        })
+        .collect()
+}
 const FXINST: wgpu::VertexBufferLayout<'static> = wgpu::VertexBufferLayout {
-    array_stride: 96,
+    array_stride: 128,
     step_mode: wgpu::VertexStepMode::Instance,
-    attributes: &wgpu::vertex_attr_array![3 => Float32x4, 4 => Float32x4, 5 => Float32x4, 6 => Float32x4, 7 => Float32x4, 8 => Float32x4],
+    attributes: &wgpu::vertex_attr_array![3 => Float32x4, 4 => Float32x4, 5 => Float32x4, 6 => Float32x4, 7 => Float32x4, 8 => Float32x4, 9 => Float32x4, 10 => Float32x4],
 };
 const INST: wgpu::VertexBufferLayout<'static> = wgpu::VertexBufferLayout {
     array_stride: 80,
@@ -346,14 +820,14 @@ impl Viewport {
         let solid = pipe("vs_solid", "fs_main", &layout, &[VERT], false);
         let inst = pipe("vs_inst", "fs_main", &layout, &[VERT, INST], true);
         let tex = pipe("vs_tex", "fs_tex", &tlayout, &[VERT, UV], false);
-        let fx = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        let fx_pipe = |blend: wgpu::BlendState| device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("fx"),
             layout: Some(&tlayout),
             vertex: wgpu::VertexState {
                 module: &module,
                 entry_point: Some("vs_fx"),
                 compilation_options: Default::default(),
-                buffers: &[VERT, UV, FXINST],
+                buffers: &[VERT, FXUV, FXINST],
             },
             primitive: wgpu::PrimitiveState { cull_mode: None, ..Default::default() },
             depth_stencil: Some(wgpu::DepthStencilState {
@@ -368,15 +842,29 @@ impl Viewport {
                 module: &module,
                 entry_point: Some("fs_fx"),
                 compilation_options: Default::default(),
-                targets: &[Some(wgpu::ColorTargetState {
-                    format: COLOR,
-                    blend: Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
-                    write_mask: wgpu::ColorWrites::ALL,
-                })],
+                targets: &[Some(wgpu::ColorTargetState { format: COLOR, blend: Some(blend), write_mask: wgpu::ColorWrites::ALL })],
             }),
             multiview_mask: None,
             cache: None,
         });
+        let fx = fx_pipe(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING);
+        let add = wgpu::BlendComponent { src_factor: wgpu::BlendFactor::One, dst_factor: wgpu::BlendFactor::One, operation: wgpu::BlendOperation::Add };
+        let keep = wgpu::BlendComponent { src_factor: wgpu::BlendFactor::Zero, dst_factor: wgpu::BlendFactor::One, operation: wgpu::BlendOperation::Add };
+        let fx_add = fx_pipe(wgpu::BlendState { color: add, alpha: keep });
+        // the sprite quad: x right, y up, uv (0,0) at the top left, facing +z
+        let quad: Vec<[f32; 6]> = [[-0.5, 0.5], [0.5, 0.5], [0.5, -0.5], [-0.5, -0.5]].iter().map(|p| [p[0], p[1], 0.0, 0.0, 0.0, 1.0]).collect();
+        let quad_uv: [[f32; 2]; 4] = [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]];
+        let quad_idx: [u32; 6] = [0, 1, 2, 0, 2, 3];
+        let mk = |label, contents: &[u8], usage| device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: Some(label), contents, usage });
+        let mut fx_meshes = std::collections::HashMap::new();
+        fx_meshes.insert(
+            SPRITE_MESH.to_string(),
+            (
+                mk("sprite", bytemuck::cast_slice(&quad), wgpu::BufferUsages::VERTEX),
+                mk("sprite uv", bytemuck::cast_slice(&fx_uv_colors(4, &quad_uv, &[])), wgpu::BufferUsages::VERTEX),
+                mk("sprite idx", bytemuck::cast_slice(&quad_idx), wgpu::BufferUsages::INDEX),
+            ),
+        );
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
             label: Some("diffuse"),
             address_mode_u: wgpu::AddressMode::Repeat,
@@ -410,6 +898,7 @@ impl Viewport {
             si.len() as u32,
         );
         Viewport {
+            victim: None,
             u_mesh: uni(device, &bgl),
             u_floor: uni(device, &bgl),
             u_inst: uni(device, &bgl),
@@ -421,7 +910,8 @@ impl Viewport {
             parts: Vec::new(),
             inst,
             fx,
-            fx_meshes: Default::default(),
+            fx_add,
+            fx_meshes,
             fx_tex: Default::default(),
             fx_white: None,
             fx_buf: None,
@@ -432,6 +922,8 @@ impl Viewport {
             mesh: None,
             inst_buf: None,
             target: None,
+            post: post(device),
+            finish: Finish::default(),
             tex_id: None,
         }
     }
@@ -502,13 +994,19 @@ impl Viewport {
                 })
     }
 
+    /// grade with a stage's colour-grading LUT (None: none, as the training map)
+    pub fn set_stage_lut(&mut self, lut: Option<crate::tonemap::StageLut>) {
+        self.post.stage_lut = lut;
+        self.post.lut_dirty = true;
+    }
+
     pub fn has_fx_mesh(&self, key: &str) -> bool {
         self.fx_meshes.contains_key(key)
     }
 
-    pub fn add_fx_mesh(&mut self, device: &wgpu::Device, key: &str, verts: &[[f32; 6]], uvs: &[[f32; 2]], indices: &[u32]) {
+    pub fn add_fx_mesh(&mut self, device: &wgpu::Device, key: &str, verts: &[[f32; 6]], uvs: &[[f32; 2]], colors: &[[u8; 4]], indices: &[u32]) {
         let mk = |label, contents: &[u8], usage| device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: Some(label), contents, usage });
-        let uvs: Vec<[f32; 2]> = if uvs.len() == verts.len() { uvs.to_vec() } else { vec![[0.0; 2]; verts.len()] };
+        let uvs = fx_uv_colors(verts.len(), uvs, colors);
         self.fx_meshes.insert(
             key.to_string(),
             (
@@ -555,7 +1053,8 @@ impl Viewport {
 
     /// the last rendered frame as sRGB RGBA8 (width, height, pixels), read back from the GPU (blocks until done)
     pub fn read_pixels(&self, rs: &egui_wgpu::RenderState) -> Option<(u32, u32, Vec<u8>)> {
-        let (tex, _, _, [w, h]) = self.target.as_ref()?;
+        let t = self.target.as_ref()?;
+        let (tex, [w, h]) = (&t.out, &t.size);
         let (device, queue) = (&rs.device, &rs.queue);
         let row = (w * 4).div_ceil(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT) * wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
         let buf = device.create_buffer(&wgpu::BufferDescriptor {
@@ -588,6 +1087,45 @@ impl Viewport {
         Some((*w, *h, out))
     }
 
+    /// the dummy's model (None clears it): drawn with the attacker's look, textured when `parts` has images
+    pub fn set_victim(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, mesh: Option<(&[[f32; 6]], &[u32], &[[f32; 2]], &[(u32, u32, Option<&crate::import::Image>)])>) {
+        self.victim = mesh.map(|(verts, indices, uvs, parts)| {
+            let vb = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some("victim"),
+                contents: bytemuck::cast_slice(verts),
+                usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+            });
+            let ib = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some("victim idx"),
+                contents: bytemuck::cast_slice(indices),
+                usage: wgpu::BufferUsages::INDEX,
+            });
+            let textured = parts.iter().any(|p| p.2.is_some());
+            let grey = crate::import::Image { w: 1, h: 1, rgba: vec![184, 179, 173, 255] };
+            let uv = textured.then(|| device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some("victim uv"),
+                contents: bytemuck::cast_slice(uvs),
+                usage: wgpu::BufferUsages::VERTEX,
+            }));
+            let parts = if textured {
+                parts.iter().map(|&(first, count, img)| Part { first, count, bind: self.texture_bind(device, queue, img.unwrap_or(&grey)) }).collect()
+            } else {
+                Vec::new()
+            };
+            VictimMesh { vb, ib, n: indices.len() as u32, verts: verts.len(), uv, parts }
+        });
+    }
+
+    pub fn has_victim(&self) -> bool {
+        self.victim.is_some()
+    }
+
+    pub fn update_victim(&self, queue: &wgpu::Queue, verts: &[[f32; 6]]) {
+        if let Some(v) = self.victim.as_ref().filter(|v| v.verts == verts.len()) {
+            queue.write_buffer(&v.vb, 0, bytemuck::cast_slice(verts));
+        }
+    }
+
     pub fn update_mesh(&self, queue: &wgpu::Queue, verts: &[[f32; 6]]) {
         if let Some((vb, _, _, n)) = &self.mesh {
             if *n == verts.len() {
@@ -608,8 +1146,19 @@ impl Viewport {
     ) -> egui::TextureId {
         let (device, queue) = (&rs.device, &rs.queue);
         let size = [size[0].max(16), size[1].max(16)];
-        if self.target.as_ref().map(|t| t.3) != Some(size) {
-            let mk = |format, usage| {
+        if std::mem::take(&mut self.post.lut_dirty) {
+            let lut = &self.post.lut_tex;
+            let n = crate::tonemap::LUT_SIZE;
+            let data = crate::tonemap::lut_with(&crate::tonemap::Grade::aj(), self.post.stage_lut.as_ref());
+            queue.write_texture(
+                lut.as_image_copy(),
+                bytemuck::cast_slice(&data),
+                wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(n * 4), rows_per_image: Some(n) },
+                wgpu::Extent3d { width: n, height: n, depth_or_array_layers: n },
+            );
+        }
+        if self.target.as_ref().map(|t| t.size) != Some(size) {
+            let mk = |format, usage, view_formats: &[wgpu::TextureFormat]| {
                 device.create_texture(&wgpu::TextureDescriptor {
                     label: Some("viewport"),
                     size: wgpu::Extent3d { width: size[0], height: size[1], depth_or_array_layers: 1 },
@@ -618,32 +1167,57 @@ impl Viewport {
                     dimension: wgpu::TextureDimension::D2,
                     format,
                     usage,
-                    view_formats: &[],
+                    view_formats,
                 })
             };
-            let color = device.create_texture(&wgpu::TextureDescriptor {
-                label: Some("viewport"),
-                size: wgpu::Extent3d { width: size[0], height: size[1], depth_or_array_layers: 1 },
-                mip_level_count: 1,
-                sample_count: 1,
-                dimension: wgpu::TextureDimension::D2,
-                format: COLOR,
-                // COPY_SRC: read_pixels (GIF export)
-                usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_SRC,
-                view_formats: &[wgpu::TextureFormat::Rgba8Unorm],
+            // COPY_SRC: read_pixels (GIF export)
+            let out = mk(
+                OUT,
+                wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_SRC,
+                &[wgpu::TextureFormat::Rgba8Unorm],
+            );
+            let scene = mk(COLOR, wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING, &[]);
+            let depth = mk(DEPTH, wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING, &[]);
+            let depth_view = depth.create_view(&Default::default());
+            let fxdepth = mk(FXDEPTH, wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING, &[]);
+            let fxdepth_view = fxdepth.create_view(&Default::default());
+            let zconv_bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("scene depth"),
+                layout: &self.post.zconv_bgl,
+                entries: &[
+                    wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&depth_view) },
+                    wgpu::BindGroupEntry { binding: 1, resource: self.post.zconv_ubuf.as_entire_binding() },
+                ],
             });
-            let depth = mk(DEPTH, wgpu::TextureUsages::RENDER_ATTACHMENT);
-            let cv = color.create_view(&Default::default());
-            let ev = color.create_view(&wgpu::TextureViewDescriptor { format: Some(wgpu::TextureFormat::Rgba8Unorm), ..Default::default() });
-            let dv = depth.create_view(&Default::default());
+            // material bind groups hold the old scene depth view: rebuilt on the next draw
+            for g in self.fx_mats.values_mut().flatten() {
+                g.groups.clear();
+            }
+            let out_view = out.create_view(&wgpu::TextureViewDescriptor { format: Some(wgpu::TextureFormat::Rgba8Unorm), ..Default::default() });
+            let scene_view = scene.create_view(&Default::default());
+            let bloom = self.post.bloom.chain(device, COLOR, size, &scene_view, &self.post.black, &self.post.sampler);
+            let post_bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("finish"),
+                layout: &self.post.bgl,
+                entries: &[
+                    wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&scene_view) },
+                    wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(bloom.result()) },
+                    wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(&self.post.lut) },
+                    wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::Sampler(&self.post.sampler) },
+                    wgpu::BindGroupEntry { binding: 4, resource: self.post.ubuf.as_entire_binding() },
+                ],
+            });
             let mut r = rs.renderer.write();
             match self.tex_id {
-                Some(id) => r.update_egui_texture_from_wgpu_texture(device, &ev, wgpu::FilterMode::Linear, id),
-                None => self.tex_id = Some(r.register_native_texture(device, &ev, wgpu::FilterMode::Linear)),
+                Some(id) => r.update_egui_texture_from_wgpu_texture(device, &out_view, wgpu::FilterMode::Linear, id),
+                None => self.tex_id = Some(r.register_native_texture(device, &out_view, wgpu::FilterMode::Linear)),
             }
             drop(r);
-            self.target = Some((color, cv, dv, size));
+            self.target = Some(Target { out, out_view, scene_view, depth_view, fxdepth_view, zconv_bind, post_bind, bloom, size });
         }
+        let f = self.finish;
+        let pu = PostU { exposure: f.exposure, vignette: f.vignette, aspect: size[1] as f32 / size[0] as f32, mode: if f.on { 1.0 } else { 0.0 }, bloom: if f.bloom.is_some() { 1.0 } else { 0.0 }, _pad: [0.0; 3] };
+        queue.write_buffer(&self.post.ubuf, 0, bytemuck::bytes_of(&pu));
         let vp = view_proj.to_cols_array_2d();
         let w = |u: &Uni, color: [f32; 4], params: [f32; 4]| {
             queue.write_buffer(&u.buf, 0, bytemuck::bytes_of(&Uniform { view_proj: vp, color, params }))
@@ -666,6 +1240,15 @@ impl Viewport {
             }
             queue.write_buffer(&self.inst_buf.as_ref().unwrap().0, 0, bytemuck::cast_slice(spheres));
         }
+        // each emitter's particles in its sort order, from this view (UE sorts per emitter at draw time)
+        let fx_sorted = {
+            let row = |i: usize| Vec4::new(view_proj.x_axis[i], view_proj.y_axis[i], view_proj.z_axis[i], view_proj.w_axis[i]);
+            let (r0, r1, r3) = (row(0), row(1), row(3));
+            let a = glam::Mat3::from_cols(r0.truncate(), r1.truncate(), r3.truncate()).transpose();
+            let eye = -(a.inverse() * Vec3::new(r0.w, r1.w, r3.w));
+            sort_fx(fx, r3, eye)
+        };
+        let fx = &fx_sorted[..];
         if !fx.is_empty() {
             if self.fx_white.is_none() {
                 let white = crate::import::Image { w: 1, h: 1, rgba: vec![255; 4] };
@@ -683,7 +1266,20 @@ impl Viewport {
                     need.next_power_of_two().max(64),
                 ));
             }
-            let inst: Vec<FxInstance> = fx.iter().map(|d| d.inst).collect();
+            // sprites face the camera: its right and up are the projection's first two rows, the eye where clip x,
+            // y and w are zero
+            let row = |i: usize| Vec4::new(view_proj.x_axis[i], view_proj.y_axis[i], view_proj.z_axis[i], view_proj.w_axis[i]);
+            let (r0, r1, r3) = (row(0), row(1), row(3));
+            let a = glam::Mat3::from_cols(r0.truncate(), r1.truncate(), r3.truncate()).transpose();
+            let eye = -(a.inverse() * Vec3::new(r0.w, r1.w, r3.w));
+            let (right, up) = (r0.truncate().normalize_or_zero(), r1.truncate().normalize_or_zero());
+            let inst: Vec<FxInstance> = fx
+                .iter()
+                .map(|d| match &d.sprite {
+                    Some(s) => FxInstance { model: s.model(right, up, eye).to_cols_array_2d(), ..d.inst },
+                    None => d.inst,
+                })
+                .collect();
             queue.write_buffer(&self.fx_buf.as_ref().unwrap().0, 0, bytemuck::cast_slice(&inst));
             // per-frame material state: the View buffer, the VS camera, a bind group per dynamic-parameter mask
             let vparams = crate::fxmat::ViewParams { raster: view_proj, size: [size[0] as f32, size[1] as f32], time: fx_time };
@@ -694,6 +1290,7 @@ impl Viewport {
                     e.push(d.dyn_mask);
                 }
             }
+            let scene_depth = self.target.as_ref().map(|t| t.fxdepth_view.clone());
             for (key, ms) in masks {
                 let Some(Ok(g)) = self.fx_mats.get_mut(key) else { continue };
                 let (view, ue_clip, eye) = crate::fxmat::view_buffer(&vparams, g.view_rows);
@@ -704,13 +1301,19 @@ impl Viewport {
                 queue.write_buffer(&g.vsu, 0, bytemuck::bytes_of(&vsu));
                 for m in ms {
                     if !g.groups.contains_key(&m) {
-                        let b = fx_group(device, queue, g, m);
+                        let b = fx_group(device, queue, g, m, scene_depth.as_ref());
                         g.groups.insert(m, b);
                     }
                 }
             }
         }
-        let (_, cv, dv, _) = self.target.as_ref().unwrap();
+        let t = self.target.as_ref().unwrap();
+        let (cv, dv) = (&t.scene_view, &t.depth_view);
+        {
+            let r3 = Vec4::new(view_proj.x_axis[3], view_proj.y_axis[3], view_proj.z_axis[3], view_proj.w_axis[3]);
+            let zu = ZconvU { inv: view_proj.inverse().to_cols_array_2d(), r3: r3.to_array(), near: [crate::fxmat::NEAR, 0.0, 0.0, 0.0] };
+            queue.write_buffer(&self.post.zconv_ubuf, 0, bytemuck::bytes_of(&zu));
+        }
         let mut enc = device.create_command_encoder(&Default::default());
         {
             let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -751,6 +1354,25 @@ impl Viewport {
                 pass.set_index_buffer(ib.slice(..), wgpu::IndexFormat::Uint32);
                 pass.draw_indexed(0..*n, 0, 0..1);
             }
+            if let Some(v) = &self.victim {
+                pass.set_bind_group(0, &self.u_mesh.bind, &[]);
+                pass.set_vertex_buffer(0, v.vb.slice(..));
+                pass.set_index_buffer(v.ib.slice(..), wgpu::IndexFormat::Uint32);
+                match (&v.uv, v.parts.is_empty()) {
+                    (Some(uv), false) => {
+                        pass.set_pipeline(&self.tex);
+                        pass.set_vertex_buffer(1, uv.slice(..));
+                        for p in &v.parts {
+                            pass.set_bind_group(1, &p.bind, &[]);
+                            pass.draw_indexed(p.first..p.first + p.count, 0, 0..1);
+                        }
+                    }
+                    _ => {
+                        pass.set_pipeline(&self.solid);
+                        pass.draw_indexed(0..v.n, 0, 0..1);
+                    }
+                }
+            }
             if !spheres.is_empty() {
                 pass.set_pipeline(&self.inst);
                 pass.set_bind_group(0, &self.u_inst.bind, &[]);
@@ -759,6 +1381,40 @@ impl Viewport {
                 pass.set_index_buffer(self.sphere.1.slice(..), wgpu::IndexFormat::Uint32);
                 pass.draw_indexed(0..self.sphere.2, 0, 0..spheres.len() as u32);
             }
+        }
+        // the opaque pass's depth as UE device Z, which depth-fade materials read as the scene depth
+        {
+            let mut zp = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("scene depth"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &t.fxdepth_view,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::BLACK), store: wgpu::StoreOp::Store },
+                })],
+                ..Default::default()
+            });
+            zp.set_pipeline(&self.post.zconv);
+            zp.set_bind_group(0, &t.zconv_bind, &[]);
+            zp.draw(0..3, 0..1);
+        }
+        // translucency (effects) over the opaque scene
+        {
+            let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("effects"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: cv,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store },
+                })],
+                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                    view: dv,
+                    depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store }),
+                    stencil_ops: None,
+                }),
+                ..Default::default()
+            });
             if !fx.is_empty() {
                 pass.set_vertex_buffer(2, self.fx_buf.as_ref().unwrap().0.slice(..));
                 // consecutive draws of the same mesh range and material go in one instanced call
@@ -773,6 +1429,7 @@ impl Viewport {
                         && fx[j].mat == d.mat
                         && fx[j].tex == d.tex
                         && fx[j].dyn_mask == d.dyn_mask
+                        && fx[j].additive == d.additive
                     {
                         j += 1;
                     }
@@ -784,7 +1441,7 @@ impl Viewport {
                                 pass.set_bind_group(1, &g.vsu_bind, &[]);
                             }
                             _ => {
-                                pass.set_pipeline(&self.fx);
+                                pass.set_pipeline(if d.additive { &self.fx_add } else { &self.fx });
                                 pass.set_bind_group(0, &self.u_inst.bind, &[]);
                                 let bind = self.fx_tex.get(&d.tex).or(self.fx_white.as_ref()).unwrap();
                                 pass.set_bind_group(1, bind, &[]);
@@ -798,6 +1455,24 @@ impl Viewport {
                     i = j;
                 }
             }
+        }
+        if let (true, Some(b)) = (f.on, &f.bloom) {
+            self.post.bloom.encode(queue, &mut enc, &t.bloom, b);
+        }
+        {
+            let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("finish"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &t.out_view,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::BLACK), store: wgpu::StoreOp::Store },
+                })],
+                ..Default::default()
+            });
+            pass.set_pipeline(&self.post.pipeline);
+            pass.set_bind_group(0, &t.post_bind, &[]);
+            pass.draw(0..3, 0..1);
         }
         queue.submit([enc.finish()]);
         let _ = &self.bgl;
@@ -850,7 +1525,17 @@ fn mipmapped(device: &wgpu::Device, queue: &wgpu::Queue, img: &crate::import::Im
 }
 
 fn fx_material(device: &wgpu::Device, queue: &wgpu::Queue, m: &crate::fxmat::FxMaterial) -> Result<FxMatGpu, String> {
-    fx_material_with(device, queue, m, &m.vs, COLOR, true, &[VERT, UV, FXINST], std::mem::size_of::<Vsu>())
+    fx_material_with(device, queue, m, &m.vs, COLOR, true, &[VERT, FXUV, FXINST], std::mem::size_of::<Vsu>())
+}
+
+/// build a material's draw pipeline (its vertex + pixel shader) on a device, for checks
+pub fn check_fx_material(device: &wgpu::Device, queue: &wgpu::Queue, m: &crate::fxmat::FxMaterial) -> Result<(), String> {
+    let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
+    let r = fx_material(device, queue, m).map(|_| ());
+    match pollster::block_on(scope.pop()) {
+        Some(e) => Err(format!("{e}")),
+        None => r,
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -993,13 +1678,15 @@ fn fx_material_with(
         layout: &pipeline.get_bind_group_layout(1),
         entries: &[wgpu::BindGroupEntry { binding: 0, resource: vsu.as_entire_binding() }],
     });
-    let vf_rows = m.t.cbs.get(&crate::fxmat::VF_SLOT).copied().unwrap_or(0) as usize;
+    let vf_rows = m.vf_slot.and_then(|s| m.t.cbs.get(&s)).copied().unwrap_or(0) as usize;
     let view_rows = m.t.cbs.get(&crate::fxmat::VIEW_SLOT).copied().unwrap_or(0) as usize;
-    Ok(FxMatGpu { layout0: pipeline.get_bind_group_layout(0), pipeline, cbs, views, storage, samplers, groups: Default::default(), vf_keep: Vec::new(), vf_rows, view_rows, vsu, vsu_bind })
+    Ok(FxMatGpu { layout0: pipeline.get_bind_group_layout(0), pipeline, cbs, views, storage, samplers, groups: Default::default(), vf_keep: Vec::new(), vf_rows, vf_slot: m.vf_slot, scene_depth: m.scene_depth, view_rows, vsu, vsu_bind })
 }
 
 /// bind group 0 with the NiagaraMeshVF buffer for one dynamic-parameter mask
-fn fx_group(device: &wgpu::Device, queue: &wgpu::Queue, g: &mut FxMatGpu, mask: u32) -> wgpu::BindGroup {
+/// a material's bind group for one dynamic-parameter mask; `depth`: the viewport's scene depth (UE device Z) for the
+/// material's scene depth register (None: the stand-in, far)
+fn fx_group(device: &wgpu::Device, queue: &wgpu::Queue, g: &mut FxMatGpu, mask: u32, depth: Option<&wgpu::TextureView>) -> wgpu::BindGroup {
     let vf = device.create_buffer(&wgpu::BufferDescriptor {
         label: Some("fx vf"),
         size: (g.vf_rows.max(1) * 16) as u64,
@@ -1009,10 +1696,14 @@ fn fx_group(device: &wgpu::Device, queue: &wgpu::Queue, g: &mut FxMatGpu, mask: 
     queue.write_buffer(&vf, 0, bytemuck::cast_slice(&crate::fxmat::vf_buffer(g.vf_rows.max(1), mask)));
     let mut entries = Vec::new();
     for (slot, b) in &g.cbs {
-        let b = if *slot == crate::fxmat::VF_SLOT { &vf } else { b };
+        let b = if Some(*slot) == g.vf_slot { &vf } else { b };
         entries.push(wgpu::BindGroupEntry { binding: *slot, resource: b.as_entire_binding() });
     }
     for (reg, v) in &g.views {
+        let v = match depth {
+            Some(d) if g.scene_depth == Some(*reg) => d,
+            _ => v,
+        };
         entries.push(wgpu::BindGroupEntry { binding: crate::wgsl::TEX_BASE + reg, resource: wgpu::BindingResource::TextureView(v) });
     }
     for (reg, b) in &g.storage {
@@ -1061,7 +1752,7 @@ pub fn probe(device: &wgpu::Device, queue: &wgpu::Queue, m: &crate::fxmat::FxMat
         flat[i * 16..i * 16 + 16].copy_from_slice(regs);
     }
     queue.write_buffer(&g.vsu, 0, bytemuck::cast_slice(&flat));
-    let bg = fx_group(device, queue, &mut g, dyn_mask);
+    let bg = fx_group(device, queue, &mut g, dyn_mask, None);
     let target = device.create_texture(&wgpu::TextureDescriptor {
         label: Some("probe"),
         size: wgpu::Extent3d { width: 8, height: 8, depth_or_array_layers: 1 },
@@ -1124,20 +1815,141 @@ pub struct Camera {
     pub pitch: f32,
     pub dist: f32,
     pub target: Vec3,
+    /// UE's horizontal field of view in degrees (a game camera); None: Studio's own 40 degrees vertical
+    pub fov_x: Option<f32>,
 }
 
 impl Default for Camera {
     fn default() -> Self {
-        Camera { yaw: -1.2, pitch: 0.15, dist: 450.0, target: Vec3::new(0.0, 0.0, 100.0) }
+        Camera { yaw: -1.2, pitch: 0.15, dist: 450.0, target: Vec3::new(0.0, 0.0, 100.0), fov_x: None }
     }
 }
 
+/// P1's actor location above its feet (the capsule centre: 92.11 cm measured on the training stage, Pl01, by the
+/// match API's camera read-back)
+pub const ACTOR_Z: f32 = 92.11;
+
 impl Camera {
+    /// the camera the match API (ajdevtools `play` cam / `camera` pose) places relative to P1: rotation
+    /// (pitch, P1 yaw + yaw), target = P1 + (0, 0, height), camera = target - forward * dist, FOV horizontal; in
+    /// Studio's mesh space, where the fighter faces +Y (P1 yaw 90) and the view mirrors Y. Degrees and cm, as the
+    /// match API takes them; `root` is the fighter's root (feet) in mesh space.
+    pub fn game(yaw: f32, pitch: f32, dist: f32, height: f32, fov: f32, root: Vec3) -> Camera {
+        let ue_yaw = 90.0 + yaw;
+        Camera {
+            yaw: (180.0 - ue_yaw).to_radians(),
+            pitch: (-pitch).to_radians(),
+            dist,
+            target: Vec3::new(root.x, -root.y, root.z + ACTOR_Z + height),
+            fov_x: Some(fov),
+        }
+    }
+
+    /// where the eye is in mesh space (Y not mirrored)
+    pub fn eye_mesh(&self) -> Vec3 {
+        let dir = Vec3::new(self.pitch.cos() * self.yaw.cos(), self.pitch.cos() * self.yaw.sin(), self.pitch.sin());
+        let e = self.target + dir * self.dist;
+        Vec3::new(e.x, -e.y, e.z)
+    }
+
     pub fn view_proj(&self, aspect: f32) -> Mat4 {
         let dir = Vec3::new(self.pitch.cos() * self.yaw.cos(), self.pitch.cos() * self.yaw.sin(), self.pitch.sin());
         let eye = self.target + dir * self.dist;
         let view = Mat4::look_at_rh(eye, self.target, Vec3::Z);
-        let proj = Mat4::perspective_rh(40f32.to_radians(), aspect, 2.0, 20000.0);
+        // UE keeps the horizontal FOV (MaintainXFOV): the vertical one follows the viewport's aspect
+        let fov_y = self.fov_x.map(|h| 2.0 * ((h.to_radians() * 0.5).tan() / aspect).atan()).unwrap_or(40f32.to_radians());
+        let proj = Mat4::perspective_rh(fov_y, aspect, 2.0, 20000.0);
         proj * view * Mat4::from_scale(Vec3::new(1.0, -1.0, 1.0))
+    }
+}
+
+#[cfg(test)]
+mod fx_uv_tests {
+    use super::*;
+
+    #[test]
+    fn vertex_colours_or_white() {
+        // a slash mesh with colours (SM_ef_locus_*: alpha fades along the arc): passed through raw
+        let v = fx_uv_colors(2, &[[0.0, 0.0], [1.0, 0.5]], &[[255, 255, 255, 0x33], [255, 255, 255, 0xff]]);
+        assert_eq!((v[0].color, v[1].uv), ([255, 255, 255, 0x33], [1.0, 0.5]));
+        // no colours (most effect meshes): white, as UE's null colour buffer
+        let v = fx_uv_colors(2, &[[0.0, 0.0], [1.0, 0.5]], &[]);
+        assert!(v.iter().all(|x| x.color == [255; 4]));
+        assert_eq!(std::mem::size_of::<FxUv>() as u64, FXUV.array_stride);
+    }
+}
+
+#[cfg(test)]
+mod sort_tests {
+    use super::*;
+
+    fn at(z: f32, group: u32, mode: SortMode, age: f32) -> FxDraw {
+        FxDraw {
+            mesh: String::new(),
+            first: 0,
+            count: 0,
+            mat: format!("{z}"),
+            tex: String::new(),
+            dyn_mask: 0,
+            inst: FxInstance::mesh(Mat4::from_translation(Vec3::new(0.0, 0.0, z)).to_cols_array_2d(), [1.0; 4], [0.0; 4]),
+            sprite: None,
+            additive: false,
+            sort: FxSort { group, mode, age },
+        }
+    }
+
+    #[test]
+    fn emitters_sort_far_to_near_on_their_own() {
+        // camera looking down +z from the origin: view depth = z
+        let row = Vec4::new(0.0, 0.0, 1.0, 0.0);
+        let fx = vec![
+            at(1.0, 1, SortMode::ViewDepth, 0.0),
+            at(5.0, 1, SortMode::ViewDepth, 0.0),
+            at(3.0, 1, SortMode::ViewDepth, 0.0),
+            // another emitter, unsorted: keeps simulation order and stays after the first
+            at(1.0, 2, SortMode::None, 0.0),
+            at(9.0, 2, SortMode::None, 0.0),
+            // age sort: oldest (highest RelativeTime) first
+            at(0.0, 3, SortMode::OldestFirst, 0.2),
+            at(0.0, 3, SortMode::OldestFirst, 0.9),
+        ];
+        let order: Vec<(String, f32)> = sort_fx(&fx, row, Vec3::ZERO).iter().map(|d| (d.mat.clone(), d.sort.age)).collect();
+        let names: Vec<&str> = order.iter().map(|o| o.0.as_str()).collect();
+        assert_eq!(names, ["5", "3", "1", "1", "9", "0", "0"]);
+        assert_eq!((order[5].1, order[6].1), (0.9, 0.2));
+    }
+
+    #[test]
+    fn sort_mode_names() {
+        assert_eq!(SortMode::parse("ENiagaraSortMode::ViewDepth"), SortMode::ViewDepth);
+        assert_eq!(SortMode::parse("PSORTMODE_DistanceToView"), SortMode::ViewDistance);
+        assert_eq!(SortMode::parse("ENiagaraSortMode::CustomAscending"), SortMode::None);
+        assert_eq!(SortMode::parse(""), SortMode::None);
+    }
+}
+
+#[cfg(test)]
+mod game_cam_tests {
+    use super::*;
+
+    #[test]
+    fn match_api_pose_in_mesh_space() {
+        // pose 180,-5,900,20: in front of the fighter (it faces +Y), slightly above the target, 900 away
+        let c = Camera::game(180.0, -5.0, 900.0, 20.0, 30.0, Vec3::ZERO);
+        let target = Vec3::new(0.0, 0.0, ACTOR_Z + 20.0);
+        let e = c.eye_mesh();
+        assert!((e - target).length() - 900.0 < 1e-2);
+        assert!(e.y > 890.0 && e.x.abs() < 1e-2, "{e}");
+        // pitch -5 looks down: the eye is above the target by dist * sin 5
+        assert!((e.z - target.z - 900.0 * 5f32.to_radians().sin()).abs() < 0.05, "{e}");
+        // yaw 90 (UE: P1 yaw + 90 = 180, looking down -X): the eye is on +X
+        let e = Camera::game(90.0, 0.0, 300.0, 0.0, 30.0, Vec3::ZERO).eye_mesh();
+        assert!(e.x > 299.0 && e.y.abs() < 1e-2, "{e}");
+        // the target sits in the middle of the screen; FOV 30 horizontal at 16:9 is about 17.1 vertical
+        let vp = c.view_proj(16.0 / 9.0);
+        let p = vp * Vec3::new(target.x, -target.y, target.z).extend(1.0);
+        assert!((p.x / p.w).abs() < 1e-4 && (p.y / p.w).abs() < 1e-4);
+        let fy = 2.0 * ((15f32.to_radians()).tan() / (16.0 / 9.0)).atan();
+        assert!((fy.to_degrees() - 17.15).abs() < 0.05);
     }
 }

@@ -31,7 +31,7 @@ fn f(v: &Value) -> f32 {
 /// the scenario a recording ran (calib/scenarios.py): move, dummy, button presses, hold
 fn scenario(label: &str) -> Option<(&'static str, DummyOpts, Press, u32)> {
     let every6 = |n: u32| Press::At((0..n).step_by(6).map(|i| i + 1).collect());
-    let d = |stance, tech| DummyOpts { stance, tech, wall: None };
+    let d = |stance, tech| DummyOpts { stance, tech, wall: None, walls: Vec::new() };
     Some(match label.split_whitespace().next()? {
         "reach" => ("Melee", d(Stance::Stand, false), Press::At(vec![1]), 2),
         "chain" => ("Melee", d(Stance::Stand, false), every6(240), 2),
@@ -52,7 +52,7 @@ fn scenario(label: &str) -> Option<(&'static str, DummyOpts, Press, u32)> {
                 _ => return None,
             };
             let block = w.get(3) == Some(&"block");
-            (attack, if block { d(Stance::Guard, false) } else { d(Stance::Stand, false) }, Press::At(vec![1]), 3)
+            (attack, if block { d(Stance::Guard, false) } else { d(Stance::Stand, true) }, Press::At(vec![1]), 3)
         }
         _ => return None,
     })
@@ -74,6 +74,20 @@ fn wall_along(obs: &Value, o: &Value) -> Option<f32> {
     if uy > 0.2 { t = t.min((b[3] - oy) / uy); }
     if uy < -0.2 { t = t.min((b[2] - oy) / uy); }
     (t < f32::MAX).then_some(t)
+}
+
+/// the measured stage bounds as the four wall planes in the sim's frame (the attacker's start at the origin, FWD
+/// along the recording's line, -X its side): a fighter centre stays where n . pos <= d
+fn walls(obs: &Value, o: &Value) -> Vec<(glam::Vec3, f32)> {
+    let b: Vec<f32> = obs["bounds"].as_array().map(|a| a.iter().map(f).collect()).unwrap_or_default();
+    let (ox, oy) = (f(&o["origin"][0]), f(&o["origin"][1]));
+    let (ux, uy) = (f(&o["dir"][0]), f(&o["dir"][1]));
+    if b.len() != 4 || (ux == 0.0 && uy == 0.0) {
+        return Vec::new();
+    }
+    // world x - ox = y ux + x uy, world y - oy = y uy - x ux (sim x, y)
+    let v = |x: f32, y: f32| glam::Vec3::new(x, y, 0.0);
+    vec![(v(uy, ux), b[1] - ox), (v(-uy, -ux), ox - b[0]), (v(-ux, uy), b[3] - oy), (v(ux, -uy), oy - b[2])]
 }
 
 /// length of the run of `key` flags starting within two frames of `i`
@@ -158,7 +172,8 @@ pub fn parity(pl: &str) -> String {
     match r {
         Err(_) if pl != measured => format!(
             "parity {pl}: no AJBot recordings of {pl} yet: hit stop, damage and scaling use {measured}'s measured rules; \
-             reactions, knockback and tracking are unmeasured (the dummy holds where it is hit)"
+             reactions run the game's damage Lua (checked against {measured}'s: `--react-check {measured}`); tracking \
+             is unmeasured"
         ),
         Err(e) => format!("parity {pl}: the check failed: {e:#}"),
         Ok((n, acc)) => {
@@ -184,10 +199,12 @@ fn check(pl: &str) -> Result<(usize, [Acc; 2])> {
     if obs["fighter"].as_str() != Some(pl) {
         bail!("calib/obs has recordings of {} only", obs["fighter"].as_str().unwrap_or("?"));
     }
+    // the recordings' dummy, not the training stage's default
+    let _victim = dummy::VictimGuard::set(dummy::recorded_dummy());
     let rules = dummy::rules();
-    let hp = dummy::hp(pl).unwrap_or(250.0);
+    let hp = dummy::hp(dummy::recorded_dummy()).unwrap_or(250.0);
     // the recordings ran on the unmodded game
-    let vanilla = Project { dir: PathBuf::new(), name: String::new(), edits: Vec::new(), timing: Vec::new(), notifies: Vec::new(), adds: Vec::new(), vanilla: true, fx: Vec::new(), fx_copies: Vec::new() };
+    let vanilla = Project { dir: PathBuf::new(), name: String::new(), edits: Vec::new(), timing: Vec::new(), notifies: Vec::new(), adds: Vec::new(), vanilla: true, fx: Vec::new(), fx_copies: Vec::new(), aura: Vec::new(), cam: Vec::new() };
     let (fm, fi) = crate::cli::fighter(pl, Some(&vanilla))?;
     let quiet = |_: String| {};
     let mut acc = [Acc::default(), Acc::default()];
@@ -221,6 +238,7 @@ fn check(pl: &str) -> Result<(usize, [Acc; 2])> {
         let ho = label.ends_with(" ho");
         let mut d = d;
         d.wall = wall_along(&obs, o);
+        d.walls = walls(&obs, o);
         let Acc { e_frame, e_dmg, e_hsd, e_hsa, e_dpos, e_dz, e_apos, e_rend, react_ok, react_n, missing, extra, whiff_ok, whiff_n, e_pspawn, e_ppos, e_plife, p_missing, p_extra, e_afree, e_dfree, e_adv, adv_n } = &mut acc[ho as usize];
         let ai = crate::cli::attack_index(&fi, attack)?;
         let opts = Opts { press, hold, target_dist: f(&o["gap0"]), max_frames: fr.len() as u32 + 5, dummy: Some(d.clone()), ..Opts::default() };
@@ -260,6 +278,7 @@ fn check(pl: &str) -> Result<(usize, [Acc; 2])> {
         *extra += r.hits.len().saturating_sub(ohits.len());
         // positions, frame by frame where both exist
         let (mut dsum, mut dn) = (0.0, 0);
+        let (mut asum, mut an) = (0.0, 0);
         for sf in &r.frames {
             let i = sf.n as usize - 1;
             let Some(of) = fr.get(i) else { break };
@@ -271,7 +290,10 @@ fn check(pl: &str) -> Result<(usize, [Acc; 2])> {
                 dn += 1;
             }
             if sf.anim.is_some() {
-                e_apos.add(sf.pos.dot(FWD) - f(&of["a"][0]));
+                let e = sf.pos.dot(FWD) - f(&of["a"][0]);
+                e_apos.add(e);
+                asum += e.abs();
+                an += 1;
             }
         }
         // projectiles (recordings with a 'prj' list: phase 3), matched by spawn order: spawn frame, place at
@@ -366,11 +388,12 @@ fn check(pl: &str) -> Result<(usize, [Acc; 2])> {
             );
         }
         say!(
-            "  {label:18} hits {}/{}  {}  dummy pos err {:.1} cm mean{}{}{fdtxt}",
+            "  {label:18} hits {}/{}  {}  dummy pos err {:.1} cm, attacker {:.1} cm mean{}{}{fdtxt}",
             r.hits.len(),
             ohits.len(),
             line.join(" "),
             if dn > 0 { dsum / dn as f32 } else { 0.0 },
+            if an > 0 { asum / an as f32 } else { 0.0 },
             d.wall.map(|w| format!("  (wall at {w:.0} cm)")).unwrap_or_default(),
             if ptxt.is_empty() { String::new() } else { format!("\n    projectiles{ptxt}") }
         );

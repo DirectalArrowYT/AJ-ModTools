@@ -455,7 +455,7 @@ pub fn unpack(code: &[u8], size: usize, oodle: Option<&std::path::Path>) -> Resu
         return Ok(code.to_vec());
     }
     if code.first() == Some(&0x8C) {
-        return oodle_decompress(code, size, oodle.context("Oodle-compressed shader and no Oodle library")?);
+        return oodle_decompress(code, size, oodle.context("Oodle-compressed shader and no Oodle library (set MS_OODLE, or put liboodle-data-shared.so / oodle-data-shared.dll next to fmcli)")?);
     }
     lz4(code, size)
 }
@@ -507,37 +507,24 @@ fn lz4(code: &[u8], size: usize) -> Result<Vec<u8>> {
     Ok(out)
 }
 
-#[cfg(windows)]
+/// OodleLZ_Decompress from the library at `lib`, loaded once (on every platform: a per-shader load and unload
+/// was the Linux path's only difference)
 fn oodle_decompress(code: &[u8], size: usize, lib: &std::path::Path) -> Result<Vec<u8>> {
     type F = unsafe extern "C" fn(
         *const u8, isize, *mut u8, isize, i32, i32, i32, *mut u8, isize, *mut u8, *mut u8, *mut u8, isize, i32,
     ) -> isize;
-    static LIB: std::sync::OnceLock<Result<libloading::Library, String>> = std::sync::OnceLock::new();
-    let l = LIB
-        .get_or_init(|| unsafe { libloading::Library::new(lib) }.map_err(|e| format!("{}: {e}", lib.display())))
-        .as_ref()
-        .map_err(|e| anyhow::anyhow!("{e}"))?;
-    let f: libloading::Symbol<F> = unsafe { l.get(b"OodleLZ_Decompress\0")? };
-    let mut out = vec![0u8; size];
-    let n = unsafe {
-        f(
-            code.as_ptr(), code.len() as isize, out.as_mut_ptr(), size as isize, 1, 0, 0,
-            std::ptr::null_mut(), 0, std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut(), 0, 3,
-        )
+    static LIBS: std::sync::Mutex<Vec<(std::path::PathBuf, &'static libloading::Library)>> = std::sync::Mutex::new(Vec::new());
+    let l: &'static libloading::Library = {
+        let mut libs = LIBS.lock().unwrap_or_else(|e| e.into_inner());
+        match libs.iter().find(|(p, _)| p == lib) {
+            Some((_, l)) => l,
+            None => {
+                let l: &'static libloading::Library = Box::leak(Box::new(unsafe { libloading::Library::new(lib) }.with_context(|| lib.display().to_string())?));
+                libs.push((lib.to_path_buf(), l));
+                l
+            }
+        }
     };
-    if n <= 0 {
-        bail!("Oodle decompress failed");
-    }
-    out.truncate(n as usize);
-    Ok(out)
-}
-
-#[cfg(not(windows))]
-fn oodle_decompress(code: &[u8], size: usize, lib: &std::path::Path) -> Result<Vec<u8>> {
-    type F = unsafe extern "C" fn(
-        *const u8, isize, *mut u8, isize, i32, i32, i32, *mut u8, isize, *mut u8, *mut u8, *mut u8, isize, i32,
-    ) -> isize;
-    let l = unsafe { libloading::Library::new(lib) }.with_context(|| lib.display().to_string())?;
     let f: libloading::Symbol<F> = unsafe { l.get(b"OodleLZ_Decompress\0")? };
     let mut out = vec![0u8; size];
     let n = unsafe {

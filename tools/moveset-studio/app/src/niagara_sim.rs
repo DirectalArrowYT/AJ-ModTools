@@ -523,6 +523,11 @@ pub struct Particle {
     /// bit k: the emitter writes DynamicMaterialParameter set k
     pub dyn_mask: u32,
     pub age01: f32,
+    /// sprite renderers: size (full width, height), rotation (degrees), sub-UV image index, velocity
+    pub sprite_size: [f32; 2],
+    pub sprite_rot: f32,
+    pub sub_image: f32,
+    pub vel: Vec3,
 }
 
 impl Sim {
@@ -541,6 +546,18 @@ impl Sim {
         let col = self.attr(ei, "Color");
         let dynp = self.attr(ei, "DynamicMaterialParameter");
         let age = self.attr(ei, "NormalizedAge");
+        // the first sprite renderer's bindings, else the first mesh renderer's (a binding names its attribute in
+        // DataSetName, else the default)
+        let rs = &self.sys.emitters[ei].renderers;
+        let sr = rs.iter().find(|r| r.enabled && r.kind == "Sprite").or_else(|| rs.iter().find(|r| r.enabled && r.kind == "Mesh"));
+        let bound = |b: &str, d: &str| {
+            let n = sr.and_then(|r| r.props[b]["DataSetName"].as_str()).unwrap_or(d).to_string();
+            self.attr(ei, &n)
+        };
+        let srot = bound("SpriteRotationBinding", "SpriteRotation");
+        let sub = bound("SubImageIndexBinding", "SubImageIndex");
+        let vel = bound("VelocityBinding", "Velocity");
+        let ssize = bound("SpriteSizeBinding", "SpriteSize").or(ssize);
         let mut dyn_mask = dynp.is_some() as u32;
         for (k, n) in ["DynamicMaterialParameter1", "DynamicMaterialParameter2", "DynamicMaterialParameter3"].iter().enumerate() {
             if self.attr(ei, n).is_some() {
@@ -562,6 +579,10 @@ impl Sim {
                     dyn0: [g(&dynp, 0, 0.0), g(&dynp, 1, 0.0), g(&dynp, 2, 0.0), g(&dynp, 3, 0.0)],
                     dyn_mask,
                     age01: g(&age, 0, 0.0),
+                    sprite_size: [g(&ssize, 0, 50.0), g(&ssize, 1, 50.0)],
+                    sprite_rot: g(&srot, 0, 0.0),
+                    sub_image: g(&sub, 0, 0.0),
+                    vel: Vec3::new(g(&vel, 0, 0.0), g(&vel, 1, 0.0), g(&vel, 2, 0.0)),
                 }
             })
             .collect()

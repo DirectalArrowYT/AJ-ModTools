@@ -51,6 +51,19 @@ class T(unittest.TestCase):
         self.assertIn('HeroGame/Content/DB/Character/Player/Pl01/GaugeParam.json', [n for n, _ in files])
         self.assertFalse(os.path.exists(pak[:-4] + '.sig'))
 
+    def test_dblist_ship_without_additions(self):
+        # a dblist with a line removed (a dropped DB file) and nothing to add still goes in with --dblist-ship
+        src = os.path.join(self.d, 'src2')
+        put(src, 'HeroGame/Content/DB/Character/Player/Pl01/GaugeParam.json', b'{}')
+        base = os.path.join(self.d, 'base.txt')
+        open(base, 'wb').write(b'Character/Player/Pl01/GaugeParam.json\r\nZ/Z.json\r\n')
+        pak = os.path.join(self.d, 'zzz_Drop_P.pak')
+        run('build', src, pak, '--dblist', base, '--no-sig')
+        self.assertNotIn('DB/dblist.txt', [n for n, _ in pakbuild.read_pak(pak)[1]])
+        run('build', src, pak, '--dblist', base, '--dblist-ship', '--no-sig')
+        got = {n: e['data'] for n, e in pakbuild.read_pak(pak)[1]}
+        self.assertEqual(got['DB/dblist.txt'], b'Character/Player/Pl01/GaugeParam.json\r\nZ/Z.json\r\n')
+
     def test_merge_keeps_known(self):
         merged, added = pakbuild.merge_dblist(b'X/a.json\r\nX/b.json\r\n', ['x/A.json', 'X/c.json', 'Y/d.json'])
         self.assertEqual(added, ['X/c.json', 'Y/d.json'])

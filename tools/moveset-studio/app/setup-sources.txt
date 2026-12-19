@@ -1,0 +1,34 @@
+# Where Settings > Setup may download a helper from. Built into Studio (src/setup.rs reads it at compile time).
+#
+#   <tool> | <platform> | <url> | <sha256> | <licence note>
+#
+# tool:     fmcli, retoc, uatool or oodle (never any game file)
+# platform: linux-x86_64 or windows-x86_64
+# url:      an https URL of the file itself or of a .zip / .tar.gz / .tar.xz holding it. Empty or TODO: no Download
+#           button, only Browse (the source is not confirmed yet)
+# sha256:   the file's sha256 (hex). Required: a download that doesn't match is thrown away
+# licence:  why it may be redistributed, shown next to the button
+#
+# Only add a source whose licence allows redistribution and whose file you have checked. Do not guess URLs.
+
+# retoc (IoStore containers), MIT. Upstream release v0.1.5 (github.com/trumank/retoc), sha256s from its release
+# page, checked 2026-12-19. Studio otherwise used retoc built from that repo (cargo install --git).
+retoc | linux-x86_64   | https://github.com/trumank/retoc/releases/download/v0.1.5/retoc_cli-x86_64-unknown-linux-gnu.tar.xz | 3c309a4aea0c6d0a5c6ee31b1d1b32768eb86ac67e3a1890d677eabe6ce26b36 | retoc v0.1.5 by trumank, MIT licence
+retoc | windows-x86_64 | https://github.com/trumank/retoc/releases/download/v0.1.5/retoc_cli-x86_64-pc-windows-msvc.zip | cc036b06ad3bdcf7003690b00d82719980c374e48a95bf0654f9959148d263aa | retoc v0.1.5 by trumank, MIT licence
+
+# Oodle (oodle-data-shared, Epic Games / RAD; proprietary). The WorkingRobot/OodleUE build that FModel's CUE4Parse
+# itself downloads (CUE4Parse/Compression/OodleHelper.cs, release 2026-06-04-1357 = Oodle 2.9.16). The Linux .so is
+# byte-identical to the one our fmcli fetched. Same terms as FModel's own download.
+oodle | linux-x86_64   | https://github.com/WorkingRobot/OodleUE/releases/download/2026-06-04-1357/gcc-x64-release.zip | 458c66945ea6124d4f6fcf64cec5601ab230f61f6677a6ecab6cca621a9d0e11 | Oodle 2.9.16 (Epic Games), the OodleUE build FModel downloads
+oodle | windows-x86_64 | https://github.com/WorkingRobot/OodleUE/releases/download/2026-06-04-1357/clang-cl-x64-release.zip | 37f816a3e8f5a65a11f6defc8c28c0508287602767741ba4803c6a21a62a877b | Oodle 2.9.16 (Epic Games), the OodleUE build FModel downloads
+
+# uatool (UAssetAPI wrapper, tools/moveset-studio/uatool, MIT) is not listed here: tools/release-studio.sh ships it
+# self-contained in each Moveset Studio release (uatool-<tag>-linux-x64.tar.gz / -windows-x64.zip), and Setup's
+# Download takes it from the latest release, checked against that release's SHA256SUMS (src/update.rs).
+
+# fmcli (FModel.Cli in our FModel fork, public at github.com/DirectalArrowYT/FModel branch linux-custom, CUE4Parse at
+# github.com/DirectalArrowYT/CUE4Parse; GPL-3.0, so the source is alongside). The fork's release `release`
+# (self-contained, built from linux-custom ae0bdbfd, no games.json), sha256s from its SHA256SUMS and checked against
+# a fresh download 2026-12-19. Linux: fmcli/fmcli in the tar.gz; Windows: fmcli.exe at the zip's root.
+fmcli | linux-x86_64   | https://github.com/DirectalArrowYT/FModel/releases/download/release/fmcli-linux-x64.tar.gz | 25e5133d73886f4d855a446f61156e78c3008a015380023a114a4582565ada74 | fmcli from our FModel fork, GPL-3.0 (source at github.com/DirectalArrowYT/FModel)
+fmcli | windows-x86_64 | https://github.com/DirectalArrowYT/FModel/releases/download/release/fmcli-win-x64.zip | 67e6d2231ca3426070207358813af86c2a9598d9527aefcc6c00a7a7583627b3 | fmcli from our FModel fork, GPL-3.0 (source at github.com/DirectalArrowYT/FModel)

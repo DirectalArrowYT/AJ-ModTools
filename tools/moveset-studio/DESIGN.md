@@ -65,11 +65,11 @@ One attack name (`Unique1`, `Melee`, ...) ties four layers together (see `resear
 | Timing: hit and cancel windows, projectile spawns, counter windows, speed windows (`ANS_AnimSpeed`), sections | `AM_*` montages | yes | **no**: round-tripped through UAssetAPI JSON and retoc. Our mods already ship montages retimed this way |
 | New montage for a new move | | yes (cloned from an existing montage, clip reference swapped) | no |
 | Effects, sounds, face changes (`AN_PlayEffect`, sound and `ANS_ChangeFace` notifies) | on the `AnimSequence` clips, not the montages | yes: moved or added as montage notifies (montage notifies fire too) | no |
-| Animation clips | `AnimSequence` (ACL-compressed) | imported, previewed at once | **yes**, in the background |
+| Animation clips | `AnimSequence` (mostly UE's PerTrack codec; some ACL) | imported, previewed at once | **no** (2026-12-19): Studio writes them itself, `animseq.rs` |
 | New effect systems | Niagara / Cascade | placing and retiming existing ones: yes. Authoring new ones: later | **yes** for new systems |
 | Meshes, materials | | no (out of scope) | yes |
 
-So the only bake on the normal path is "I made a new animation". Everything else exports in seconds.
+Since 2026-12-19 new clips export without UE too (NO_UNREAL_PLAN.md), so nothing on the normal path needs a cook.
 
 ## 3. Animations: Blender <-> app
 
@@ -78,9 +78,12 @@ So the only bake on the normal path is "I made a new animation". Everything else
   viewport on the fighter's skeleton, with hitboxes and effects, before any cook.
 - **Out:** export the fighter's mesh (`.psk`/glTF) and any clip (`.psa`) to open in Blender, including a
   vanilla clip as a starting point.
-- **Bake:** new clips queue for a headless UE 5.4 import + `-iterate` cook (the `ue-pipeline` and
-  `tools/anim/ue` scripts, `patch_skeleton_guid.py`), locally or on another machine over ssh. The app shows
-  the bake state per clip; until it finishes, the exported pak uses the last baked version.
+- **Bake (no UE):** a new clip is a `clip` line in montages.txt (`--clip`); export resamples it to 60 fps and writes a
+  cooked AnimSequence itself (`animseq.rs`): a vanilla PerTrack clip cloned as the donor (its skeleton GUID, so no GUID
+  patch), our tracks stored as Float96NoW, checked by decoding them back and after the container round trip. The
+  viewport previews the project file the same way. GUI: a step's Replace... > "A clip from Blender"; Changes > re-import
+  after a new Blender export (clipui.rs). The UE scripts (`ue-pipeline`, `tools/anim/ue`) stay for meshes and
+  new effect systems. See NO_UNREAL_PLAN.md.
 - **Root motion:** applied in the viewport, so reach and travel look right.
 
 ## 4. Lua move scripts
@@ -150,7 +153,8 @@ export (seconds)
   DB + Lua ──pakbuild/UnrealPak──▶ <mod>loose_P.pak
   montages ──uatool fromjson ─ retoc to-zen──▶ <mod>_P.utoc/.ucas
 
-bake (background, only for new clips / effect systems)
+new clips (animseq.rs, no UE): .ueanim ─resample 60 fps─ donor clip + Float96NoW tracks ─uatool fromjson──▶ same pack step
+bake (UE, only for new effect systems / meshes)
   .psa/.ueanim ──UE 5.4 headless import + -iterate cook ─ GUID patch──▶ same pack step
 ```
 
@@ -161,7 +165,7 @@ bake (background, only for new clips / effect systems)
 - **GPU emitters and materials** won't be exact (see 5).
 - **Lua stand-in API.** The game has many native functions; the preview needs enough of them to run real
   move scripts. Grows over time; unknown calls log and continue.
-- **Animation bake** still needs UE 5.4 installed somewhere. For other modders that's their own machine.
+- **Animation bake** no longer needs UE (animseq.rs); not yet checked in game. New effect systems and meshes still do.
 - **Hitbox details**: confirm shapes other than spheres and the space `相対座標` is in, once, against the game.
 - **Unversioned C++ data assets** (some gadget/data assets) need a usmap; montages, DB and effects do not.
 
@@ -429,6 +433,97 @@ Status (2026-12-10): pieces 1 to 5 are built.
   patched in place. A material parameter the instance inherits can't be added. And no exported edit has been seen
   in game: that needs an install through Ajbot folder git sync and a capture. The container's priority over the
   mod's own `zzz_AltAFO_P` hasn't been checked either.
+
+## 9i. Cascade and sprites status (2026-12-16)
+
+Cascade systems (`P_ef_*`, two thirds of the game's effects; Bakugo uses them for nearly everything) now play in the
+viewport like the Niagara runs: per notify, stepped at 1/60 s from its start, kept per frame, so scrubbing scrubs them.
+
+- `cascade.rs` reads the system from fmcli json (exports referenced by index; the first copy only) and runs UE 5.4's
+  CPU tick, ported from `ParticleEmitterInstances.cpp` and the modules' Spawn/Update: emitter time and loops
+  (legacy and new emitter time), delay (first loop only), duration ranges, kill / reset / update / spawn / integrate in
+  that order, rate + bursts (legacy and new spawning: one spawn time per batch vs. staggered), world-space spawn
+  interpolation, `EmitterToSimulation` for local and world emitters, the mesh rotation payload.
+- Distributions: the cooked `FRawDistribution` lookup table (TimeScale/TimeBias, entry lerp; op 1 plain, 2 random
+  between two entries with locked axes, 3 extreme); without a table the distribution object (constant, uniform,
+  constant/uniform curves with linear/constant/cubic keys, particle parameters read as their constant).
+- Modules simulated: Required, Spawn, Lifetime, Size, SizeMultiplyLife, SizeScale, Velocity, VelocityOverLifetime,
+  Color, ColorOverLife, ColorScaleOverLife, Rotation, RotationRate, RotationOverLifetime, RotationRateMultiplyLife,
+  SubUV (linear, blend, random), AccelerationDrag, Acceleration, AccelerationConstant, AccelerationOverLifetime,
+  Location, LocationPrimitiveSphere/Cylinder, MeshRotation, MeshRotationRate(MultiplyLife), ParameterDynamic (user
+  set and velocity; feeds the material's dynamic parameter), OrientationAxisLock. Anything else is listed per emitter
+  as "not simulated" in the Effects panel and `--fx` (vector fields, orbit, collision, kill volumes, lights, events,
+  spawn per unit, ...).
+- Drawn: sprite emitters as camera-facing quads (ScreenAlignment square/rectangle/velocity/facing camera position,
+  axis locks), with SubUV cells; mesh emitters (TypeDataMesh) through the mesh particle path, transform as
+  `FDynamicMeshEmitterData::CalculateParticleTransform` (pre-rotation from RollPitchYawRange, size times component
+  scale). Beam/ribbon/trail type data are not drawn (listed).
+- Niagara sprite renderers draw too (SpriteSize/SpriteRotation/SubImageIndex/Velocity through the renderer's bindings,
+  SubImageSize, unaligned or velocity-aligned; custom alignment/facing are drawn camera-facing and listed).
+- Sprites go through the material's Niagara mesh-VF pixel shader (9g) on a quad, with the UVs moved into the sub-UV
+  frame; the stand-in shader blends the two frames and adds for additive materials. Cascade mesh particles use the same
+  Niagara mesh-VF shader (AJ's effect masters are compiled for both vertex factories, same interpolants).
+- `matshader.rs`: textures a master only names through its cooked `CachedExpressionData.ReferencedTextures` (e.g. the
+  wind-noise textures of the jab trails) were read as white; they now resolve, for Niagara too.
+- Checks: `--fx <P_ef_...> [--assets] [--sim N]` prints emitters, modules, assets and per-frame counts; unit tests
+  for lookup tables, curves, sub-UV cells and a burst's lifetime. Screenshots of Pl02 Quirk 1 (P_ef_Pl02_attack:
+  spikes, flame flipbooks, sparks, smoke), jab 2 (wind-swoosh trail), jab 3 (speed lines), jab 4 (Niagara
+  hand bombs with their sprite fire clouds).
+
+Ours, not measured: random streams (UE seeds per component), GPU Cascade emitters run on the CPU from the same
+modules (no vector fields), a state notify stops spawning at its end (AJ's ANS may destroy instead), sprites use the
+mesh-VF compile of their material (the sprite VF's own shader isn't translated; sub-UV blending only in the stand-in),
+camera-facing mesh particles and mesh axis locks aren't applied, PivotOffset isn't applied. No in-game side by side
+yet, and colours still clamp per draw (9g "HDR"), so bright HDR particle colours read yellow-white.
+
+## 9j. The game's frame finish (2026-12-17)
+
+The viewport now renders the scene into float HDR (Rgba16Float), as the game does (`r.SceneColorFormat=4`), and
+finishes the frame with a pass that does what UE's tonemap pass does (`render.rs` POST_SHADER, `tonemap.rs`):
+scene × exposure × vignette, then a 32³ colour LUT indexed by UE's log encoding (PostProcessTonemap.usf
+ColorLookupTable), baked on the CPU by a port of PostProcessCombineLUTs.usf (FilmToneMap, blue correction, gamut
+expansion, ColorCorrectAll). `MS_NO_FINISH=1` shows the old clamped look for comparison.
+
+What the game's settings resolve to (read from the paks, not guessed):
+- Every stage has a `BP_PostProcessVolumeActor` (/Game/Adventure/Blueprint/Stage). Its post-process component turns
+  the film curve off: ToneCurveAmount 0, ExpandGamut 0, ColorGamma (0.869, 0.869, 0.92), VignetteIntensity 0.6,
+  AutoExposureMin/MaxBrightness 1, BloomIntensity 4, BloomSizeScale 20, CharacterBloomIntensity 0.7 (an AJ field).
+  So colours above 1 clip to white as in LDR; the glow around bright effects is bloom. `tonemap::Grade::aj()`.
+- Stage instances override a few: the training map (Stage/Network/NetworkMatchingTraining) has BloomIntensity 7,
+  BloomSizeScale 7, no ambient occlusion and no colour-grading LUT; St102 adds a grading LUT (LUT_st102_time10).
+  Cooked instances only store values that differ from the blueprint, so the bOverride flags come from the blueprint.
+- Exposure: auto exposure off in DefaultEngine.ini (min = max brightness 1), AutoExposureBias not set, so the scale
+  is 2^r.DefaultFeature.AutoExposure.Bias = 2 (UE default 1). Materials write scene colour × View.PreExposure and
+  the tonemapper undoes it, so the viewport feeds PreExposure 1 and applies 2 in the finish.
+- Bloom (`bloom.rs`) is stock UE 5.4 Gaussian bloom, which AJ runs unchanged (Ghidra on the box's AJGAME project:
+  AddGaussianBloomPasses at 0x14265ca20 matches stock; BloomSetup skipped at threshold -1). It reads scene colour
+  after translucency is composited, so effects bloom. 6 stages (r.BloomQuality 5 on PC): downsample to 1/2..1/64,
+  then from the smallest, X and Y blur with the stage's kernel (Compute1DGaussianFilterKernel, ≤32 taps), tint
+  BloomNTint × Intensity / 6, plus the smaller stage. Training map values: Intensity 7, SizeScale 7.
+- AJ's own passes around it only touch characters: BloomFilter (before translucency) multiplies character pixels
+  (GBufferE flags) by CharacterBloomIntensity (blueprint 0.7); OutlineBloom draws a blurred coloured aura outside
+  character silhouettes (mask, 26-tap outline, 33-tap split bokeh, composite); the tonemapper is modified to grade
+  character pixels (SceneColor.a = 0) with a second LUT (CharacterColorGradingLUT) and its own vignette. Disassembly
+  and notes: D:/ClaudeScratch/ajbloom (scratch, not in the repo); gsc_dump.py there parses the global shader cache.
+- The viewport's "game look" checkbox switches the finish off (`MS_NO_FINISH=1` at start).
+- Not yet: the character-only passes above (the viewport's character lighting isn't the game's anyway); the
+  post-process materials the stage blends in (PPI_Parallax, PPI_PostRimLight, PPI_OutlineTest2_1, PPI_Softlight_2 at
+  weight 1 on the training map); stage grading LUTs; settings for stages other than training; TSR.
+
+## 9k. dx lead-ins (2026-12-17, static only)
+
+A dx key (a Studio-made anim-table row, `dx<NNN>_<Move><part>`) may be TrackingProcess's TrackingAnimId (the
+lead-in) or a new step's first part. Deluxe read this **statically** from exe 25569308; it is not yet live-tested:
+- The common ActionAttack.lua TrackingProcess only nil-checks TrackingAnimId and plays it with Attack.PlayAnimation
+  (the native a dx key is already proven on); WaitingTurn(TurnAnimId) is the same. No PlayActionAnimation, no enum
+  lookup, and the tracking natives never read the key.
+- Rule: a dx lead-in montage carries the WHOLE notify track of the vanilla lead-in it replaces, AN_AnimEnd included
+  (tracking finish case 6 ends on the BaseSlot slot state), and the unidentified notify that raises the one-shot flag
+  at component+0x20d (the tracking start wait).
+- `dx_lead_issues` (Changes, `--list <Pl> <project>`) warns when a dx lead-in copies another montage than the vanilla
+  lead-in's, is trimmed (a trim cuts the notifies outside it), or has notifies removed or added; every dx lead-in is
+  noted "(static only)" until one passes a live check. The Lua lint no longer flags dx keys in TrackingProcess.
+
 ## 9d. Training stage: the editor mimics the game (planned 2026-12-14, phases 1-4 built)
 
 The user wants to craft movesets without leaning on agents, and to test them

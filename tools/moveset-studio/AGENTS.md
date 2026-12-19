@@ -100,11 +100,26 @@ $MS --sim Pl02 Unique1 --hold 30 --hit --dist 500 --project $P   # held 30f, hit
 $MS --sim Pl02 Melee --dummy stand --dist 150 --press $(seq -s, 1 6 240)   # vs the calibrated dummy (stand|air|guard)
 $MS --sim Pl02 Melee --dummy guard --tech       # guarding dummy; --tech = dummy mashes jump while hit
 $MS --sim-check Pl02                            # replay the AJBot recordings (calib/obs), error per mechanic
+$MS --sim Pl02 "react:Melee/地上格闘2"            # the dummy's reaction to a DamageParam row, through the game's damage Lua
+$MS --react-check Pl02                          # every recorded reaction vs the same hit through the damage Lua
 ```
 
 - `--dummy stand|air|guard` puts the calibrated dummy at `--dist` and replaces `--hit` / `--block`: hits come from the
   hit test, and the dummy's act and position show on each line. The game has no crouch. Rules come from
-  `calib/tables/rules.json` (DESIGN.md 9d phase 2), and anything it lacks is printed as "unmeasured".
+  `calib/tables/rules.json` (DESIGN.md 9d phase 2), and anything it lacks is printed as "unmeasured". A hit with
+  no recorded reaction (any fighter but Pl02, or rows Pl02's recordings miss) runs the game's own reaction: Common
+  `Battle/Damage/ActionDamage*.lua` (`BeginDamage_<DamageType>`) as a `damage:` sim run of the dummy's fighter, with
+  the damage.* natives read from the exe (calib/HIT_RULES.md: impact, gravity x GravityRate, additional time,
+  return-to-normal = the dummy's free frame); its path, anims and free frame become the dummy's reaction (cached per
+  fighter and row). In those runs the exe's native triggers are reproduced: `--tech` recovers (Recover /
+  DownRecover once the script accepts it, unless the row forbids it), `--wall` bounces a blown-off dummy
+  (WallBound, rows with 壁バウンド有効), and the scripts' invincibility (knocked down, getting up, teching) lets hits
+  pass through. A blocked hit runs the Guard action's guard success (ActionGuard.lua: knockback over
+  KnockBackTime, guard stun = KnockBackTime). Ours (flagged): the pitched damage direction, power > 1 scaling, the
+  wall-bounce rate (0.2), the reaction root motion x0.6 and the guard knockback x0.45 (all fitted on Pl02's
+  recordings), the anim picks, the picker's other situations, AirGuard (strong hits lifting a guarding dummy).
+  `--sim <PlNN> "react:<attack>/<row>" [--block] [--tech] [--wall cm]` prints one reaction with its free frame and
+  invincible frames. Play tests: `MS_AUTOSHOT_DUMMY="<cm>[,<wall cm>][,guard|air][,tech]"`.
   `--wall cm` puts a stage wall that far ahead: the dummy stops there and holds the attacker back.
   `--sim-check` prints the in-sample error (the recordings the table was fitted on) and, separately, the held-out
   error (recordings labelled ` ho`, which `fit.py` skips). Each recording gets its wall from the measured St809 bounds.
@@ -118,16 +133,32 @@ $MS --sim-check Pl02                            # replay the AJBot recordings (c
   errors (DESIGN.md 9d phase 4).
 
 - **Play** tab (GUI, third timeline tab): the training stage played live, pad first (gilrs) or keyboard. Pad: X
-  Attack, Y Quirk 1, B Quirk 2, RB/RT Guard, stick up = Up, stick/d-pad left-right walk; keyboard J/K/L, Shift, W,
-  A/D. Up + a button and Guard + a button give the move list's moves (Up + Quirk 1 = ExUnique1, Guard + Quirk 2 =
-  PlusUltra1, ...). Each move runs the same Lua sim in real time (60 fps) vs the dummy; presses of the move's button
-  feed its combo, another move's press inside an open AttackCancelFlag window that names it (and whose pattern the
-  hits allow) cancels into it, and any press after the move starts the next. Panel edits apply on the next move.
-  A parity line on the tab (`$MS --parity <PlNN>`) gives the sim's error against that fighter's AJBot recordings
-  (held out / fitted), or says there are none.
-  Unmeasured: walk speed; the dummy resets each move (standing at the gap the last move left); no jump, dash or
-  guard. Tests: `MS_AUTOSHOT_PLAY="J@10-12,WJ@40-42"` (keys J K L W S(hift) A D, session frames),
-  `MS_AUTOSHOT_PLAY_END=<frame>` (shot then; prints each move started and each press's cancel windows).
+  Attack, Y Quirk 1, B Quirk 2, RB/RT Guard, A jump, LB dash (the game's default binding),
+  stick up = Up, stick/d-pad left-right move; keyboard J/K/L, Shift, W, A/D, Space jump, I dash. RB + X/Y/B =
+  Unblockable / Counter attack / Plus Ultra, stick + Y/B = Quirk 3/4 (research/commands-and-attacks.md).
+  One session: the dummy carries from move to move (reaction, hit stop, combo scaling; a hit after its measured free
+  frame starts a new combo); it reacts through the game's damage Lua where there's no recording (see `--dummy`). Moves run the Lua sim in real time (60 fps); presses of the move's button feed its
+  combo; another move's press cancels into it inside an open AttackCancelFlag window naming it, or a cancel the
+  move's Lua opened (action.SetHitAttackCancel("CF_Unique1") ...), when the hits allow its pattern. Movement runs
+  the game's Common Lua actions (Run, RunEnd, DashBegin/Dash/DashEnd, JumpBegin/Rise/Top/Fall, Land, Guard) with
+  the fighter's ActionParam speeds: the script's own SetFinishAndShiftAction chains them. Inputs follow the exe's
+  dispatcher (calib/HIT_RULES.md "Movement input"): Guard > Dash > Jump > Run (stick) > RunEnd (stick off), only
+  where the action allows the shift; Dash stops on release only after ダッシュ.最短時間 and opens DashJump / Guard at
+  its ActionParam times; touchdown calls the action's OnTouchGround Lua (JumpFall -> Land); Land takes no input
+  until its ReturnToNormal; JumpRise ends early on releasing jump once its Lua opens JumpTop; DashEnd allows Run once
+  its Lua opens it. Each action's default open shifts come from the exe (play.rs default_open, HIT_RULES.md), and a
+  move button interrupts movement only where Attack is open (not JumpBegin, not Land before its ReturnToNormal).
+  In the air: guard -> AirGuard, dash -> AirChaseBegin, jump -> AirJumpBegin, counted per airtime from ActionParam
+  (ours: the counts' keys and their reset on landing). A run ending in the air with nothing next falls (JumpFall,
+  ours). Dodge: a right-stick flick (keys: Left/Right arrow; script O/P), Dodge / AirDodge where open, along the
+  flick's x (straight up/down taken as away, ours); FastFall: jump double-tapped in the air (15-frame window, ours).
+  Dodge's gauge cost and penalty aren't modelled. Each run is a fresh Lua state: the previous
+  action's OnBeginFunction and End run first, and the body (height, speeds, direction) carries over. Panel edits
+  apply on the next move. A parity line on the tab (`$MS --parity <PlNN>`) gives the sim's error against that
+  fighter's AJBot recordings (held out / fitted), or says there are none. `$MS --sim <PlNN> action:<X>[|<prev>]`
+  runs one movement action headless.
+  Tests: `MS_AUTOSHOT_PLAY="J@10-12,WJ@40-42"` (keys J K L W S(hift) A D, U jump, I dash, session frames),
+  `MS_AUTOSHOT_PLAY_END=<frame>` (prints each run, its end, the body and the carried dummy).
 - Enum-like DB values (DamageType, DamageKind, ヒットエフェクト種類, ...) are dropdowns of every value the cached
   fighters' DBs use (most used first, with a hint where the reaction is known), plus a field to type any other value.
   `$MS --choices [<key>]` lists them.
@@ -211,6 +242,9 @@ $MS --fx-set $P <system> literal Slash01_4.SpawnScript 17 = 3.5   # a float the 
 $MS --fx-set $P <system> mi <material instance> "Base Color" = 0.1 0.6 0.9 1
 ```
 
+- `$MS --fx <system> [--assets] [--sim N]` describes a Niagara or Cascade (`P_ef_*`) system: emitters, what isn't
+  simulated, materials, particle counts per frame. Both play in the viewport (DESIGN.md 9i); Cascade systems aren't
+  editable yet.
 - Edits go in `effects.txt` and show in the GUI viewport. `--export` patches the system's cooked bytes in place (a
   Niagara system is never re-saved through UAssetAPI) and checks the container reads back byte for byte.
 - An edit to a system changes it for every move that plays it. To change one move only, copy it first:
@@ -229,5 +263,8 @@ $MS --fx-set $P <system> mi <material instance> "Base Color" = 0.1 0.6 0.9 1
 - The tool never writes to the game folder. Installing the `zzz_*` files into `Paks/~mods` is the dev-install
   coordinator's job (on the Linux desktop, the coordinator session), and only while AJ is closed.
 - Game files and exported paks stay off GitHub and public places. Projects belong outside the repo.
+- Only builds of `main` go into `tools/bin/moveset-studio` (`.exe` on Windows), the copy the user launches.
+  Run a branch build from its own target dir (`target/release/moveset-studio`, or your `CARGO_TARGET_DIR`),
+  never copy it over the installed one. Otherwise the user runs unmerged work without knowing it.
 - Don't bypass the tool for something it covers. If it's missing something, add a request; a stopgap by hand is
   fine as long as the request is filed.

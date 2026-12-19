@@ -8,6 +8,8 @@
 //!                                                                          and value factors, then a tint
 //!   <system>  literal  <script export>  <float#>    = v                  a float in a script's literal table
 //!   <system>  mi       <material instance>  <param> = v [v v v]          a material instance's scalar or vector
+//!   <system>  tint                                  = hue sat val r g b  every colour of the effect (Niagara colour
+//!                                                                          curves, Cascade colour modules), as `color`
 //!   <copy>    copy     <source system>  <montage>  <clip or ->         a copy of a system that this move plays
 //!                                                                          (its montage, or its clip's copy) instead
 //!
@@ -25,6 +27,8 @@ pub enum Target {
     Color { curve: String },
     Literal { script: String, index: usize },
     Mi { mi: String, param: String },
+    /// the whole effect's colours (the notify panel's swatch): Niagara colour curves, Cascade colour modules
+    Tint,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -44,6 +48,7 @@ impl FxEdit {
             Target::Color { curve } => format!("color\t{curve}"),
             Target::Literal { script, index } => format!("literal\t{script}\t{index}"),
             Target::Mi { mi, param } => format!("mi\t{mi}\t{param}"),
+            Target::Tint => "tint".to_string(),
         };
         format!("{}\t{t}\t= {}", self.system, v.join(" "))
     }
@@ -57,6 +62,7 @@ impl FxEdit {
             "color" => Target::Color { curve: f.get(2)?.to_string() },
             "literal" => Target::Literal { script: f.get(2)?.to_string(), index: f.get(3)?.parse().ok()? },
             "mi" => Target::Mi { mi: f.get(2)?.to_string(), param: f.get(3)?.to_string() },
+            "tint" => Target::Tint,
             _ => return None,
         };
         Some(FxEdit { system: f.first()?.to_string(), target, value })
@@ -70,6 +76,7 @@ impl FxEdit {
             Target::Color { curve } => format!("{curve}: hue {} sat {} val {} tint {} {} {}", v[0], v[1], v[2], v[3], v[4], v[5]),
             Target::Literal { script, index } => format!("{script}: literal #{index} = {}", v.join(" ")),
             Target::Mi { mi, param } => format!("{}: {param} = {}", crate::import::slug(mi), v.join(" ")),
+            Target::Tint => format!("tint: hue {} sat {} val {}", v.first().map(String::as_str).unwrap_or("?"), v.get(1).map(String::as_str).unwrap_or("?"), v.get(2).map(String::as_str).unwrap_or("?")),
         }
     }
 }
@@ -315,7 +322,9 @@ pub fn apply(base: &System, edits: &[&FxEdit]) -> (System, Vec<String>) {
     let mut sys = base.clone();
     let mut notes = Vec::new();
     let names: HashMap<usize, String> = sys.dis.keys().map(|&i| (i, export_name(&sys, i))).collect();
-    for e in edits {
+    // a tint last: it works on the colours the other edits leave
+    let tint_last = edits.iter().filter(|e| e.target != Target::Tint).chain(edits.iter().filter(|e| e.target == Target::Tint));
+    for e in tint_last {
         let ok = match &e.target {
             Target::Mesh { emitter, renderer, entry } => {
                 let m = sys
@@ -358,12 +367,93 @@ pub fn apply(base: &System, edits: &[&FxEdit]) -> (System, Vec<String>) {
                 }
             }
             Target::Mi { .. } => true, // applied to the materials (fxmat::FxMaterial::with_params)
+            Target::Tint => {
+                let lit_edits: Vec<(String, usize, f32)> = edits
+                    .iter()
+                    .filter_map(|o| match &o.target {
+                        Target::Literal { script, index } if o.system == e.system => Some((script.clone(), *index, *o.value.first()?)),
+                        _ => None,
+                    })
+                    .collect();
+                let tl = tint_literals(&sys, &e.value, &|sc, i| lit_edits.iter().find(|l| l.0 == sc && l.1 == i).map(|l| l.2));
+                for (script, index, _, t) in tl {
+                    let ids: Vec<(usize, String)> = scripts(&sys).iter().map(|s| (s.export, script_id(&sys, s))).collect();
+                    let want = ids.iter().find(|x| x.1 == script).map(|x| x.0);
+                    if let Some(s) = scripts_mut(&mut sys).into_iter().find(|s| Some(s.export) == want) {
+                        s.literals[index * 4..index * 4 + 4].copy_from_slice(&t.to_le_bytes());
+                    }
+                }
+                for d in sys.dis.values_mut() {
+                    if let Di::Curve { class, lut, elems: 4, .. } = d {
+                        if class == "NiagaraDataInterfaceColorCurve" {
+                            for px in lut.chunks_mut(4) {
+                                let c = recolor([px[0], px[1], px[2]], &e.value);
+                                px[..3].copy_from_slice(&c);
+                            }
+                        }
+                    }
+                }
+                true
+            }
         };
         if !ok {
             notes.push(format!("not applied: {}", e.describe()));
         }
     }
     (sys, notes)
+}
+
+/// The script literals a tint changes: those whose most direct use is one of the particle colour's r, g, b (a colour
+/// set from a constant, or a constant the colour is scaled by), as (script, index, value now, tinted). Three in a row
+/// for r, g, b are one colour; a lone one is tinted as a grey of its value. `lits` gives a literal's value where the
+/// project already edits it.
+pub fn tint_literals(sys: &System, v: &[f32], lits: &dyn Fn(&str, usize) -> Option<f32>) -> Vec<(String, usize, f32, f32)> {
+    let mut out = Vec::new();
+    for s in scripts(sys) {
+        if !s.usage.starts_with("Particle") {
+            continue;
+        }
+        let id = script_id(sys, s);
+        let uses = literal_uses(s);
+        let comp = |i: usize| -> Option<usize> {
+            let u = uses.get(&i)?;
+            if u.kill || u.di.is_some() || u.direct == 0 {
+                return None;
+            }
+            let direct = &u.attrs[..u.direct.min(u.attrs.len())];
+            let mut c = None;
+            for a in direct {
+                let k = ["Color.x", "Color.y", "Color.z"].iter().position(|n| n == a)?;
+                if c.is_some_and(|c| c != k) {
+                    return None;
+                }
+                c = Some(k);
+            }
+            c
+        };
+        let n = s.literals.len() / 4;
+        let val = |i: usize| lits(&id, i).unwrap_or_else(|| f32::from_le_bytes(s.literals[i * 4..i * 4 + 4].try_into().unwrap()));
+        let mut i = 0;
+        while i < n {
+            let Some(k) = comp(i) else {
+                i += 1;
+                continue;
+            };
+            if k == 0 && i + 2 < n && comp(i + 1) == Some(1) && comp(i + 2) == Some(2) {
+                let c = [val(i), val(i + 1), val(i + 2)];
+                let t = recolor(c, v);
+                for j in 0..3 {
+                    out.push((id.clone(), i + j, c[j], t[j]));
+                }
+                i += 3;
+            } else {
+                let c = val(i);
+                out.push((id.clone(), i, c, recolor([c; 3], v)[k]));
+                i += 1;
+            }
+        }
+    }
+    out
 }
 
 /// What a script literal feeds: the particle attributes its value flows into (through the script's math and data
@@ -617,6 +707,11 @@ pub fn match_color(main: (f32, f32), rgb: [f32; 3], cur: [f32; 3]) -> [f32; 3] {
     let dh = if s > 0.01 && v > 0.01 { (h - main.0 + 180.0).rem_euclid(360.0) - 180.0 } else { cur[0] };
     let f = if v <= 0.01 { cur[1] } else if main.1 > 0.01 { (s / main.1).clamp(0.0, 4.0) } else { 1.0 };
     [dh, f, v]
+}
+
+/// every Niagara colour curve's LUT, one after another (rgba), for curve_main: the whole effect's main colour
+pub fn all_curves(sys: &System) -> Vec<f32> {
+    color_curves(sys).into_iter().flat_map(|(_, _, l)| l.iter().copied()).collect()
 }
 
 /// a colour from hue (degrees), saturation and value

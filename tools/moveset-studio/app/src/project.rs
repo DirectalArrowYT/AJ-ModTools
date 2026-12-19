@@ -21,7 +21,7 @@ pub enum Seg {
     Idx(usize),
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Edit {
     /// relative to DB/, e.g. Character/Player/Pl02/Attack/Melee/AttackParam.json
     pub file: String,
@@ -143,6 +143,10 @@ pub struct Project {
     pub fx: Vec<crate::fxedit::FxEdit>,
     /// moves that play a copy of a system (effects.txt)
     pub fx_copies: Vec<crate::fxedit::FxCopy>,
+    /// Rising aura colours per character (aura.txt, see aura.rs)
+    pub aura: Vec<crate::aura::AuraEdit>,
+    /// camera asset edits (cam.txt, see camedit.rs)
+    pub cam: Vec<crate::camedit::CamEdit>,
     /// new files, rows, list entries and keys (adds.txt), applied before `edits`
     pub adds: Vec<Add>,
     /// edit the vanilla game rather than what the installed mods make of it (project.json `"base": "vanilla"`)
@@ -219,6 +223,35 @@ pub fn parse_timing(s: &str) -> Vec<Timing> {
     out
 }
 
+/// a notify param value that removes the list entry its path names (`CancelParam[1]=<drop>`): an untick on the
+/// "Cancels into" checklist. Params apply in order, so later indices see the list after it
+pub const DROP: &str = "<drop>";
+
+/// remove the list entry `path` ends in (`...[N]`); false when there's none
+pub fn drop_entry(v: &mut Value, path: &[Seg]) -> bool {
+    let Some((Seg::Idx(i), head)) = path.split_last() else { return false };
+    let mut cur = v;
+    for s in head {
+        cur = match s {
+            Seg::Key(k) => match cur.get_mut(k.as_str()) {
+                Some(x) => x,
+                None => return false,
+            },
+            Seg::Idx(n) => match cur.get_mut(*n) {
+                Some(x) => x,
+                None => return false,
+            },
+        };
+    }
+    match cur.as_array_mut() {
+        Some(a) if *i < a.len() => {
+            a.remove(*i);
+            true
+        }
+        _ => false,
+    }
+}
+
 /// a notify added to a montage: a copy of notify `donor_idx` of the anim asset `donor` (a montage or a clip, any
 /// fighter's), at montage time `t` for `dur` seconds, with `params` set on its properties. `props` is the donor's
 /// properties as the app reads them (fmcli json), kept for display.
@@ -241,6 +274,10 @@ impl NewNotify {
         let mut v = self.props.clone();
         for (k, val) in &self.params {
             let path = parse_path(k);
+            if val == DROP {
+                drop_entry(&mut v, &path);
+                continue;
+            }
             // a new list entry (index one past the end) takes its type from the last one
             let mut like = path.clone();
             for (i, s) in path.iter().enumerate() {
@@ -258,11 +295,25 @@ impl NewNotify {
                     let class = o.get("ObjectName").and_then(|x| x.as_str()).and_then(|x| x.split('\'').next()).unwrap_or("Object");
                     serde_json::json!({ "ObjectName": format!("{class}'{name}'"), "ObjectPath": format!("{val}.0") })
                 }
+                // an empty object slot (an effect notify with no effect yet) given an asset: its class from the name
+                Some(Value::Null) | None if val.starts_with("/Game/") => {
+                    let name = val.rsplit('/').next().unwrap_or(val);
+                    let class = if name.starts_with("NS_") { "NiagaraSystem" } else { "ParticleSystem" };
+                    serde_json::json!({ "ObjectName": format!("{class}'{name}'"), "ObjectPath": format!("{val}.0") })
+                }
                 Some(Value::Number(_)) => val.parse::<f64>().map(|x| serde_json::json!(x)).unwrap_or(Value::String(val.clone())),
                 Some(Value::Bool(_)) => Value::Bool(matches!(val.to_lowercase().as_str(), "true" | "1")),
                 Some(Value::String(s)) if s.contains("::") && !val.contains("::") => {
                     Value::String(format!("{}::{val}", s.split("::").next().unwrap_or("")))
                 }
+                // a property the copied notify doesn't save (it was at the class default): a number or flag when
+                // the value reads as one, so the viewport sees it as export will write it
+                None => val
+                    .parse::<f64>()
+                    .map(|x| serde_json::json!(x))
+                    .ok()
+                    .or_else(|| matches!(val.as_str(), "true" | "false").then(|| Value::Bool(val == "true")))
+                    .unwrap_or(Value::String(val.clone())),
                 _ => Value::String(val.clone()),
             };
             set_path(&mut v, &path, new);
@@ -339,7 +390,7 @@ impl Project {
         let name = pj
             .and_then(|v| v["name"].as_str().map(String::from))
             .unwrap_or_else(|| dir.file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_else(|| "MyMoveset".into()));
-        let mut p = Project { dir: dir.to_path_buf(), name, edits: Vec::new(), timing: Vec::new(), notifies: Vec::new(), adds: Vec::new(), vanilla, fx: Vec::new(), fx_copies: Vec::new() };
+        let mut p = Project { dir: dir.to_path_buf(), name, edits: Vec::new(), timing: Vec::new(), notifies: Vec::new(), adds: Vec::new(), vanilla, fx: Vec::new(), fx_copies: Vec::new(), aura: Vec::new(), cam: Vec::new() };
         if let Ok(t) = std::fs::read_to_string(dir.join("edits.txt")) {
             p.edits = parse_edits(&t);
         }
@@ -352,6 +403,12 @@ impl Project {
         if let Ok(t) = std::fs::read_to_string(dir.join("effects.txt")) {
             p.fx = crate::fxedit::parse_all(&t);
             p.fx_copies = crate::fxedit::parse_copies(&t);
+        }
+        if let Ok(t) = std::fs::read_to_string(dir.join("cam.txt")) {
+            p.cam = crate::camedit::parse_all(&t);
+        }
+        if let Ok(t) = std::fs::read_to_string(dir.join("aura.txt")) {
+            p.aura = crate::aura::parse_all(&t);
         }
         if let Ok(t) = std::fs::read_to_string(dir.join("adds.txt")) {
             p.adds = parse_adds(&t);
@@ -369,6 +426,12 @@ impl Project {
         }
         if !self.fx.is_empty() || !self.fx_copies.is_empty() || self.dir.join("effects.txt").exists() {
             std::fs::write(self.dir.join("effects.txt"), crate::fxedit::text(&self.fx, &self.fx_copies))?;
+        }
+        if !self.cam.is_empty() || self.dir.join("cam.txt").exists() {
+            std::fs::write(self.dir.join("cam.txt"), crate::camedit::text(&self.cam))?;
+        }
+        if !self.aura.is_empty() || self.dir.join("aura.txt").exists() {
+            std::fs::write(self.dir.join("aura.txt"), crate::aura::text(&self.aura))?;
         }
         if !self.adds.is_empty() || self.dir.join("adds.txt").exists() {
             std::fs::write(self.dir.join("adds.txt"), adds_text(&self.adds))?;
@@ -391,7 +454,7 @@ impl Project {
     }
 
     pub fn change_count(&self) -> usize {
-        self.edits.len() + self.timing.len() + self.notifies.len() + self.adds.len() + self.fx.len() + self.fx_copies.len() + self.lua_files(None).len() + self.montage_ops().len()
+        self.edits.len() + self.timing.len() + self.notifies.len() + self.adds.len() + self.fx.len() + self.fx_copies.len() + self.aura.len() + self.cam.len() + self.lua_files(None).len() + self.montage_ops().len()
     }
 
     /// montages.txt (new montages from a clip, anim table rows), see zen::MontageOp
@@ -405,7 +468,27 @@ impl Project {
         self.write_montage_ops(&ops)
     }
 
-    fn write_montage_ops(&self, ops: &[crate::zen::MontageOp]) -> Result<()> {
+    /// the "ended by Lua (time limit)" tick on a montage (montages.txt `luaend`): export lets it out with no AN_AnimEnd
+    pub fn lua_ended(&self, montage: &str) -> bool {
+        self.montage_ops().iter().any(|o| matches!(o, crate::zen::MontageOp::LuaEnded { montage: m } if m == montage))
+    }
+
+    pub fn set_lua_ended(&self, montage: &str, on: bool) -> Result<()> {
+        if on {
+            self.put_montage_op(crate::zen::MontageOp::LuaEnded { montage: montage.to_string() })
+        } else {
+            self.retain_montage_ops(|o| !matches!(o, crate::zen::MontageOp::LuaEnded { montage: m } if m == montage))
+        }
+    }
+
+    /// drop the montages.txt lines `keep` says no to
+    pub fn retain_montage_ops(&self, mut keep: impl FnMut(&crate::zen::MontageOp) -> bool) -> Result<()> {
+        let mut ops = self.montage_ops();
+        ops.retain(|o| keep(o));
+        self.write_montage_ops(&ops)
+    }
+
+    pub fn write_montage_ops(&self, ops: &[crate::zen::MontageOp]) -> Result<()> {
         std::fs::create_dir_all(&self.dir)?;
         let f = self.dir.join("montages.txt");
         if ops.is_empty() {
@@ -522,9 +605,9 @@ impl Project {
         }
         let a = self.adds.remove(i);
         match &a {
-            Add::File { new, .. } => self.edits.retain(|e| &e.file != new),
+            Add::File { new, .. } | Add::Put { new, .. } => self.edits.retain(|e| &e.file != new),
             Add::Row { file, new, .. } => self.edits.retain(|e| !(&e.file == file && e.path.first() == Some(&Seg::Key(new.clone())))),
-            Add::Key { file, path, .. } => self.edits.retain(|e| !(&e.file == file && e.path.starts_with(path))),
+            Add::Key { file, path, .. } | Add::Tree { file, path, .. } => self.edits.retain(|e| !(&e.file == file && e.path.starts_with(path))),
             Add::Item { .. } => {}
             Add::Drop { file, path } => {
                 let (file, path) = (file.clone(), path.clone());
@@ -545,6 +628,12 @@ impl Project {
             (None, false) => self.edits.push(Edit { file: file.into(), path: path.to_vec(), old: vanilla.into(), new: new.into() }),
             (None, true) => {}
         }
+    }
+
+    /// the edits under `from` made again under `to`, a fresh copy of it
+    pub fn copy_edits(&mut self, file: &str, from: &[Seg], to: &[Seg]) {
+        let copies: Vec<Edit> = self.edits.iter().filter(|e| e.file == file && e.path.starts_with(from)).map(|e| Edit { path: [to, &e.path[from.len()..]].concat(), ..e.clone() }).collect();
+        self.edits.extend(copies);
     }
 
     pub fn edit_for(&self, file: &str, path: &[Seg]) -> Option<&Edit> {
@@ -582,9 +671,15 @@ impl Project {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Add {
     File { src: String, new: String },
+    /// a whole DB file put in place (new, or replacing the fighter's): the contents of `src`, a file in the project
+    /// folder (path relative to it), e.g. a move copied from another fighter
+    Put { src: String, new: String },
     Row { file: String, row: String, new: String },
     Item { file: String, path: Vec<Seg>, set: Vec<(String, String)> },
     Key { file: String, path: Vec<Seg>, value: String },
+    /// a list or object written where nothing is yet (`json`, compact): e.g. a step entry's projectile list that the
+    /// entry it was copied from lacked
+    Tree { file: String, path: Vec<Seg>, json: String },
     Drop { file: String, path: Vec<Seg> },
 }
 
@@ -592,14 +687,15 @@ impl Add {
     /// the DB file this add writes
     pub fn target(&self) -> &str {
         match self {
-            Add::File { new, .. } => new,
-            Add::Row { file, .. } | Add::Item { file, .. } | Add::Key { file, .. } | Add::Drop { file, .. } => file,
+            Add::File { new, .. } | Add::Put { new, .. } => new,
+            Add::Row { file, .. } | Add::Item { file, .. } | Add::Key { file, .. } | Add::Tree { file, .. } | Add::Drop { file, .. } => file,
         }
     }
 
     pub fn text(&self) -> String {
         match self {
             Add::File { src, new } => format!("file\t{src}\t{new}"),
+            Add::Put { src, new } => format!("put\t{src}\t{new}"),
             Add::Row { file, row, new } => format!("row\t{file}\t{row}\t{new}"),
             Add::Item { file, path, set } => {
                 let mut t = format!("item\t{file}\t{}", path_text(path));
@@ -609,6 +705,7 @@ impl Add {
                 t
             }
             Add::Key { file, path, value } => format!("key\t{file}\t{}\t{value}", path_text(path)),
+            Add::Tree { file, path, json } => format!("tree\t{file}\t{}\t{json}", path_text(path)),
             Add::Drop { file, path } if path.is_empty() => format!("drop\t{file}"),
             Add::Drop { file, path } => format!("drop\t{file}\t{}", path_text(path)),
         }
@@ -619,6 +716,7 @@ impl Add {
         let short = |f: &str| f.rsplit('/').next().unwrap_or(f).to_string();
         match self {
             Add::File { src, new } => format!("new file {} (copy of {})", short(new), short(src)),
+            Add::Put { src, new } => format!("{} replaced by {}", short(new), src),
             Add::Row { file, row, new } => format!("{}: new row {new} (copy of {row})", short(file)),
             Add::Item { file, path, set } => format!(
                 "{}: new entry at the end of {} (copy of [{}]){}",
@@ -628,6 +726,7 @@ impl Add {
                 set.iter().map(|(k, v)| format!(", {k} = {v}")).collect::<String>()
             ),
             Add::Key { file, path, value } => format!("{}: new key {} = {value}", short(file), path_text(path)),
+            Add::Tree { file, path, json } => format!("{}: new {} = {}", short(file), path_text(path), if json.len() > 60 { format!("{}...", json.chars().take(60).collect::<String>()) } else { json.clone() }),
             Add::Drop { file, path } if path.is_empty() => format!("removed file {}", short(file)),
             Add::Drop { file, path } => format!("{}: removed {}", short(file), path_text(path)),
         }
@@ -652,6 +751,7 @@ pub fn parse_adds(t: &str) -> Vec<Add> {
         let w: Vec<&str> = l.split('\t').collect();
         let a = match (w[0].trim(), w.len()) {
             ("file", 3) => Add::File { src: w[1].into(), new: w[2].into() },
+            ("put", 3) => Add::Put { src: w[1].into(), new: w[2].into() },
             ("row", 4) => Add::Row { file: w[1].into(), row: w[2].into(), new: w[3].into() },
             ("item", n) if n >= 3 => Add::Item {
                 file: w[1].into(),
@@ -659,6 +759,7 @@ pub fn parse_adds(t: &str) -> Vec<Add> {
                 set: w[3..].iter().filter_map(|kv| kv.split_once('=')).map(|(k, v)| (k.to_string(), v.to_string())).collect(),
             },
             ("key", 4) => Add::Key { file: w[1].into(), path: parse_path(w[2]), value: w[3].into() },
+            ("tree", 4) => Add::Tree { file: w[1].into(), path: parse_path(w[2]), json: w[3].into() },
             ("drop", 2) => Add::Drop { file: w[1].into(), path: Vec::new() },
             ("drop", 3) => Add::Drop { file: w[1].into(), path: parse_path(w[2]) },
             _ => continue,
@@ -715,8 +816,18 @@ fn write_layout(path: &Path, v: &Value, l: &Layout) -> Result<()> {
 }
 
 /// apply one add inside `db` (the folder holding Character/...)
-pub fn apply_add(db: &Path, a: &Add) -> Result<()> {
+pub fn apply_add(db: &Path, proj: &Path, a: &Add) -> Result<()> {
     match a {
+        Add::Put { src, new } => {
+            let (s, d) = (proj.join(src), db.join(new));
+            if !s.is_file() {
+                bail!("{} not found", s.display());
+            }
+            if let Some(p) = d.parent() {
+                std::fs::create_dir_all(p)?;
+            }
+            std::fs::copy(&s, &d)?;
+        }
         Add::File { src, new } => {
             let (s, d) = (db.join(src), db.join(new));
             if !s.is_file() {
@@ -750,13 +861,23 @@ pub fn apply_add(db: &Path, a: &Add) -> Result<()> {
             let list = get_mut(&mut v, parent).and_then(|x| x.as_array_mut()).with_context(|| format!("{file}: no list {}", path_text(parent)))?;
             let mut e = list.get(*n).cloned().with_context(|| format!("{file}: {} not found", path_text(path)))?;
             for (k, v) in set {
+                // a comment can be added where the entry has none: the game doesn't read it
+                if let Some(o) = e.as_object_mut().filter(|_| k == "[コメント]") {
+                    o.insert(k.clone(), Value::String(v.clone()));
+                    continue;
+                }
                 let slot = e.get_mut(k).with_context(|| format!("{file}: {} has no {k}", path_text(path)))?;
                 *slot = Value::String(v.clone());
             }
             list.push(e);
             write_layout(&p, &v, &l)?;
         }
-        Add::Key { file, path, value } => {
+        Add::Key { file, path, .. } | Add::Tree { file, path, .. } => {
+            let new = match a {
+                Add::Tree { json, .. } => serde_json::from_str(json).with_context(|| format!("{file}: {}: not JSON", path_text(path)))?,
+                Add::Key { value, .. } => Value::String(value.clone()),
+                _ => unreachable!(),
+            };
             let p = db.join(file);
             let (mut v, l) = read_layout(&p)?;
             if get(&v, path).is_some() {
@@ -773,7 +894,7 @@ pub fn apply_add(db: &Path, a: &Add) -> Result<()> {
                     Seg::Idx(n) => cur.get_mut(*n).with_context(|| format!("{file}: {} not found", path_text(&path[..=i])))?,
                 };
             }
-            *cur = Value::String(value.clone());
+            *cur = new;
             write_layout(&p, &v, &l)?;
         }
         Add::Drop { file, path } if path.is_empty() => {
@@ -991,7 +1112,7 @@ pub fn staged_db(p: Option<&Project>, pl: &str, db: &Path) -> Result<PathBuf> {
     copy_tree(db, &st)?;
     let d = db_dir(&st);
     for a in adds {
-        apply_add(&d, a).with_context(|| format!("adds.txt: {}", a.text().replace('\t', " ")))?;
+        apply_add(&d, &p.dir, a).with_context(|| format!("adds.txt: {}", a.text().replace('\t', " ")))?;
     }
     Ok(st)
 }
@@ -1066,6 +1187,143 @@ pub fn parse_edits(t: &str) -> Vec<Edit> {
     out
 }
 
+/// the character a game path belongs to, for per-character export: a `PlNNN` folder
+/// (`/Game/Character/Player/Pl02/Animation/AM_...`, `/Game/Effect/Pl02/...`), else a `PlNNN` word in the file name
+/// (`DA_AnimTable_Pl160`, `P_ef_Pl02_attack`)
+pub fn fighter_in_path(path: &str) -> Option<String> {
+    let is_pl = |s: &str| s.len() > 2 && s.starts_with("Pl") && s[2..].chars().all(|c| c.is_ascii_digit());
+    let segs: Vec<&str> = path.split(['/', '\\']).collect();
+    if let Some(s) = segs.iter().find(|s| is_pl(s)) {
+        return Some(s.to_string());
+    }
+    let file = segs.last()?.split('.').next()?;
+    file.split('_').find(|s| is_pl(s)).map(String::from)
+}
+
+impl Project {
+    /// every change with its character (None: shared, no character folder holds it), for per-character export
+    pub fn change_owners(&self) -> Vec<(Option<String>, String)> {
+        let mut v: Vec<(Option<String>, String)> = Vec::new();
+        for e in &self.edits {
+            v.push((fighter_of(&e.file).map(String::from), format!("DB {}", e.file)));
+        }
+        for a in &self.adds {
+            v.push((fighter_of(a.target()).map(String::from), a.describe()));
+        }
+        for f in self.lua_files(None) {
+            let r = f.strip_prefix(self.lua_dir()).unwrap_or(&f).to_string_lossy().replace('\\', "/");
+            let pl = r.split("/Script/Character/Player/").nth(1).and_then(|t| t.split('/').next()).map(String::from);
+            v.push((pl, format!("Lua {r}")));
+        }
+        for t in &self.timing {
+            v.push((fighter_in_path(&t.montage), format!("timing {}", crate::import::slug(&t.montage))));
+        }
+        for n in &self.notifies {
+            v.push((fighter_in_path(&n.montage), format!("notify {}", crate::import::slug(&n.montage))));
+        }
+        for c in &self.fx_copies {
+            v.push((fighter_in_path(&c.montage), format!("effect copy {}", crate::import::slug(&c.path))));
+        }
+        for a in &self.aura {
+            v.push((Some(a.pl.clone()), format!("Rising aura {} (from {}, hue {:+}°, x{})", a.pl, a.from, a.hue, a.gain)));
+        }
+        for c in &self.cam {
+            v.push((fighter_in_path(&c.asset), format!("camera {} {}", crate::import::slug(&c.asset), c.prop)));
+        }
+        for o in self.montage_ops() {
+            v.push((op_owner(&o), o.line()));
+        }
+        // effects: a copy's go with its move; others by their folder, when that names a character the project edits
+        let known: std::collections::BTreeSet<String> = v.iter().filter_map(|(o, _)| o.clone()).collect();
+        for e in &self.fx {
+            let pl = match self.fx_copies.iter().find(|c| c.path == e.system) {
+                Some(c) => fighter_in_path(&c.montage),
+                None => fighter_in_path(&e.system).filter(|pl| known.contains(pl)),
+            };
+            v.push((pl, format!("effect {}", crate::import::slug(&e.system))));
+        }
+        v
+    }
+
+    /// the characters with changes, and how many each has (shared changes not counted)
+    pub fn characters(&self) -> BTreeMap<String, usize> {
+        let mut m = BTreeMap::new();
+        for (o, _) in self.change_owners() {
+            if let Some(pl) = o {
+                *m.entry(pl).or_insert(0) += 1;
+            }
+        }
+        m
+    }
+
+    /// changes no character folder holds: each character's export carries them
+    pub fn shared_changes(&self) -> Vec<String> {
+        self.change_owners().into_iter().filter(|(o, _)| o.is_none()).map(|(_, d)| d).collect()
+    }
+
+    /// the project cut down to one character's changes (plus the shared ones), written to `<dir>/chars/<pl>` and named
+    /// `<Name>_<pl>`, so its export is the pair `zzz_<Name>_<pl>[_N]_P` / `zzz_<Name>_<pl>loose_N_P`
+    pub fn for_character(&self, pl: &str) -> Result<Project> {
+        let mine = |o: Option<String>| o.is_none_or(|o| o == pl);
+        let dir = self.dir.join("chars").join(pl);
+        for f in ["edits.txt", "timing.txt", "notifies.txt", "effects.txt", "adds.txt", "aura.txt", "cam.txt", "montages.txt"] {
+            let _ = std::fs::remove_file(dir.join(f));
+        }
+        let _ = std::fs::remove_dir_all(dir.join("lua"));
+        let known: std::collections::BTreeSet<String> = self.characters().into_keys().collect();
+        let fx_owner = |e: &crate::fxedit::FxEdit| match self.fx_copies.iter().find(|c| c.path == e.system) {
+            Some(c) => fighter_in_path(&c.montage),
+            None => fighter_in_path(&e.system).filter(|p| known.contains(p)),
+        };
+        let sub = Project {
+            dir: dir.clone(),
+            name: format!("{}_{pl}", self.name),
+            edits: self.edits.iter().filter(|e| mine(fighter_of(&e.file).map(String::from))).cloned().collect(),
+            timing: self.timing.iter().filter(|t| mine(fighter_in_path(&t.montage))).cloned().collect(),
+            notifies: self.notifies.iter().filter(|n| mine(fighter_in_path(&n.montage))).cloned().collect(),
+            fx: self.fx.iter().filter(|e| mine(fx_owner(e))).cloned().collect(),
+            fx_copies: self.fx_copies.iter().filter(|c| mine(fighter_in_path(&c.montage))).cloned().collect(),
+            adds: self.adds.iter().filter(|a| mine(fighter_of(a.target()).map(String::from))).cloned().collect(),
+            aura: self.aura.iter().filter(|a| mine(Some(a.pl.clone()))).cloned().collect(),
+            cam: self.cam.iter().filter(|c| mine(fighter_in_path(&c.asset))).cloned().collect(),
+            vanilla: self.vanilla,
+        };
+        sub.save()?;
+        // the files its puts read (a copied move's DB files, a copied step's projectiles) live in the project folder
+        for a in &sub.adds {
+            if let Add::Put { src, .. } = a {
+                let (from, to) = (self.dir.join(src), dir.join(src));
+                if from.is_file() {
+                    std::fs::create_dir_all(to.parent().unwrap())?;
+                    std::fs::copy(&from, &to)?;
+                }
+            }
+        }
+        let ops: Vec<crate::zen::MontageOp> = self.montage_ops().into_iter().filter(|o| mine(op_owner(o))).collect();
+        sub.write_montage_ops(&ops)?;
+        for f in self.lua_files(None) {
+            let Ok(r) = f.strip_prefix(self.lua_dir()) else { continue };
+            let rs = r.to_string_lossy().replace('\\', "/");
+            let owner = rs.split("/Script/Character/Player/").nth(1).and_then(|t| t.split('/').next()).map(String::from);
+            if mine(owner) {
+                let to = sub.lua_dir().join(r);
+                std::fs::create_dir_all(to.parent().unwrap())?;
+                std::fs::copy(&f, &to)?;
+            }
+        }
+        Ok(sub)
+    }
+}
+
+fn op_owner(o: &crate::zen::MontageOp) -> Option<String> {
+    match o {
+        crate::zen::MontageOp::New { path, .. } => fighter_in_path(path),
+        crate::zen::MontageOp::Row { table, montage, .. } => fighter_in_path(table).or_else(|| fighter_in_path(montage)),
+        crate::zen::MontageOp::Trim { montage, .. } | crate::zen::MontageOp::LuaEnded { montage } => fighter_in_path(montage),
+        crate::zen::MontageOp::Clip(c) => fighter_in_path(&c.path),
+    }
+}
+
 pub fn fighter_of(file: &str) -> Option<&str> {
     let rest = file.strip_prefix("Character/Player/")?;
     rest.split('/').next()
@@ -1074,7 +1332,7 @@ pub fn fighter_of(file: &str) -> Option<&str> {
 /// AJ-ModTools/tools: MS_TOOLS, next to the executable's repo, or where this was built from
 pub fn tools_dir() -> Option<PathBuf> {
     let ok = |p: &Path| p.join("dbedit/dbedit.py").is_file();
-    if let Some(p) = std::env::var_os("MS_TOOLS").map(PathBuf::from) {
+    if let Some(p) = crate::settings::var("MS_TOOLS").map(PathBuf::from) {
         if ok(&p) {
             return Some(p);
         }
@@ -1104,9 +1362,32 @@ fn run(cmd: &mut Command) -> Result<String> {
     Ok(text)
 }
 
+/// what the IoStore export reads: the tools, the mod containers it builds on (none for a vanilla base or a hand-made
+/// layer, whose packages are the base) and a hand-made layer's own mods (they only set the number)
+pub fn zen_inputs(p: &Project, fm: &crate::import::Fmcli, log: &dyn Fn(String)) -> Result<(crate::zen::ZenTools, Vec<crate::modpaks::Container>, Vec<crate::modpaks::Container>)> {
+    let mut z = crate::zen::ZenTools::find(&fm.exe, tools_dir().as_deref())?;
+    let cs = match &fm.paks {
+        // a hand-made layer (vanilla paks plus a mod's, e.g. Alt AFO's): its packages are the base
+        Some(layer) if fm.layer().as_deref() != Some("paks-installed") => {
+            z.paks = layer.clone();
+            Vec::new()
+        }
+        _ if p.vanilla => Vec::new(),
+        _ => crate::modpaks::containers(fm, Some(&p.name), log),
+    };
+    // a hand-made layer's own mod containers: the container must load after the ones holding what it edits
+    let floor = match &fm.paks {
+        Some(layer) if fm.layer().as_deref() != Some("paks-installed") => crate::modpaks::layer_containers(fm, &z, layer, Some(&p.name), log),
+        _ => Vec::new(),
+    };
+    Ok((z, cs, floor))
+}
+
 /// DB edits: dbedit per fighter, then pakbuild (loose pak). Timing edits: an IoStore container (zen.rs).
 /// Returns the out folder and a report.
-pub fn export(p: &Project, fm: &crate::import::Fmcli, log: &dyn Fn(String)) -> Result<(PathBuf, String)> {
+/// `min_n`: the lowest `_N_P` number the paks get (0: as low as the mods they're based on allow; Export + install
+/// passes one that loads after every installed mod)
+pub fn export(p: &Project, fm: &crate::import::Fmcli, min_n: u32, log: &dyn Fn(String)) -> Result<(PathBuf, String)> {
     if p.change_count() == 0 {
         bail!("no changes to export");
     }
@@ -1114,14 +1395,21 @@ pub fn export(p: &Project, fm: &crate::import::Fmcli, log: &dyn Fn(String)) -> R
     p.save()?;
     let outd = p.dir.join("out");
     std::fs::create_dir_all(&outd)?;
-    let name: String = p.name.chars().filter(|c| c.is_ascii_alphanumeric()).collect();
-    let name = if name.is_empty() { "MyMoveset".into() } else { name };
+    let name = crate::modpaks::pak_name(&p.name);
     let mut report = String::new();
+    // every .pak gets the standard Deluxe .sig, copied from the local game's mods (checked at the end)
+    let (sig_from, sig) = crate::install::standard_sig(fm)?;
     // earlier exports (with or without a _N priority)
     let prefix = crate::modpaks::export_prefix(&p.name);
     for f in std::fs::read_dir(&outd)?.flatten() {
         let n = f.file_name().to_string_lossy().into_owned();
-        if n.starts_with(&prefix) && (n.ends_with("_P.pak") || n.ends_with("_P.sig")) {
+        // a combined export replaces every earlier export of the project (per character too); a character's, its own
+        let combined = crate::modpaks::base_project(&p.name) == p.name;
+        let own = match n.rsplit_once('.') {
+            Some((stem, ext)) if combined => matches!(ext, "pak" | "utoc" | "ucas" | "sig") && crate::modpaks::is_own_export(&format!("{stem}.pak"), &p.name),
+            _ => crate::modpaks::is_export_file_of(&n, &p.name),
+        };
+        if own {
             let _ = std::fs::remove_file(f.path());
         }
     }
@@ -1196,7 +1484,9 @@ pub fn export(p: &Project, fm: &crate::import::Fmcli, log: &dyn Fn(String)) -> R
             std::fs::copy(f, &to)?;
             report.push_str(&format!("+ Lua {}\n", r.rsplit('/').next().unwrap_or(r)));
         }
-        let pak = if mod_names.is_empty() {
+        let pak = if mod_names.is_empty() && min_n > 0 {
+            outd.join(format!("{prefix}_{min_n}_P.pak"))
+        } else if mod_names.is_empty() {
             outd.join(format!("{prefix}_P.pak"))
         } else {
             mod_names.sort();
@@ -1205,20 +1495,26 @@ pub fn export(p: &Project, fm: &crate::import::Fmcli, log: &dyn Fn(String)) -> R
                 "\nBased on the installed mods: {}. The pak is numbered to load after them.\n",
                 mod_names.join(", ")
             ));
-            outd.join(format!("{prefix}_{}_P.pak", crate::modpaks::patch_number_above(above)))
+            outd.join(format!("{prefix}_{}_P.pak", crate::modpaks::patch_number_above(above).max(min_n)))
         };
         log("pakbuild".into());
         let mut cmd = python();
-        cmd.arg(tools.join("pakbuild/pakbuild.py")).arg("build").arg(&build).arg(&pak);
+        cmd.arg(tools.join("pakbuild/pakbuild.py")).arg("build").arg(&build).arg(&pak).arg("--sig-from").arg(&sig_from);
         // new DB files need a DB/dblist.txt line; the game reads one dblist.txt (the highest-priority pak's), so
         // the pak carries that one with the new lines merged in
+        let mut dbl_check: Option<(PathBuf, Vec<String>)> = None;
         let dropped: Vec<&str> = p.adds.iter().filter_map(|a| match a {
             Add::Drop { file, path } if path.is_empty() => Some(file.as_str()),
             _ => None,
         }).collect();
         // DB files the dblist doesn't list: new files, and a Deluxe clone's own copy of a file it borrowed from its
         // base (ajclone only falls back when the clone's file isn't listed, so the edited copy needs its line)
-        let (mut dbl, from) = crate::modpaks::dblist(fm, &prefix)?;
+        let base = crate::modpaks::dblist(fm, &prefix)?;
+        for w in &base.warn {
+            log(format!("dblist: {w}"));
+            report.push_str(&format!("\nWARNING DB/dblist.txt: {w}\n"));
+        }
+        let (mut dbl, from) = (base.path.clone(), base.from.clone());
         let listed: std::collections::HashSet<String> =
             String::from_utf8_lossy(&std::fs::read(&dbl)?).lines().map(|l| l.trim().replace('\\', "/").to_lowercase()).collect();
         let unlisted: Vec<String> = crate::import::find_files(&db_dir(&build), ".json")
@@ -1245,37 +1541,46 @@ pub fn export(p: &Project, fm: &crate::import::Fmcli, log: &dyn Fn(String)) -> R
                 std::fs::write(&out, kept.join(sep))?;
                 report.push_str(&format!("\nDB/dblist.txt: {} line(s) removed for the removed files.\n", text.split(sep).count() - kept.len()));
                 dbl = out;
+                // nothing may be added, and pakbuild only ships a dblist it added to: the removals must still go in
+                cmd.arg("--dblist-ship");
             }
             cmd.arg("--dblist").arg(&dbl);
+            let n = String::from_utf8_lossy(&std::fs::read(&base.path)?).lines().count();
             report.push_str(&match from {
-                Some(m) => format!("\nDB/dblist.txt: {m}'s, with the new files added. Re-export if that mod changes its dblist.\n"),
-                None => "\nDB/dblist.txt: the game's, with the new files added.\n".into(),
+                Some(m) => format!("\nDB/dblist.txt: {m}'s ({n} lines), with the new files added. Re-export if that mod changes its dblist.\n"),
+                None => format!("\nDB/dblist.txt: the game's ({n} lines), with the new files added.\n"),
             });
+            dbl_check = Some((base.path.clone(), dropped.iter().map(|d| d.to_string()).collect::<Vec<String>>()));
+        } else {
+            report.push_str("\nDB/dblist.txt: not shipped (every DB file is already listed), so the installed one stays in use.\n");
         }
         report.push_str(&run(&mut cmd)?);
         log("checking pak".into());
         report.push_str(&run(python().arg(tools.join("pakbuild/pakbuild.py")).arg("list").arg(&pak))?);
-    }
-    crate::modpaks::remove_own_containers(&outd, &p.name);
-    if !p.timing.is_empty() || !p.notifies.is_empty() || !p.fx.is_empty() || !p.fx_copies.is_empty() || !p.montage_ops().is_empty() {
-        let mut z = crate::zen::ZenTools::find(&fm.exe, tools.as_deref())?;
-        let cs = match &fm.paks {
-            // a hand-made layer (vanilla paks plus a mod's, e.g. Alt AFO's): its packages are the base
-            Some(layer) if fm.layer().as_deref() != Some("paks-installed") => {
-                z.paks = layer.clone();
-                Vec::new()
+        if let Some((b, dropped)) = dbl_check {
+            // the dblist in the pak keeps every line of the base (bar the removed files'): read it back from the pak
+            let m = crate::modpaks::ModPak { path: pak.clone(), name: String::new(), files: crate::modpaks::read_index(&pak)? };
+            let f = m.files.iter().find(|f| f.path.to_lowercase().ends_with("db/dblist.txt")).context("the pak has no DB/dblist.txt")?;
+            let ours = String::from_utf8_lossy(&m.read(f)?).into_owned();
+            let lost: Vec<String> = crate::modpaks::dblist_missing(&ours, &String::from_utf8_lossy(&std::fs::read(&b)?))
+                .into_iter()
+                .filter(|l| !dropped.iter().any(|d| l.eq_ignore_ascii_case(d)))
+                .collect();
+            if !lost.is_empty() {
+                bail!("the pak's DB/dblist.txt lacks {} line(s) of the base dblist (first: {})", lost.len(), lost[0]);
             }
-            _ if p.vanilla => Vec::new(),
-            _ => crate::modpaks::containers(fm, Some(&p.name), log),
-        };
-        // a hand-made layer's own mod containers: the container must load after the ones holding what it edits
-        let floor = match &fm.paks {
-            Some(layer) if fm.layer().as_deref() != Some("paks-installed") => crate::modpaks::layer_containers(fm, &z, layer, Some(&p.name), log),
-            _ => Vec::new(),
-        };
-        let (_, r) = crate::zen::export(p, fm, &z, &fm.cache, &cs, &floor, &name, log)?;
-        report.push_str(&r);
+        }
     }
+    if !p.timing.is_empty() || !p.notifies.is_empty() || !p.aura.is_empty() || !p.cam.is_empty() || !p.fx.is_empty() || !p.fx_copies.is_empty() || !p.montage_ops().is_empty() {
+        let (z, cs, floor) = zen_inputs(p, fm, log)?;
+        let (utoc, r) = crate::zen::export(p, fm, &z, &fm.cache, &cs, &floor, &name, min_n, log)?;
+        report.push_str(&r);
+        if !utoc.as_os_str().is_empty() {
+            std::fs::write(utoc.with_extension("sig"), &sig)?;
+        }
+    }
+    report.push_str(&format!("\nSigs ({} bytes, copied from {}):\n", sig.len(), sig_from.display()));
+    report.push_str(&crate::install::check_sigs(&outd, &p.name, &sig)?);
     report.push_str("\nInstall: copy everything in out/ named zzz_* into the game's Paks/~mods folder.\n");
     Ok((outd, report))
 }
@@ -1373,6 +1678,33 @@ impl Terms {
         any.then_some(out)
     }
 
+    /// a DB key path for a menu: each segment in English ("Tracking offset X"; an axis segment X/Y/Z/W joins the
+    /// one before it with a space, nested keys with " › "), and whether every Japanese segment had a term (those
+    /// without stay as the game names them)
+    pub fn key_label(&self, p: &[Seg]) -> (String, bool) {
+        let mut out = String::new();
+        let mut known = true;
+        for seg in p {
+            match seg {
+                Seg::Key(k) => {
+                    let axis = matches!(k.as_str(), "X" | "Y" | "Z" | "W" | "R" | "G" | "B" | "A");
+                    if !out.is_empty() {
+                        out.push_str(if axis { " " } else { " › " });
+                    }
+                    match self.en(k) {
+                        Some(e) => out.push_str(&e),
+                        None => {
+                            known &= !has_jp(k);
+                            out.push_str(k);
+                        }
+                    }
+                }
+                Seg::Idx(i) => out.push_str(&format!("[{i}]")),
+            }
+        }
+        (out, known)
+    }
+
     /// English if known, else the text as it is
     pub fn label(&self, s: &str) -> String {
         self.en(s).unwrap_or_else(|| s.to_string())
@@ -1382,6 +1714,19 @@ impl Terms {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn key_labels() {
+        let mut terms = BTreeMap::new();
+        terms.insert(norm("追従時オフセット"), "Tracking offset".to_string());
+        terms.insert(norm("最低追従時間"), "Minimum tracking time".to_string());
+        let t = Terms { terms, lines: BTreeMap::new() };
+        let k = |s: &[&str]| s.iter().map(|x| Seg::Key(x.to_string())).collect::<Vec<_>>();
+        assert_eq!(t.key_label(&k(&["追従時オフセット", "X"])), ("Tracking offset X".to_string(), true));
+        assert_eq!(t.key_label(&k(&["最低追従時間"])), ("Minimum tracking time".to_string(), true));
+        assert_eq!(t.key_label(&k(&["未知のキー"])), ("未知のキー".to_string(), false));
+        assert_eq!(t.key_label(&k(&["Group", "最低追従時間"])), ("Group › Minimum tracking time".to_string(), true));
+    }
+
     #[test]
     fn roundtrip() {
         let e = vec![
@@ -1512,7 +1857,12 @@ pub fn lua_new_step(text: &str, attack: &str, kind: &str, row: Option<u32>, anim
         }
     }
     let (n, start) = last.with_context(|| format!("no {decl}N() in the Lua: it has no {kind} steps to copy"))?;
-    let mut end = (start + 1..lines.len()).find(|&i| lines[i].trim_end() == "end").with_context(|| format!("{prefix}{n}: no closing `end` at the start of a line"))?;
+    // its closing `end`: the last one before the next function (the game's files don't always put it at column 0)
+    let next_fn = (start + 1..lines.len()).find(|&i| {
+        let t = lines[i].trim_start();
+        t.starts_with("function ") || t.starts_with("local function ")
+    });
+    let mut end = (start + 1..next_fn.unwrap_or(lines.len())).rev().find(|&i| lines[i].trim() == "end").with_context(|| format!("{prefix}{n}: no closing `end` before the next function"))?;
     let new_name = format!("{prefix}{}", n + 1);
     let mut report = Vec::new();
     // step N must watch for the next press inside its wait loop, as the game's steps do

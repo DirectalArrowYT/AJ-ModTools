@@ -15,6 +15,63 @@ use serde_json::Value;
 use std::collections::{BTreeMap, HashMap};
 use std::fmt::Write;
 
+/// the vertex factory a material's pixel shader is taken for: the interpolants and engine buffers it expects
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum Vf {
+    /// Niagara mesh renderers (and the fallback for Cascade when a material has no Cascade shaders)
+    NiagaraMesh,
+    /// Cascade sprite emitters
+    Sprite,
+    /// Cascade mesh emitters (TypeDataMesh)
+    MeshParticle,
+}
+
+impl Vf {
+    pub fn type_name(self) -> &'static str {
+        match self {
+            Vf::NiagaraMesh => "FNiagaraMeshVertexFactory",
+            Vf::Sprite => "FParticleSpriteVertexFactory",
+            Vf::MeshParticle => "FMeshParticleVertexFactory",
+        }
+    }
+}
+
+/// uniform buffer layout hashes in a shader's resource table (one per cb slot): the engine's own buffers
+const HASH_VIEW: u32 = 0x1ea5061f;
+const HASH_PRIMITIVE: u32 = 0x0300_0100;
+const HASH_TRANSLUCENT: u32 = 0x13e00368;
+/// NiagaraMeshVF's constants (26 rows; [25].z the dynamic-parameter mask). Only shaders that read one of its
+/// constants declare it; the common masters (MI_ef_C1_common_tr, smoke, explosion) don't, and their slot 2 is a
+/// parameter collection (MPC_Global) instead
+const HASH_NIAGARA_MESH_VF: u32 = 0x0430_0656;
+
+/// SceneTextures.SceneDepthTexture's resource index in the translucent base pass buffer (UE 5.4 layout as AJ cooks
+/// it: the common masters sample it and run it through View.InvDeviceZToWorldZTransform for depth fade)
+const SCENE_DEPTH_RES: u32 = 40;
+
+/// the texture register that reads the scene depth: the translucent pass buffer's SceneDepthTexture
+pub fn scene_depth_register(hashes: &[u32], textures: &[(u32, u32, u32)]) -> Option<u32> {
+    let slot = hashes.iter().position(|h| *h == HASH_TRANSLUCENT)? as u32;
+    textures.iter().find(|(ub, res, _)| *ub == slot && *res == SCENE_DEPTH_RES).map(|t| t.2)
+}
+
+/// where the engine's buffers end and which slot is the NiagaraMeshVF buffer, from the resource table's layout
+/// hash per cb slot. Parameter collections sit right below the material buffer and above every engine buffer.
+/// Without a resource table (no hashes) the Niagara VF is taken at slot 2, as before.
+pub fn engine_slots(vf: Vf, hashes: &[u32], material_slot: u32) -> (i64, Option<u32>) {
+    let hash = |slot: u32| hashes.get(slot as usize).copied();
+    if vf == Vf::NiagaraMesh && hashes.is_empty() {
+        return (2, Some(2));
+    }
+    let vf_slot = (vf == Vf::NiagaraMesh).then(|| (0..material_slot).find(|s| hash(*s) == Some(HASH_NIAGARA_MESH_VF))).flatten();
+    let top = (0..material_slot)
+        .filter(|s| matches!(hash(*s), Some(HASH_VIEW | HASH_PRIMITIVE | HASH_TRANSLUCENT | HASH_NIAGARA_MESH_VF)))
+        .max()
+        .map(|s| s as i64)
+        .unwrap_or(0);
+    (top, vf_slot)
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Blend {
     Translucent,
@@ -42,11 +99,18 @@ pub struct SamplerState {
 #[derive(Clone)]
 pub struct FxMaterial {
     pub path: String,
+    pub vf: Vf,
+    /// the cb slot filled per draw with the vertex factory's buffer (NiagaraMeshVF), None when the shader reads none
+    pub vf_slot: Option<u32>,
     pub map_from: String,
     pub t: Translated,
     pub vs: String,
     pub blend: Blend,
     pub two_sided: bool,
+    /// the pixel shader is the USE_PARTICLE_SUBUVS build (reads sprite-sheet cells, not plain UVs)
+    pub subuv: bool,
+    /// the register that samples the scene depth (UE device Z); the viewport binds its own scene depth there
+    pub scene_depth: Option<u32>,
     /// cb slot -> rows (as u32 bits); the View (0) and NiagaraMeshVF (2) slots are filled per draw
     pub cbs: BTreeMap<u32, Vec<u32>>,
     pub textures: BTreeMap<u32, TexBind>,
@@ -95,7 +159,6 @@ impl FxMaterial {
 }
 
 pub const VIEW_SLOT: u32 = 0;
-pub const VF_SLOT: u32 = 2;
 
 fn strip(p: &str) -> String {
     p.rsplit_once('.').map(|x| x.0).unwrap_or(p).to_string()
@@ -333,20 +396,26 @@ fn collection(fm: &Fmcli, state_id: &str, notes: &mut Vec<String>) -> Vec<f32> {
     let idx = fm.cache.join("fx").join("mpc_index.json");
     let mut map: HashMap<String, String> = std::fs::read_to_string(&idx).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default();
     if !map.contains_key(state_id) {
-        if let Ok(list) = fm.ls("HeroGame/Content/**/MPC_*.uasset") {
-            for p in list {
-                let game = format!("/Game{}", p.trim_start_matches("HeroGame/Content").trim_end_matches(".uasset"));
-                if map.values().any(|v| v == &game) {
-                    continue;
-                }
-                if let Ok(j) = import::effect_json(fm, &game) {
-                    if let Some(id) = std::fs::read_to_string(&j).ok().and_then(|s| serde_json::from_str::<Value>(&s).ok()).and_then(|v| {
-                        v.as_array()?.iter().find_map(|o| o["Properties"]["StateId"].as_str().map(|s| s.to_string()))
-                    }) {
-                        map.insert(id, game);
-                    }
+        // every parameter collection's json in ONE fmcli run (one run per collection took 1.5 s each: ~65 s for the
+        // game's 44), filed into the per-asset cache, then the state ids read from them
+        let layer = fm.layer().unwrap_or_else(|| "vanilla".into());
+        let root = fm.cache.join("fx").join(&layer);
+        let stage = root.join(format!("_stage.mpc.{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&stage);
+        if fm.run_pub(&["json", "HeroGame/Content/**/MPC_*.uasset", "-o", &stage.to_string_lossy()]).is_ok() {
+            let _ = import::distribute(&stage, &root, &fm.mount_sig());
+            for f in import::find_files(&stage.join("HeroGame").join("Content"), ".json") {
+                let Ok(rel) = f.strip_prefix(stage.join("HeroGame").join("Content")) else { continue };
+                let game = format!("/Game/{}", rel.with_extension("").to_string_lossy().replace('\\', "/"));
+                if let Some(id) = std::fs::read_to_string(&f).ok().and_then(|s| serde_json::from_str::<Value>(&s).ok()).and_then(|v| {
+                    v.as_array()?.iter().find_map(|o| o["Properties"]["StateId"].as_str().map(|s| s.to_string()))
+                }) {
+                    map.insert(id, game);
                 }
             }
+        }
+        let _ = std::fs::remove_dir_all(&stage);
+        {
             let _ = std::fs::write(&idx, serde_json::to_string(&map).unwrap_or_default());
         }
     }
@@ -385,7 +454,7 @@ fn texture_info(fm: &Fmcli, path: &str) -> (bool, bool, bool, Option<[u32; 2]>) 
     (srgb, clamp("AddressX"), clamp("AddressY"), size)
 }
 
-fn load_png(fm: &Fmcli, path: &str) -> Result<Image> {
+pub(crate) fn load_png(fm: &Fmcli, path: &str) -> Result<Image> {
     let d = import::effect_export(fm, path)?;
     let name = import::slug(path);
     let f = import::find_files(&d, ".png").find(|p| p.file_stem().is_some_and(|s| s.to_string_lossy() == name)).with_context(|| format!("{path}: no png"))?;
@@ -403,6 +472,58 @@ fn sampler_users(sh: &Shader) -> BTreeMap<u32, Vec<u32>> {
     m
 }
 
+/// UE semantic -> what our vertex shader writes for it, per vertex factory (the VSToPS interpolants of
+/// ParticleSpriteVertexFactory.ush / MeshParticleVertexFactory.ush, UE 5.4). `mesh_subuv`: the mesh particle shader
+/// or Niagara mesh shader was compiled with USE_PARTICLE_SUBUVS (SubUV0AndTexCoord0 in TEXCOORD1, SubUV1AndLerp in
+/// TEXCOORD2)
+fn semantic_for(vf: Vf, name: &str, index: u32, mesh_subuv: bool) -> Option<&'static str> {
+    // the same in every factory: fog, the pixel position, the primitive id
+    match (name, index) {
+        ("TEXCOORD", 7) => return Some("vec4<f32>(0.0, 0.0, 0.0, 1.0)"),
+        ("TEXCOORD", 9) => return Some("vec4<f32>(tw, 0.0)"),
+        ("PRIMITIVE_ID", 0) => return Some("vec4<f32>(0.0)"),
+        _ => {}
+    }
+    match vf {
+        // a ParticleSubUV material: the same two interpolants as the mesh particle VF (frame A's UV with TexCoord0,
+        // frame B's UV with the lerp); without them the mesh drew the whole sprite sheet
+        Vf::NiagaraMesh if mesh_subuv && name == "TEXCOORD" && index == 1 => Some("vec4<f32>(uv, uv0)"),
+        Vf::NiagaraMesh if mesh_subuv && name == "TEXCOORD" && index == 2 => Some("vec4<f32>(uvb, isub2.z, isub2.z)"),
+        Vf::NiagaraMesh => semantic_value(name, index),
+        Vf::Sprite => Some(match (name, index) {
+            // TangentToWorld0AndInterp_Sizer (sub-image lerp in w), TangentToWorld2
+            ("TEXCOORD", 10) => "vec4<f32>(tx, isub2.z)",
+            ("TEXCOORD", 11) => "vec4<f32>(nw, 1.0)",
+            // SubImageLerp when the material needs no tangent basis
+            ("TEXCOORD", 0) => "vec4<f32>(isub2.z)",
+            ("TEXCOORD", 1) => "inst_dyn0",
+            ("TEXCOORD", 2) => "inst_color",
+            // TexCoords[]: frame A's UVs, frame B's (customized UVs default to the sprite's UVs)
+            ("TEXCOORD", 3..=6) => "vec4<f32>(uv, uvb)",
+            ("PARTICLE_SUBUVS", 0) => "vec4<f32>(uv, uvb)",
+            ("PARTICLE_POSITION", 0) => "vec4<f32>(tp, 0.5 * min(psize.x, psize.y))",
+            ("PARTICLE_TIME", 0) => "vec4<f32>(isub2.w)",
+            ("PARTICLE_SIZE", 0) => "vec4<f32>(psize, 0.0, 0.0)",
+            _ => return None,
+        }),
+        Vf::MeshParticle => Some(match (name, index) {
+            ("TEXCOORD", 10) => "vec4<f32>(tx, 0.0)",
+            ("TEXCOORD", 11) => "vec4<f32>(nw, 1.0)",
+            // SubUV0AndTexCoord0, SubUV1AndLerp
+            ("TEXCOORD", 1) if mesh_subuv => "vec4<f32>(uv, uv0)",
+            ("TEXCOORD", 2) if mesh_subuv => "vec4<f32>(uvb, isub2.z, isub2.z)",
+            // TexCoords[]: pairs as (xy, wz); the effect meshes carry one UV set
+            ("TEXCOORD", 0..=3) if !mesh_subuv => "vec4<f32>(uv0, uv0.y, uv0.x)",
+            ("COLOR", 0) => "vcol",
+            ("COLOR", 1) => "inst_color",
+            ("COLOR", 2) => "inst_dyn0",
+            ("PARTICLE_POSITION", 0) => "vec4<f32>(tp, 0.0)",
+            ("PARTICLE_TIME", 0) => "vec4<f32>(isub2.w)",
+            _ => return None,
+        }),
+    }
+}
+
 /// UE semantic -> what our vertex shader writes for it (an expression over the VS locals), or None if unknown
 fn semantic_value(name: &str, index: u32) -> Option<&'static str> {
     Some(match (name, index) {
@@ -412,7 +533,7 @@ fn semantic_value(name: &str, index: u32) -> Option<&'static str> {
         ("TEXCOORD", 7) => "vec4<f32>(0.0, 0.0, 0.0, 1.0)", // vertex fog: no inscatter, full transmittance
         ("TEXCOORD", 8) => "vec4<f32>(1.0)",
         ("TEXCOORD", 9) => "vec4<f32>(tw, 0.0)", // PixelPositionExcludingWPO (translated world)
-        ("COLOR", 0) => "vec4<f32>(1.0)",
+        ("COLOR", 0) => "vcol", // the mesh's vertex colour (white when it has none)
         ("COLOR", 1) => "inst_color",
         ("COLOR", 2) => "inst_dyn0",
         ("COLOR", 3..=5) => "vec4<f32>(0.0)",
@@ -424,8 +545,22 @@ fn semantic_value(name: &str, index: u32) -> Option<&'static str> {
     })
 }
 
+/// whether a pixel shader's inputs are the USE_PARTICLE_SUBUVS layout (SubUV0AndTexCoord0 in TEXCOORD1,
+/// SubUV1AndLerp in TEXCOORD2, no TexCoords[] at TEXCOORD0). Niagara mesh shaders put TexCoords[] at TEXCOORD0, so
+/// one with TEXCOORD1 and TEXCOORD2 but no TEXCOORD0 is the sub-UV build (TexCoords[] needs 3+ UV sets for a second
+/// register, and then TEXCOORD0 is there too).
+fn subuv_layout(vf: Vf, t0: bool, t1: bool, t2: bool) -> bool {
+    match vf {
+        Vf::MeshParticle => !t0 && t1,
+        Vf::NiagaraMesh => !t0 && t1 && t2,
+        Vf::Sprite => false,
+    }
+}
+
 /// the vertex shader feeding the pixel shader's input registers
-fn vertex_shader(sh: &Shader, t: &Translated, notes: &mut Vec<String>) -> String {
+fn vertex_shader(sh: &Shader, t: &Translated, vf: Vf, notes: &mut Vec<String>) -> String {
+    let has = |n: &str, i: u32| sh.inputs.iter().any(|e| e.name == n && e.index == i);
+    let mesh_subuv = subuv_layout(vf, has("TEXCOORD", 0), has("TEXCOORD", 1), has("TEXCOORD", 2));
     let mut w = String::new();
     w += "struct VSU { raster: mat4x4<f32>, ue_clip: mat4x4<f32>, pvt: vec4<f32> };\n@group(1) @binding(0) var<uniform> vsu: VSU;\n\n";
     w += "struct VsOut {\n    @builtin(position) clip: vec4<f32>,\n";
@@ -433,9 +568,12 @@ fn vertex_shader(sh: &Shader, t: &Translated, notes: &mut Vec<String>) -> String
         writeln!(w, "    @location({r}){} o{r}: vec4<f32>,", if *flat { " @interpolate(flat)" } else { "" }).unwrap();
     }
     w += "    @location(15) ue_zw: vec4<f32>,\n};\n\n";
-    w += "@vertex fn vs_main(@location(0) p: vec3<f32>, @location(1) n: vec3<f32>, @location(2) uv: vec2<f32>,\n";
+    w += "@vertex fn vs_main(@location(0) p: vec3<f32>, @location(1) n: vec3<f32>, @location(2) uv0: vec2<f32>,\n";
     w += "    @location(3) m0: vec4<f32>, @location(4) m1: vec4<f32>, @location(5) m2: vec4<f32>, @location(6) m3: vec4<f32>,\n";
-    w += "    @location(7) inst_color: vec4<f32>, @location(8) inst_dyn0: vec4<f32>) -> VsOut {\n";
+    w += "    @location(7) inst_color: vec4<f32>, @location(8) inst_dyn0: vec4<f32>,\n";
+    w += "    @location(9) isub: vec4<f32>, @location(10) isub2: vec4<f32>, @location(11) vcol: vec4<f32>) -> VsOut {\n";
+    // sub-UV particles (Cascade flipbooks): the UVs moved into frame A's cell (identity for everything else)
+    w += "    let uv = uv0 * isub2.xy + isub.xy;\n    let uvb = uv0 * isub2.xy + isub.zw;\n";
     w += "    let m = mat4x4<f32>(m0, m1, m2, m3);\n    let wp = (m * vec4<f32>(p, 1.0)).xyz;\n";
     w += "    let nw = normalize((m * vec4<f32>(n, 0.0)).xyz);\n";
     w += "    var tx = cross(nw, vec3<f32>(0.0, 0.0, 1.0)); if (length(tx) < 0.01) { tx = vec3<f32>(1.0, 0.0, 0.0); } tx = normalize(tx);\n";
@@ -445,7 +583,7 @@ fn vertex_shader(sh: &Shader, t: &Translated, notes: &mut Vec<String>) -> String
     for r in t.inputs.keys() {
         let mut comps = ["0.0".to_string(), "0.0".to_string(), "0.0".to_string(), "0.0".to_string()];
         for e in sh.inputs.iter().filter(|e| e.register == *r) {
-            let v = match semantic_value(&e.name, e.index) {
+            let v = match semantic_for(vf, &e.name, e.index, mesh_subuv) {
                 Some(v) => v.to_string(),
                 None => {
                     if e.used != 0 {
@@ -470,16 +608,21 @@ fn vertex_shader(sh: &Shader, t: &Translated, notes: &mut Vec<String>) -> String
 
 /// load a material for drawing on Niagara mesh particles
 pub fn load(fm: &Fmcli, path: &str) -> Result<FxMaterial> {
+    load_vf(fm, path, Vf::NiagaraMesh)
+}
+
+/// load a material with the pixel shader cooked for one vertex factory
+pub fn load_vf(fm: &Fmcli, path: &str, vf: Vf) -> Result<FxMaterial> {
     let mut notes = Vec::new();
     let mc = matshader::material_chain(fm, path)?;
-    let ri = mc
-        .resource_index("FNiagaraMeshVertexFactory", "TBasePassPSFNoLightMapPolicy")
-        .context("no Niagara mesh base pass pixel shader in the shader map")?;
+    let ri = mc.resource_index(vf.type_name(), "TBasePassPSFNoLightMapPolicy").with_context(|| format!("no {} base pass pixel shader in the shader map", vf.type_name()))?;
     let oodle = matshader::oodle_path(fm);
     let (sh, rt): (Shader, ResourceTable) = mc.shader(ri, oodle.as_deref())?;
     let t = wgsl::translate(&sh)?;
     notes.extend(t.notes.iter().cloned());
-    let vs = vertex_shader(&sh, &t, &mut notes);
+    let vs = vertex_shader(&sh, &t, vf, &mut notes);
+    let has = |n: &str, i: u32| sh.inputs.iter().any(|e| e.name == n && e.index == i);
+    let subuv = subuv_layout(vf, has("TEXCOORD", 0), has("TEXCOORD", 1), has("TEXCOORD", 2));
     // validate both now so a bad translation falls back instead of failing in the renderer
     for (src, what) in [(&t.wgsl, "pixel"), (&vs, "vertex")] {
         let m = naga::front::wgsl::parse_str(src).map_err(|e| anyhow::anyhow!("{what} wgsl: {}", e.emit_to_string(src)))?;
@@ -625,9 +768,35 @@ pub fn load(fm: &Fmcli, path: &str) -> Result<FxMaterial> {
         }
         cbs.insert(*slot, v);
     }
+    // engine buffers below the collections: View, the translucent pass, Primitive (Cascade), NiagaraMeshVF when the
+    // shader reads it (the resource table's layout hash per slot)
+    let hash = |slot: u32| rt.layout_hashes.get(slot as usize).copied();
+    let (engine_top, vf_slot) = engine_slots(vf, &rt.layout_hashes, material_slot);
+    if vf != Vf::NiagaraMesh {
+        // Primitive (FPrimitiveUniformShaderParameters): the component at the world origin, bounds 1, radius 100, unit scale
+        if let Some(slot) = (0..material_slot).find(|s| hash(*s) == Some(HASH_PRIMITIVE)) {
+            if let Some(buf) = cbs.get_mut(&slot) {
+                let mut set = |row: usize, c: usize, v: f32| {
+                    if let Some(x) = buf.get_mut(row * 4 + c) {
+                        *x = v.to_bits();
+                    }
+                };
+                for (row, c) in [(22, 3), (31, 3), (32, 3)] {
+                    set(row, c, 1.0); // ObjectBounds X/Y/Z
+                }
+                for c in 0..3 {
+                    set(22, c, 1.0); // InvNonUniformScale
+                    set(28, c, 1.0); // NonUniformScale
+                }
+                set(28, 3, 1.0);
+                set(23, 3, 100.0); // ObjectWorldPositionHighAndRadius: radius
+                notes.push("Primitive buffer: the effect's object position reads the world origin".into());
+            }
+        }
+    }
     for (k, id) in colls.iter().enumerate() {
         let slot = material_slot as i64 - colls.len() as i64 + k as i64;
-        if slot <= VF_SLOT as i64 {
+        if slot <= engine_top {
             notes.push(format!("parameter collection {id}: no slot"));
             continue;
         }
@@ -644,13 +813,18 @@ pub fn load(fm: &Fmcli, path: &str) -> Result<FxMaterial> {
             }
         }
     }
+    let scene_depth = scene_depth_register(&rt.layout_hashes, &rt.textures).filter(|r| matches!(t.resources.get(r), Some(wgsl::ResKind::Tex2d)));
     Ok(FxMaterial {
         path: path.to_string(),
+        vf,
+        vf_slot,
         map_from: mc.chain[mc.map_at].0.clone(),
         t,
         vs,
         blend,
         two_sided,
+        subuv,
+        scene_depth,
         cbs,
         textures,
         samplers,
@@ -673,7 +847,7 @@ pub struct ViewParams {
     pub time: f32,
 }
 
-const NEAR: f32 = 10.0;
+pub const NEAR: f32 = 10.0;
 
 /// UE-convention matrices from our camera. Returns (View cb rows, UE TranslatedWorldToClip as a glam matrix, eye).
 /// UE stores matrices for row vectors (v * M): cb row i is our column i.
@@ -771,9 +945,10 @@ pub fn vf_buffer(rows: usize, dyn_mask: u32) -> Vec<u32> {
 
 pub fn summary(m: &FxMaterial) -> String {
     format!(
-        "{}: shader from {}, {:?}{}, {} textures, {} notes",
+        "{}: shader from {} ({}), {:?}{}, {} textures, {} notes",
         import::slug(&m.path),
         import::slug(&m.map_from),
+        m.vf.type_name(),
         m.blend,
         if m.two_sided { ", two-sided" } else { "" },
         m.textures.values().filter(|t| t.image.is_some()).count(),
@@ -781,3 +956,58 @@ pub fn summary(m: &FxMaterial) -> String {
     )
 }
 
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // layout hashes per cb slot as the cooked resource tables hold them
+    const COMMON_TR: [u32; 6] = [HASH_VIEW, HASH_TRANSLUCENT, 0, 0, 0x0558_0908, 0x008c_1f51];
+    const UVSCROLL: [u32; 7] = [HASH_VIEW, HASH_TRANSLUCENT, HASH_NIAGARA_MESH_VF, 0, 0, 0x0090_0c00, 0x008c_1f51];
+
+    #[test]
+    fn niagara_vf_slot_from_the_layout_hash() {
+        // MI_ef_C1_common_tr: cb0 View, cb1 translucent, cb2/cb3 parameter collections (MPC_Global first), cb4
+        // material. No NiagaraMeshVF constants: nothing may overwrite cb2, and both collections get their slots.
+        let (top, vf) = engine_slots(Vf::NiagaraMesh, &COMMON_TR, 4);
+        assert_eq!((top, vf), (1, None));
+        let colls = 2;
+        assert!((0..colls).all(|k| 4 - colls + k > top), "every collection has a slot above the engine buffers");
+        // MI_ef_C1_uvscrollparam_tr: NiagaraMeshVF at cb2, collections at cb3/cb4, material cb5
+        assert_eq!(engine_slots(Vf::NiagaraMesh, &UVSCROLL, 5), (2, Some(2)));
+        // no resource table: the old fixed slot
+        assert_eq!(engine_slots(Vf::NiagaraMesh, &[], 4), (2, Some(2)));
+    }
+
+    #[test]
+    fn niagara_mesh_subuv_inputs() {
+        // M_ef_explosion_tr on a Niagara mesh: TEXCOORD1 (sampled .xy) and TEXCOORD2, no TEXCOORD0
+        assert!(subuv_layout(Vf::NiagaraMesh, false, true, true));
+        assert_eq!(semantic_for(Vf::NiagaraMesh, "TEXCOORD", 1, true), Some("vec4<f32>(uv, uv0)"));
+        assert_eq!(semantic_for(Vf::NiagaraMesh, "TEXCOORD", 2, true), Some("vec4<f32>(uvb, isub2.z, isub2.z)"));
+        // plain UVs (TexCoords[] from TEXCOORD0): unchanged
+        assert!(!subuv_layout(Vf::NiagaraMesh, true, true, false));
+        assert!(!subuv_layout(Vf::NiagaraMesh, false, true, false));
+        assert_eq!(semantic_for(Vf::NiagaraMesh, "TEXCOORD", 1, false), Some("vec4<f32>(uv, uv)"));
+        // the Cascade mesh particle rule stays as it was
+        assert!(subuv_layout(Vf::MeshParticle, false, true, false));
+    }
+
+    #[test]
+    fn scene_depth_is_translucent_resource_40() {
+        // MI_ef_C1_common_tr's table: (ub, resource, register); t2 is sampled and run through cb0[66]
+        let tex = [(0, 0, 0), (1, 28, 1), (1, 40, 2), (1, 46, 3), (4, 0, 4), (255, 65535, 255)];
+        assert_eq!(scene_depth_register(&COMMON_TR, &tex), Some(2));
+        // a Cascade sprite shader: translucent pass at slot 2
+        let hashes = [HASH_VIEW, HASH_PRIMITIVE, HASH_TRANSLUCENT, 0, 0x0558_0908];
+        assert_eq!(scene_depth_register(&hashes, &[(2, 40, 5), (2, 28, 4)]), Some(5));
+        assert_eq!(scene_depth_register(&hashes, &[(2, 28, 4)]), None);
+    }
+
+    #[test]
+    fn cascade_engine_top_unchanged() {
+        let cascade = [HASH_VIEW, HASH_PRIMITIVE, HASH_TRANSLUCENT, 0, 0x0558_0908];
+        assert_eq!(engine_slots(Vf::Sprite, &cascade, 4), (2, None));
+        assert_eq!(engine_slots(Vf::MeshParticle, &cascade, 4), (2, None));
+    }
+}

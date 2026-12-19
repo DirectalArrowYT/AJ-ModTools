@@ -20,12 +20,32 @@ FMCLI=/path/to/fmcli ./target/release/moveset-studio Pl02
 | `MS_CACHE` | export cache (default: your user cache dir, `moveset-studio/`) |
 | `MS_PROJECT` | project folder to open at start (default `Documents/MovesetStudio/MyMoveset`) |
 | `MS_TOOLS` | the AJ-ModTools `tools/` folder, if the app cannot find it (export uses `dbedit` and `pakbuild`) |
-| `RETOC`, `UATOOL` | retoc and uatool, for timing edits (default: `AJ-ModTools/tools/bin`, then `PATH`) |
-| `MS_AES`, `MS_PAKS` | AJ's AES key and `Paks` folder (default: read from fmcli's `games.json`, entry `aj`) |
+| `RETOC`, `UATOOL` | retoc and uatool, for timing edits (default: a release build's built-in uatool, then `AJ-ModTools/tools/bin`, then `PATH`; a set `UATOOL` wins over the built-in one) |
+| `MS_AES` | AJ's AES key (required; normally saved from Settings > Setup) |
+| `MS_GAME`, `MS_PAKS` | the game folder (holding HeroGame), or its `Paks` folder directly. Studio hands fmcli the folder, key and version (`fmcli custom --dir --aes --ver`): no `games.json` is needed |
+| `MS_OODLE` | the Oodle library (default: next to fmcli, next to Studio, then Studio's tool folder) |
+| `MS_UPDATE_CHECK` | `1`: check GitHub for a newer release at start (off by default; Settings > Updates) |
 | `MS_CJK_FONT` | a font with Japanese glyphs, if none of the usual system ones are found (the DB is in Japanese) |
 
 On Linux fmcli runs under `systemd-run --user --scope -p MemoryMax=6G` when available.
 The first Open of a fighter takes a few fmcli runs; moves load lazily (montage, clip notifies, `.ueanim`).
+
+### Setup and updates (Settings)
+
+**Settings > Setup** lists what Studio needs (fmcli, retoc, uatool, the Oodle library, the game folder, the AES
+key), whether each is found and where, with Browse, Re-check and, per item, Download (only from a source in
+`setup-sources.txt` with its sha256 and licence: retoc's upstream release, and the OodleUE build of Oodle that
+FModel itself downloads, and fmcli from our FModel fork's release), uatool built into release builds (else its Download: the self-contained build
+in the latest Moveset Studio release, checked against its SHA256SUMS), "Copy from my game install" (Oodle) and "Find in Steam"
+(the game). Found paths and the AES key go in `~/.config/moveset-studio/settings.txt` (on Windows
+`%APPDATA%\moveset-studio\settings.txt`), and into the launcher's `env` file when that sets the same name. Downloads
+unpack into the `tools` folder beside it. The key is never shown or logged.
+A first run (no settings file) with something missing opens Settings on this page.
+
+**Settings > Updates** checks the latest release of github.com/DirectalArrowYT/AJ-ModTools (no login), shows its
+notes and this platform's download, and on your click downloads it, checks it against the release's `SHA256SUMS`
+and replaces the exe (the old one is kept as `moveset-studio.old` / `moveset-studio.exe.old`); restart afterwards.
+A source build (in a git checkout or cargo target, like `tools/bin`) is updated with git pull instead.
 
 ### App menu (Linux)
 
@@ -121,7 +141,7 @@ environment. Re-run it after pulling to update.
   mod's copy (converted on the game's containers plus that mod's, so its imports keep their names, and checked
   against the mod's container alone), and the container is named `zzz_<Name>_<N>_P` to load after that mod.
 - Needs two helpers, built once into `AJ-ModTools/tools/bin`:
-  - `uatool`: `../uatool/build.sh` (needs git and the .NET 10 SDK; clones [UAssetAPI](https://github.com/atenfyr/UAssetAPI), MIT).
+  - `uatool`: built into release builds (`MS_EMBED_UATOOL=<self-contained uatool> cargo build`, see build.rs and src/embedded.rs; tools/release-studio.sh does it). A plain build has none: Settings > Setup > Download, or `../uatool/build.sh` (needs git and the .NET 10 SDK; clones [UAssetAPI](https://github.com/atenfyr/UAssetAPI), MIT).
   - `retoc`: `cargo install --git https://github.com/trumank/retoc retoc_cli --root <AJ-ModTools>/tools`,
     or any retoc on `PATH`.
 

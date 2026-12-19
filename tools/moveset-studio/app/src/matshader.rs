@@ -45,7 +45,16 @@ pub fn material_chain(fm: &Fmcli, path: &str) -> Result<MaterialChain> {
             }
         }
         let parent = o["Properties"]["Parent"]["ObjectPath"].as_str().map(strip);
-        chain.push((p.clone(), o["Properties"].clone()));
+        let mut props = o["Properties"].clone();
+        // a cooked material keeps its texture references in CachedExpressionData beside its properties (the
+        // uniform expression set's TextureIndex points into that list): read them as if they were a property
+        let refs = &o["CachedExpressionData"]["ReferencedTextures"];
+        if props.get("ReferencedTextures").is_none() && refs.is_array() {
+            if let Some(m) = props.as_object_mut() {
+                m.insert("ReferencedTextures".into(), refs.clone());
+            }
+        }
+        chain.push((p.clone(), props));
         match parent {
             Some(par) if !par.is_empty() => p = par,
             _ => break,
@@ -81,13 +90,26 @@ impl MaterialChain {
     }
 }
 
-/// the Oodle library next to fmcli (CUE4Parse ships it), or MS_OODLE
+/// the names CUE4Parse's Oodle library goes by: Windows, the Linux fmcli build, Epic's own Linux core
+pub const OODLE_NAMES: [&str; 5] =
+    ["oodle-data-shared.dll", "liboodle-data-shared.so", "oodle-data-shared.so", "liboo2corelinux64.so.9", "liboo2corelinux64.so"];
+
+/// the Oodle library: MS_OODLE, else next to fmcli (CUE4Parse ships it), else next to Studio. Without it no
+/// cooked shader decompresses and every effect material draws with the stand-in. The Linux fmcli ships
+/// `liboodle-data-shared.so`, a name this lookup missed, so Linux drew stand-ins where Windows ran the
+/// game's shaders.
 pub fn oodle_path(fm: &Fmcli) -> Option<PathBuf> {
-    if let Some(p) = std::env::var_os("MS_OODLE") {
+    if let Some(p) = crate::settings::var("MS_OODLE") {
         return Some(p.into());
     }
-    let dir = fm.exe.parent()?;
-    ["oodle-data-shared.dll", "liboo2corelinux64.so.9", "liboo2corelinux64.so"].iter().map(|n| dir.join(n)).find(|p| p.is_file())
+    let studio = std::env::current_exe().ok().and_then(|e| e.parent().map(|d| d.to_path_buf()));
+    let own = crate::settings::tool_dir();
+    oodle_in(fm.exe.parent().into_iter().chain(studio.as_deref()).chain([own.as_path()]))
+}
+
+/// the first Oodle library in these folders
+pub fn oodle_in<'a>(dirs: impl IntoIterator<Item = &'a std::path::Path>) -> Option<PathBuf> {
+    dirs.into_iter().flat_map(|d| OODLE_NAMES.iter().map(move |n| d.join(n))).find(|p| p.is_file())
 }
 
 pub fn base64(s: &str) -> Result<Vec<u8>> {
@@ -151,5 +173,23 @@ impl ResourceTable {
             layout_hashes: arrays[3].clone(),
             textures: e(&arrays[4]),
         })
+    }
+}
+
+#[cfg(test)]
+mod oodle_tests {
+    #[test]
+    fn finds_the_linux_fmcli_oodle_name() {
+        let d = std::env::temp_dir().join(format!("ms-oodle-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        assert_eq!(super::oodle_in([d.as_path()]), None);
+        // the Linux fmcli build ships this name (the old lookup missed it: every material drew the stand-in)
+        std::fs::write(d.join("liboodle-data-shared.so"), b"").unwrap();
+        assert_eq!(super::oodle_in([d.as_path()]), Some(d.join("liboodle-data-shared.so")));
+        // the Windows name wins when both are there
+        std::fs::write(d.join("oodle-data-shared.dll"), b"").unwrap();
+        assert_eq!(super::oodle_in([d.as_path()]), Some(d.join("oodle-data-shared.dll")));
+        let _ = std::fs::remove_dir_all(&d);
     }
 }

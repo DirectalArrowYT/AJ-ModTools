@@ -101,6 +101,8 @@ pub struct Model {
     pub normals: Vec<Vec3>,
     /// UV channel 0 (UE convention: v down, same as wgpu)
     pub uvs: Vec<[f32; 2]>,
+    /// the first vertex colour set (RGBA bytes), empty when the mesh has none
+    pub colors: Vec<[u8; 4]>,
     pub indices: Vec<u32>,
     pub sections: Vec<Section>,
     /// per vertex: up to 4 (bone, weight)
@@ -169,6 +171,14 @@ pub fn read_model(path: &Path) -> Result<Model> {
                             let _channel = c.fs()?;
                             for _ in 0..c.i()? {
                                 m.uvs.push([c.f()?, c.f()?]);
+                            }
+                        }
+                        "VERTEXCOLORS" if n > 0 => {
+                            // n sets, each: name ("COL0"), count, count RGBA bytes (FColor::Serialize); keep the first
+                            let _set = c.fs()?;
+                            for _ in 0..c.i()? {
+                                let b = c.take(4)?;
+                                m.colors.push([b[0], b[1], b[2], b[3]]);
                             }
                         }
                         "INDICES" => {

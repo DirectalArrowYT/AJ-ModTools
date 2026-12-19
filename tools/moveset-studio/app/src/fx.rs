@@ -20,6 +20,8 @@ const MAX_FRAMES: usize = 600;
 pub struct FxMesh {
     pub verts: Vec<[f32; 6]>,
     pub uvs: Vec<[f32; 2]>,
+    /// vertex colours (COLOR0 of the mesh particle shaders); empty: white, as UE's null colour buffer
+    pub colors: Vec<[u8; 4]>,
     pub indices: Vec<u32>,
     /// per section: (first index, index count, material path)
     pub sections: Vec<(u32, u32, String)>,
@@ -44,7 +46,7 @@ pub fn rotator(pitch: f32, yaw: f32, roll: f32) -> Quat {
     Quat::from_euler(EulerRot::ZYX, yaw.to_radians(), -pitch.to_radians(), -roll.to_radians())
 }
 
-fn load_mesh(fm: &Fmcli, path: &str) -> Result<FxMesh> {
+pub(crate) fn load_mesh(fm: &Fmcli, path: &str) -> Result<FxMesh> {
     let d = import::effect_export(fm, path)?;
     let name = import::slug(path);
     let f = import::find_files(&d, ".uemodel")
@@ -54,6 +56,7 @@ fn load_mesh(fm: &Fmcli, path: &str) -> Result<FxMesh> {
     Ok(FxMesh {
         verts: m.positions.iter().zip(&m.normals).map(|(p, n)| [p.x, p.y, p.z, n.x, n.y, n.z]).collect(),
         uvs: m.uvs.clone(),
+        colors: m.colors.clone(),
         indices: m.indices.clone(),
         sections: m.sections.iter().map(|s| (s.first_index, s.tris * 3, s.path.clone())).collect(),
     })
@@ -63,7 +66,7 @@ fn load_mesh(fm: &Fmcli, path: &str) -> Result<FxMesh> {
 const MAIN_TEX: &[&str] = &["texture", "main grayscale texture", "base texture", "basetexture", "maintex", "tex", "main texture", "diffuse"];
 
 /// the main texture of a material instance, following parents; Err for distortion/refraction materials
-fn material_texture(fm: &Fmcli, path: &str, depth: u32) -> Result<Option<String>, ()> {
+pub(crate) fn material_texture(fm: &Fmcli, path: &str, depth: u32) -> Result<Option<String>, ()> {
     let low = path.to_lowercase();
     if low.contains("distortion") || low.contains("refract") {
         return Err(());
@@ -107,7 +110,7 @@ fn material_texture(fm: &Fmcli, path: &str, depth: u32) -> Result<Option<String>
         .map(|x| x.1.clone()))
 }
 
-fn load_texture(fm: &Fmcli, path: &str) -> Result<Image> {
+pub(crate) fn load_texture(fm: &Fmcli, path: &str) -> Result<Image> {
     let d = import::effect_export(fm, path)?;
     let name = import::slug(path);
     let f = import::find_files(&d, ".png")
@@ -131,6 +134,18 @@ pub fn load_assets(fm: &Fmcli, sys: &System) -> FxAssets {
     let mut a = FxAssets::default();
     for e in &sys.emitters {
         for r in &e.renderers {
+            if r.kind == "Sprite" && r.enabled {
+                if let Some(mat) = r.materials.first() {
+                    load_material(fm, &mut a, mat);
+                }
+                for (k, v) in [("Alignment", "ENiagaraSpriteAlignment::Unaligned"), ("FacingMode", "ENiagaraSpriteFacingMode::FaceCamera")] {
+                    let s = r.props[k].as_str().unwrap_or(v);
+                    if !matches!(s, "ENiagaraSpriteAlignment::Unaligned" | "ENiagaraSpriteAlignment::VelocityAligned" | "ENiagaraSpriteFacingMode::FaceCamera" | "ENiagaraSpriteFacingMode::FaceCameraPlane" | "ENiagaraSpriteFacingMode::FaceCameraPosition" | "ENiagaraSpriteFacingMode::FaceCameraDistanceBlend") {
+                        a.notes.push(format!("{}: sprite {} drawn camera-facing", e.name, s.rsplit("::").next().unwrap_or(s)));
+                    }
+                }
+                continue;
+            }
             if r.kind != "Mesh" {
                 if r.enabled {
                     a.notes.push(format!("{}: {} renderer not drawn yet", e.name, r.kind));
@@ -154,38 +169,43 @@ pub fn load_assets(fm: &Fmcli, sys: &System) -> FxAssets {
                 .flat_map(|m| (0..m.sections.len().max(1)).map(|s| section_material(r, m, s)).collect::<Vec<_>>())
                 .collect();
             for mat in mats {
-                if mat.is_empty() || a.material_tex.contains_key(&mat) {
-                    continue;
-                }
-                let t = match material_texture(fm, &mat, 0) {
-                    Ok(t) => t,
-                    Err(()) => {
-                        a.skipped.push(mat.clone());
-                        None
-                    }
-                };
-                if let Some(t) = &t {
-                    if !a.textures.contains_key(t) {
-                        match load_texture(fm, t) {
-                            Ok(img) => {
-                                a.textures.insert(t.clone(), img);
-                            }
-                            Err(err) => a.notes.push(format!("{t}: {err:#}")),
-                        }
-                    }
-                }
-                if !a.skipped.contains(&mat) {
-                    let m = crate::fxmat::load(fm, &mat).map(std::sync::Arc::new).map_err(|e| format!("{e:#}"));
-                    if let Err(e) = &m {
-                        a.notes.push(format!("{}: stand-in material ({e})", crate::import::slug(&mat)));
-                    }
-                    a.materials.insert(mat.clone(), m);
-                }
-                a.material_tex.insert(mat, t);
+                load_material(fm, &mut a, &mat);
             }
         }
     }
     a
+}
+
+/// a material's stand-in texture and its own translated shader, once
+fn load_material(fm: &Fmcli, a: &mut FxAssets, mat: &str) {
+    if mat.is_empty() || a.material_tex.contains_key(mat) {
+        return;
+    }
+    let t = match material_texture(fm, mat, 0) {
+        Ok(t) => t,
+        Err(()) => {
+            a.skipped.push(mat.to_string());
+            None
+        }
+    };
+    if let Some(t) = &t {
+        if !a.textures.contains_key(t) {
+            match load_texture(fm, t) {
+                Ok(img) => {
+                    a.textures.insert(t.clone(), img);
+                }
+                Err(err) => a.notes.push(format!("{t}: {err:#}")),
+            }
+        }
+    }
+    if !a.skipped.iter().any(|s| s == mat) {
+        let m = crate::fxmat::load(fm, mat).map(std::sync::Arc::new).map_err(|e| format!("{e:#}"));
+        if let Err(e) = &m {
+            a.notes.push(format!("{}: stand-in material ({e})", crate::import::slug(mat)));
+        }
+        a.materials.insert(mat.to_string(), m);
+    }
+    a.material_tex.insert(mat.to_string(), t);
 }
 
 /// one mesh particle to draw: world matrix and colour (linear, HDR)
@@ -198,6 +218,12 @@ pub struct FxInst {
     pub dyn0: [f32; 4],
     /// which DynamicMaterialParameter sets the emitter writes (bit 0: the first)
     pub dyn_mask: u32,
+    /// a sprite renderer's quad (mesh is render::SPRITE_MESH), oriented at render time
+    pub sprite: Option<crate::render::Sprite>,
+    /// sub-UV cells (render::FxInstance sub, sub2)
+    pub sub: [[f32; 4]; 2],
+    /// emitter/renderer group, sort mode and normalized age (render::FxSort)
+    pub sort: crate::render::FxSort,
 }
 
 /// the notify's attachment: socket, offset, rotation, scale, detach time
@@ -227,7 +253,8 @@ impl Attach {
             offset: v("LocationOffset", ["X", "Y", "Z"], 0.0),
             rot: rotator(r.x, r.y, r.z),
             scale: v("RelativeScale3D", ["X", "Y", "Z"], 1.0),
-            detach: props["DetachOnTimeElapsed"].as_f64().unwrap_or(0.0) as f32,
+            // Attached = false: UE spawns the effect at the socket's transform on the notify's frame and leaves it there
+            detach: if props["Attached"].as_bool() == Some(false) { 1e-6 } else { props["DetachOnTimeElapsed"].as_f64().unwrap_or(0.0) as f32 },
         }
     }
 
@@ -294,18 +321,55 @@ impl FxRun {
     /// mesh instances to draw at frame k (call `advance` first)
     pub fn draw(&self, k: usize, assets: &FxAssets, out: &mut Vec<FxInst>) {
         let Some((owner, parts)) = self.frames.get(k) else { return };
-        for (ei, e) in self.sys.emitters.iter().enumerate() {
-            if !e.enabled {
-                continue;
-            }
+        for (ei, ri) in renderer_order(&self.sys) {
+            let e = &self.sys.emitters[ei];
+            let r = &e.renderers[ri];
             let space = if e.local_space { *owner } else { Mat4::IDENTITY };
-            for r in e.renderers.iter().filter(|r| r.enabled && r.kind == "Mesh") {
+            if r.kind == "Sprite" {
+                let sort = |age: f32| crate::render::FxSort { group: (ei * 64 + ri) as u32, mode: crate::render::SortMode::parse(r.props["SortMode"].as_str().unwrap_or("")), age };
+                let Some(material) = r.materials.first().cloned() else { continue };
+                if assets.skipped.contains(&material) {
+                    continue;
+                }
+                let (sub, blend) = renderer_sub(&r.props);
+                let velocity = r.props["Alignment"].as_str() == Some("ENiagaraSpriteAlignment::VelocityAligned");
+                let position = r.props["FacingMode"].as_str().is_some_and(|f| f.contains("FaceCameraPosition") || f.contains("DistanceBlend"));
+                for p in &parts[ei] {
+                    if p.color[3] <= 0.0 && p.color[..3].iter().all(|c| *c <= 0.0) {
+                        continue;
+                    }
+                    let facing = if velocity {
+                        crate::render::Facing::Velocity(space.transform_vector3(p.vel))
+                    } else if position {
+                        crate::render::Facing::CameraPosition
+                    } else {
+                        crate::render::Facing::Camera
+                    };
+                    let sprite = crate::render::Sprite { center: space.transform_point3(p.pos), size: p.sprite_size, rot: p.sprite_rot.to_radians(), facing };
+                    out.push(FxInst {
+                        mesh: crate::render::SPRITE_MESH.to_string(),
+                        section: 0,
+                        material: material.clone(),
+                        model: Mat4::IDENTITY,
+                        color: p.color,
+                        dyn0: p.dyn0,
+                        dyn_mask: p.dyn_mask,
+                        sprite: Some(sprite),
+                        sub: sub_cells(sub, p.sub_image, blend),
+                        sort: sort(p.age01),
+                    });
+                }
+            } else {
+
+                let sort = |age: f32| crate::render::FxSort { group: (ei * 64 + ri) as u32, mode: crate::render::SortMode::parse(r.props["SortMode"].as_str().unwrap_or("")), age };
                 // several meshes: Niagara picks one per particle (MeshIndex); the first stands in for now
                 let Some(me) = r.meshes.first() else { continue };
                 let Some(Some(mesh)) = assets.meshes.get(&me.mesh) else { continue };
                 if me.scale == [0.0; 3] {
                     continue;
                 }
+                // sprite sheets on meshes: the renderer's SubImageSize and the particle's SubImageIndex, as for sprites
+                let (sub, blend) = renderer_sub(&r.props);
                 for p in &parts[ei] {
                     if p.color[3] <= 0.0 && p.color[..3].iter().all(|c| *c <= 0.0) {
                         continue;
@@ -316,12 +380,55 @@ impl FxRun {
                         if assets.skipped.contains(&material) {
                             continue;
                         }
-                        out.push(FxInst { mesh: me.mesh.clone(), section: s, material, model, color: p.color, dyn0: p.dyn0, dyn_mask: p.dyn_mask });
+                        // UE moves only the SubUV interpolants into the cell: a material reading plain UVs keeps them
+                        // (the stand-in draws one cell, the nearest it gets)
+                        let cells = match assets.materials.get(&material) {
+                            Some(Ok(m)) if !m.subuv => NO_SUB,
+                            _ => sub_cells(sub, p.sub_image, blend),
+                        };
+                        out.push(FxInst { mesh: me.mesh.clone(), section: s, material, model, color: p.color, dyn0: p.dyn0, dyn_mask: p.dyn_mask, sprite: None, sub: cells, sort: sort(p.age01) });
                     }
                 }
             }
         }
     }
+}
+
+/// a Niagara sprite or mesh renderer's sprite sheet: SubImageSize (columns, rows) and bSubImageBlend
+pub fn renderer_sub(props: &serde_json::Value) -> ((f32, f32), bool) {
+    let size = props["SubImageSize"]
+        .as_object()
+        .map(|s| (s["X"].as_f64().unwrap_or(1.0).max(1.0) as f32, s["Y"].as_f64().unwrap_or(1.0).max(1.0) as f32))
+        .unwrap_or((1.0, 1.0));
+    (size, props["bSubImageBlend"].as_bool().unwrap_or(false))
+}
+
+/// the enabled sprite and mesh renderers of the enabled emitters in drawing order: by SortOrderHint, low first,
+/// emitter and renderer order otherwise (UE 5.4 NiagaraSystemRenderData sorts its renderers the same way)
+pub fn renderer_order(sys: &System) -> Vec<(usize, usize)> {
+    let mut v: Vec<(i64, usize, usize)> = Vec::new();
+    for (ei, e) in sys.emitters.iter().enumerate().filter(|(_, e)| e.enabled) {
+        for (ri, r) in e.renderers.iter().enumerate().filter(|(_, r)| r.enabled && (r.kind == "Sprite" || r.kind == "Mesh")) {
+            v.push((r.props["SortOrderHint"].as_i64().unwrap_or(0), ei, ri));
+        }
+    }
+    v.sort_by_key(|x| x.0);
+    v.into_iter().map(|x| (x.1, x.2)).collect()
+}
+
+/// the whole texture (no sub-UV)
+pub const NO_SUB: [[f32; 4]; 2] = [[0.0; 4], [1.0, 1.0, 0.0, 0.0]];
+
+/// a sub-UV image index as the cells of frame A and B (`cols` x `rows` images, row-major from the top left)
+/// and the blend between them
+pub fn sub_cells((cols, rows): (f32, f32), index: f32, blend: bool) -> [[f32; 4]; 2] {
+    if cols <= 1.0 && rows <= 1.0 {
+        return NO_SUB;
+    }
+    let a = index.floor().max(0.0);
+    let cell = |i: f32| ((i % cols) / cols, ((i / cols).floor() % rows) / rows);
+    let ((ax, ay), (bx, by)) = (cell(a), cell(a + 1.0));
+    [[ax, ay, bx, by], [1.0 / cols, 1.0 / rows, if blend { index - a } else { 0.0 }, 0.0]]
 }
 
 /// a mesh particle's transform: position, orientation, then the renderer entry's rotation and scale
@@ -333,4 +440,39 @@ fn particle_matrix(p: &crate::niagara_sim::Particle, me: &MeshEntry) -> Mat4 {
         * Mat4::from_translation(Vec3::from(me.pivot) * scale)
         * Mat4::from_quat(erot)
         * Mat4::from_scale(scale)
+}
+
+/// a red line in the Effects panel when materials fell back to the stand-in because no Oodle library was found
+/// (the game's shaders are Oodle-compressed: without it nothing looks like the game)
+pub fn oodle_warning<'a, T: 'a, E: std::fmt::Display + 'a>(ui: &mut egui::Ui, materials: impl Iterator<Item = &'a Result<T, E>>) {
+    let n = materials.filter(|m| m.as_ref().err().is_some_and(|e| e.to_string().contains("no Oodle library"))).count();
+    if n > 0 {
+        ui.colored_label(
+            egui::Color32::from_rgb(230, 90, 80),
+            egui::RichText::new(format!(
+                "{n} material(s) drawn with the plain stand-in: no Oodle library to read the game's shaders. Set MS_OODLE to \
+                 liboodle-data-shared.so (Linux) / oodle-data-shared.dll (Windows), or keep it next to fmcli."
+            ))
+            .size(11.0),
+        );
+    }
+}
+
+#[cfg(test)]
+mod sub_tests {
+    use super::*;
+
+    #[test]
+    fn mesh_renderer_sprite_sheet() {
+        // NS_ef_Pl02_Unguard_*: a mesh renderer with a 4x4 sheet, no blend
+        let props = serde_json::json!({"SubImageSize": {"X": 4.0, "Y": 4.0}, "bSubImageBlend": false});
+        let (size, blend) = renderer_sub(&props);
+        assert_eq!((size, blend), ((4.0, 4.0), false));
+        // image 5: column 1, row 1 of a 4x4 sheet, a quarter cell
+        let c = sub_cells(size, 5.0, blend);
+        assert_eq!(c[0][..2], [0.25, 0.25]);
+        assert_eq!(c[1][..3], [0.25, 0.25, 0.0]);
+        // no SubImageSize: the whole texture, as before
+        assert_eq!(sub_cells(renderer_sub(&serde_json::json!({})).0, 3.0, false), NO_SUB);
+    }
 }

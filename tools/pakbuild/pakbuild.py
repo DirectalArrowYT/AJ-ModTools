@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Build and read legacy .pak files (pak v11) for My Hero Academia: All's Justice loose files (Lua, DB JSON).
 
-  pakbuild.py build SRC OUT.pak [--mount M] [--dblist VANILLA_DBLIST] [--dblist-add FILE]... [--sig-from FILE] [--crlf]
+  pakbuild.py build SRC OUT.pak [--mount M] [--dblist VANILLA_DBLIST] [--dblist-add FILE]... [--dblist-ship] [--sig-from FILE] [--crlf]
   pakbuild.py list X.pak
   pakbuild.py extract X.pak OUT_DIR
 
@@ -281,7 +281,7 @@ def cmd_build(a):
             new += [l.strip() for l in open(extra, encoding='utf-8-sig')
                     if l.strip() and not l.lstrip().startswith('#')]
         merged, added = merge_dblist(van, new)
-        if added:
+        if added or a.dblist_ship:
             data[dbl] = merged
             print(f'{len(added)} new entries in {dbl}:')
             for e in added:
@@ -355,6 +355,8 @@ def main(argv=None):
     b.add_argument('--dblist', metavar='FILE', help="your own vanilla DB/dblist.txt; new DB files get merged into it")
     b.add_argument('--dblist-add', metavar='FILE', action='append',
                    help='extra dblist entries, one per line, relative to DB/ (repeatable)')
+    b.add_argument('--dblist-ship', action='store_true',
+                   help='put the --dblist in the pak even when no line is added (it already has lines removed)')
     b.add_argument('--write-dblist', metavar='FILE', help='also save the merged dblist.txt here, to review it')
     b.add_argument('--sig-from', metavar='FILE', help='copy this .sig next to the pak (default: write an empty one)')
     b.add_argument('--no-sig', action='store_true', help='do not write a .sig')

@@ -267,7 +267,7 @@ pub fn lua_plan(text: &str) -> Vec<(String, Vec<Ev>)> {
     plan
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 pub struct Notify {
     /// montage seconds
     pub t: f32,
@@ -302,12 +302,18 @@ pub struct Notify {
 impl Notify {
     /// t/dur (and the vanilla v_t/v_dur) moved into a montage trimmed to untrimmed seconds from..from+len;
     /// marked cut when it falls outside. An instant notify at the montage's start (setup, e.g.
-    /// AN_NextEasyComboDetail) stays at the start. zen::trim_montage writes the same.
+    /// AN_NextEasyComboDetail) stays at the start. A montage's AN_AnimEnd outside moves to the end: it is what
+    /// finishes the part in the game (fighters never get one added), so a trimmed part without it never ends.
+    /// zen::trim_montage writes the same.
     pub fn trim(&mut self, from: f32, len: f32) {
         // clip notifies stay in the clip: before the new start they don't play
         let montage = self.seg.is_none();
+        let end_marker = montage && self.name == "AN_AnimEnd";
         let fit = |t: f32, dur: f32| -> (f32, f32, bool) {
             let (a, b) = (t - from, t - from + dur);
+            if end_marker && dur <= 0.0 && (a < -1e-4 || a > len + 1e-4) {
+                return (len, 0.0, false);
+            }
             let at_start = montage && dur <= 0.0 && t <= 1e-4;
             let out = if dur > 0.0 { b <= 1e-5 || a >= len - 1e-5 } else { !at_start && (a < -1e-4 || a > len + 1e-4) };
             let a2 = a.clamp(0.0, len);
@@ -362,6 +368,20 @@ mod trim_tests {
         Notify { t, dur, name: "N".into(), track: 0, props: Value::Null, clip: String::new(), idx: Some(0), seg: None, v_t: t, v_dur: dur, v_raw: (t, dur), removed: false, added: None, o_t: t, o_dur: dur, pre: (t, dur), cut: false }
     }
     #[test]
+    fn null_refs_filled_from_full_read() {
+        let mut m = vec![n(0.1, 0.0), n(0.3, 0.0), n(0.5, 0.0)];
+        m[0].props = serde_json::json!({"PSTemplate": null, "SocketName": "R_hand"});
+        m[1].props = serde_json::json!({"PSTemplate": null});
+        m[2].props = serde_json::json!({"bShouldFire": null});
+        let mut full = vec![n(0.1, 0.0), n(0.3, 0.0)];
+        full[0].props = serde_json::json!({"PSTemplate": {"ObjectName": "ParticleSystem'P_A'"}, "SocketName": "R_hand"});
+        full[1].props = serde_json::json!({"PSTemplate": null});
+        assert!(!has_null_ref(&m[2].props));
+        assert_eq!(fill_null_refs(&mut m, &full), 1);
+        assert!(m[0].props["PSTemplate"].is_object());
+        assert!(m[1].props["PSTemplate"].is_null(), "a null in the full read too is left alone");
+    }
+    #[test]
     fn notify_and_segment() {
         let mut a = n(0.05, 0.0);
         a.trim(0.2, 0.6);
@@ -376,6 +396,14 @@ mod trim_tests {
         let mut b = n(0.1, 0.3);
         b.trim(0.2, 0.6);
         assert!(!b.cut && b.t == 0.0 && (b.dur - 0.2).abs() < 1e-6);
+        let mut e = n(0.9, 0.0);
+        e.name = "AN_AnimEnd".into();
+        e.trim(0.2, 0.6);
+        assert!(!e.cut && !e.removed && (e.t - 0.6).abs() < 1e-6 && (e.v_t - 0.6).abs() < 1e-6, "AN_AnimEnd past the end moves to the end");
+        let mut e0 = n(0.1, 0.0);
+        e0.name = "AN_AnimEnd".into();
+        e0.trim(0.2, 0.6);
+        assert!(!e0.cut && (e0.t - 0.6).abs() < 1e-6, "and one before the start too");
         let mut c = n(0.7, 0.3);
         c.trim(0.2, 0.6);
         assert!(!c.cut && (c.t - 0.5).abs() < 1e-6 && (c.dur - 0.1).abs() < 1e-6);
@@ -464,6 +492,27 @@ fn read_notifies(props: &Value, objs: &BTreeMap<String, Value>, clip: &str) -> V
     out
 }
 
+/// a notify's settings hold an object reference that read as null (its asset is in a container that was not mounted)
+pub fn has_null_ref(props: &Value) -> bool {
+    props.as_object().is_some_and(|o| o.iter().any(|(k, v)| v.is_null() && !k.starts_with("bShould")))
+}
+
+/// for each notify of `m` whose settings have a null reference, take the settings of the notify in `full` (the same
+/// montage read with every container mounted) with the same name and time. Returns how many were filled
+pub fn fill_null_refs(m: &mut [Notify], full: &[Notify]) -> usize {
+    let mut used = vec![false; full.len()];
+    let mut n = 0;
+    for x in m.iter_mut().filter(|x| has_null_ref(&x.props)) {
+        let hit = full.iter().enumerate().position(|(i, y)| !used[i] && y.name == x.name && (y.t - x.t).abs() < 1e-4 && y.track == x.track && !has_null_ref(&y.props));
+        if let Some(i) = hit {
+            used[i] = true;
+            x.props = full[i].props.clone();
+            n += 1;
+        }
+    }
+    n
+}
+
 pub fn read_montage(path: &Path) -> Result<Montage> {
     let ex = exports(path)?;
     let am = ex
@@ -518,6 +567,10 @@ pub fn notify_catalog(cache: &Path) -> Vec<Donor> {
     // fighters cached from the game's Paks (<cache>/<pl>) and from layers (<cache>/layer-<name>/<pl>, MS_LAYER)
     let mut pls: Vec<PathBuf> = Vec::new();
     for e in std::fs::read_dir(cache).into_iter().flatten().flatten() {
+        // _iostore etc.: each mod pak's files on their own, not what the game loads (another pak can win)
+        if e.file_name().to_string_lossy().starts_with('_') {
+            continue;
+        }
         if e.file_name().to_string_lossy().starts_with("layer-") {
             pls.extend(std::fs::read_dir(e.path()).into_iter().flatten().flatten().map(|e| e.path()));
         } else {
@@ -540,12 +593,21 @@ pub fn notify_catalog(cache: &Path) -> Vec<Donor> {
             }
         }
     }
-    files.sort();
+    // the game as installed (the layer: vanilla + mods) first: export reads a donor from there, so its notifies
+    // are the ones to list when a mod changed the montage
+    files.sort_by_key(|f| (!f.to_string_lossy().replace('\\', "/").contains("/layer-"), f.clone()));
+    let mut layer_assets = std::collections::HashSet::new();
     for f in files {
         // Windows paths: backslashes
         let s = f.to_string_lossy().replace('\\', "/");
         let Some(rel) = s.split("/HeroGame/Content/").nth(1) else { continue };
         let asset = format!("/Game/{}", rel.trim_end_matches(".json"));
+        // a vanilla copy of a montage the installed game has its own version of: not what export reads
+        if s.contains("/layer-") {
+            layer_assets.insert(asset.clone());
+        } else if layer_assets.contains(&asset) {
+            continue;
+        }
         let Ok(ex) = exports(&f) else { continue };
         let Some(props) = ex
             .iter()
@@ -717,6 +779,10 @@ pub struct MoveAnim {
     pub func: String,
     pub key: String,
     pub step: Option<i32>,
+    /// the combo step the move list counts it in: `step`, or what `step` is a Make Unique copy of
+    pub combo: Option<i32>,
+    /// a part Split added: it plays in the Lua's order, not its name's
+    pub chain: bool,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -734,6 +800,8 @@ pub struct Attack {
     pub customize: Value,
     /// projectile files the move fires (`弾名` in its ActionAttackParam): (name, DB file relative to DB/, contents)
     pub projectiles: Vec<(String, String, Value)>,
+    /// steps with no row of their own in `anims`: (anim index whose row they share, function, DB step), see shared_steps
+    pub shared: Vec<(usize, String, Option<i32>)>,
 }
 
 /// every `弾名` in an ActionAttackParam, in order, once each
@@ -781,24 +849,88 @@ impl Attack {
     }
 }
 
+/// a combo step Moveset Studio removed or cut: its call is only in a Moveset Studio note, no live code calls it
+pub fn removed_step(lua: &str, func: &str) -> bool {
+    let call = format!("{func}()");
+    let mut noted = false;
+    for l in lua.lines() {
+        let t = l.trim();
+        if !t.contains(&call) {
+            continue;
+        }
+        if t.contains("Moveset Studio") && (t.contains("step removed") || t.contains("cut by")) {
+            noted = true;
+        }
+        let code = t.split("--").next().unwrap_or("");
+        if code.contains(&call) && !code.trim_start().starts_with("function ") {
+            return false;
+        }
+    }
+    noted
+}
+
 pub fn build_attack(name: &str, db_rel: &str, lua: &str, attack_param: Value, damage_param: Value) -> Attack {
     let plan = lua_plan(lua);
     let mut anims: Vec<MoveAnim> = Vec::new();
     for (func, evs) in &plan {
+        if removed_step(lua, func) {
+            continue;
+        }
         let mut step = None;
         for e in evs {
             match e {
                 Ev::Step(n) => step = Some(*n),
                 Ev::Anim(k) => {
                     if !anims.iter().any(|a| &a.key == k) {
-                        anims.push(MoveAnim { func: func.clone(), key: k.clone(), step });
+                        let quoted = format!("::{k}\"");
+                        let chain = lua.lines().any(|l| l.contains(crate::steps::SPLIT_MARK) && l.contains(&quoted));
+                        let combo = step.map(|s| crate::steps::copied_from(lua, s));
+                        anims.push(MoveAnim { func: func.clone(), key: k.clone(), step, combo, chain });
                     }
                 }
                 _ => {}
             }
         }
     }
-    Attack { name: name.into(), db_rel: db_rel.into(), plan, anims, attack_param, damage_param, action_param: Value::Null, customize: Value::Null, projectiles: Vec::new() }
+    let mut a = Attack { name: name.into(), db_rel: db_rel.into(), plan, anims, attack_param, damage_param, action_param: Value::Null, customize: Value::Null, projectiles: Vec::new(), shared: Vec::new() };
+    a.shared = shared_steps(lua, &a);
+    a
+}
+
+/// steps with no row of their own in `a.anims` (it lists each anim once, by the function that plays it first): a
+/// step that plays no anim of its own goes on in the montage before it (the game's Pl02 Melee steps 2 and 5, a
+/// `--lua-step` step), one that plays an anim an earlier step played shares that anim's row.
+/// (anim index whose row it shares, function, DB step), in Lua order
+pub fn shared_steps(lua: &str, a: &Attack) -> Vec<(usize, String, Option<i32>)> {
+    let mut out = Vec::new();
+    let mut last: [Option<usize>; 2] = [None, None];
+    for (func, evs) in &a.plan {
+        if removed_step(lua, func) {
+            continue;
+        }
+        let side = crate::roster::is_air("", func) as usize;
+        let mut step = None;
+        let mut played = None;
+        for e in evs {
+            match e {
+                Ev::Step(n) => step = step.or(Some(*n)),
+                Ev::Anim(k) => {
+                    if let Some(i) = a.anims.iter().position(|m| &m.key == k) {
+                        played = played.or(Some(i));
+                        last[side] = Some(i);
+                    }
+                }
+                _ => {}
+            }
+        }
+        if step.is_none() || a.anims.iter().any(|m| &m.func == func) {
+            continue;
+        }
+        if let Some(i) = played.or(last[side]) {
+            out.push((i, func.clone(), step));
+        }
+    }
+    out
 }
 
 /// DA_AnimTable_PlNN json -> anim id -> /Game/... montage package path
@@ -836,4 +968,57 @@ pub fn effect_of(props: &Value) -> Option<(&'static str, String)> {
         }
     }
     None
+}
+
+#[cfg(test)]
+mod shared_step_tests {
+    #[test]
+    fn steps_without_a_row_of_their_own() {
+        let lua = r#"
+function ActionAttackMelee_Ground_0()
+  Attack.InitializeActionAttack(0)
+  TrackingProcess("EPl001AnimationId::k0")
+  if NextAttack then ActionAttackMelee_Ground_1() end
+end
+function ActionAttackMelee_Ground_1()
+  Attack.InitializeActionAttack(1)
+  repeat Sleep(1) until Attack.GetChangeSection()
+  if NextAttack then ActionAttackMelee_Ground_2() end
+end
+function ActionAttackMelee_Ground_2()
+  Attack.InitializeActionAttack(2)
+  TrackingProcess("EPl001AnimationId::k0")
+end
+function ActionAttackMelee_Air_0()
+  Attack.InitializeActionAttack(0)
+  TrackingProcess("EPl001AnimationId::k1")
+end
+"#;
+        let a = super::build_attack("Melee", "", lua, serde_json::Value::Null, serde_json::Value::Null);
+        assert_eq!(a.anims.len(), 2, "{:?}", a.anims);
+        let got: Vec<(usize, &str, Option<i32>)> = a.shared.iter().map(|(i, f, s)| (*i, f.as_str(), *s)).collect();
+        assert_eq!(got, vec![(0, "ActionAttackMelee_Ground_1", Some(1)), (0, "ActionAttackMelee_Ground_2", Some(2))]);
+    }
+}
+
+#[cfg(test)]
+mod slowmo_tests {
+    use super::*;
+
+    /// the Speed change lane's presets: a window of one game frame at the hit-stop speed holds the montage for one frame,
+    /// and a slow-motion window of d montage seconds at x0.1 takes ten times as many frames
+    #[test]
+    fn presets_cost_the_frames_they_say() {
+        let mut m = Montage { length: 2.0, ..Default::default() };
+        let t = 0.5;
+        let plain = m.frame(1.0) - m.frame(0.0);
+        let stop = 1.0 / FPS * 0.01;
+        m.speeds = vec![(t, t + stop, Some(0.01))];
+        let extra = (m.frame(1.0) - m.frame(0.0)) - plain;
+        // one game frame, less the montage time it covered at full speed
+        assert!((extra - 1.0).abs() < 0.02, "{extra}");
+        m.speeds = vec![(t, t + 0.1, Some(0.1))];
+        let slow = (m.frame(1.0) - m.frame(0.0)) - plain;
+        assert!((slow - 0.1 * FPS * 9.0).abs() < 0.01, "{slow}");
+    }
 }
